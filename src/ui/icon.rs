@@ -144,6 +144,11 @@ pub fn chevron_down() -> impl IntoView {
     svg(include_str!("icons/chevron-down.svg"), "w-3 h-3")
 }
 
+/// Medium down chevron for foldable tiles and accordions.
+pub fn chevron_down_md() -> impl IntoView {
+    svg(include_str!("icons/chevron-down.svg"), "w-4 h-4")
+}
+
 /// Small focus icon for frame rows and buttons.
 pub fn focus_small() -> impl IntoView {
     svg(include_str!("icons/focus.svg"), "w-3.5 h-3.5")
