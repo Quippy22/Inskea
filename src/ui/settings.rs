@@ -27,6 +27,27 @@ enum UpdateState {
 
 // ── Persistence ─────────────────────────────────────────────────────────────
 
+thread_local! {
+    static ACTIVE_SAVE_DIR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn active_save_dir() -> Option<String> {
+    ACTIVE_SAVE_DIR.with(|d| d.borrow().clone())
+}
+
+pub fn set_active_save_dir(dir: Option<String>) {
+    let cleaned = dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    ACTIVE_SAVE_DIR.with(|d| *d.borrow_mut() = cleaned);
+}
+
+/// Resolve the user's configured default save folder, falling back to `<Documents>/Inskea`.
+pub async fn resolve_default_dir() -> Option<String> {
+    if let Some(dir) = active_save_dir() {
+        return Some(dir);
+    }
+    tauri_bridge::get_documents_dir().await.ok()
+}
+
 /// TOML-serializable snapshot of all settings.
 #[derive(Serialize, Deserialize)]
 struct PersistentSettings {
@@ -44,6 +65,10 @@ struct PersistentSettings {
     toolbar_zone: Option<PanelZone>,
     #[serde(default)]
     auto_return_to_pan: Option<bool>,
+    #[serde(default)]
+    open_home_on_start: Option<bool>,
+    #[serde(default)]
+    save_dir: Option<String>,
     /// Pre-theme settings stored a two-value canvas background. Read it only
     /// so old files keep their look after the upgrade.
     #[serde(default, skip_serializing)]
@@ -56,50 +81,30 @@ enum LegacyCanvasBg {
     Light,
 }
 
-/// Serialize settings to a TOML string.
-#[allow(clippy::too_many_arguments)]
-pub fn to_toml(
-    center_style: CenterStyle,
-    grid_style: GridStyle,
-    grid_size: GridSize,
-    autosave: bool,
-    theme: Theme,
-    tools_zone: PanelZone,
-    shapes_zone: PanelZone,
-    toolbar_zone: PanelZone,
-    auto_return_to_pan: bool,
-) -> String {
+/// Serialize settings and optional custom save directory to TOML.
+pub fn settings_to_toml(settings: &CanvasSettings, save_dir: Option<&str>) -> String {
     let s = PersistentSettings {
-        center_style,
-        grid_style,
-        grid_size,
-        autosave,
-        theme: Some(theme),
-        tools_zone: Some(tools_zone),
-        shapes_zone: Some(shapes_zone),
-        toolbar_zone: Some(toolbar_zone),
-        auto_return_to_pan: Some(auto_return_to_pan),
+        center_style: settings.center_style,
+        grid_style: settings.grid_style,
+        grid_size: settings.grid_size,
+        autosave: settings.autosave,
+        theme: Some(settings.theme),
+        tools_zone: Some(settings.tools_zone),
+        shapes_zone: Some(settings.shapes_zone),
+        toolbar_zone: Some(settings.toolbar_zone),
+        auto_return_to_pan: Some(settings.auto_return_to_pan),
+        open_home_on_start: Some(settings.open_home_on_start),
+        save_dir: save_dir
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty()),
         canvas_bg: None,
     };
     toml::to_string(&s).unwrap_or_default()
 }
 
-/// Deserialize a TOML string back into settings.
+/// Deserialize a TOML string back into `CanvasSettings` and optional custom `save_dir`.
 /// Returns `None` if the content is empty or malformed.
-#[allow(clippy::type_complexity)]
-pub fn from_toml(
-    content: &str,
-) -> Option<(
-    CenterStyle,
-    GridStyle,
-    GridSize,
-    bool,
-    Theme,
-    PanelZone,
-    PanelZone,
-    PanelZone,
-    bool,
-)> {
+pub fn settings_from_toml(content: &str) -> Option<(CanvasSettings, Option<String>)> {
     if content.is_empty() {
         return None;
     }
@@ -113,21 +118,20 @@ pub fn from_toml(
             })
         })
         .unwrap_or(Theme::Storm);
-    let tools_zone = s.tools_zone.unwrap_or(PanelZone::Left);
-    let shapes_zone = s.shapes_zone.unwrap_or(PanelZone::Left);
-    let toolbar_zone = s.toolbar_zone.unwrap_or(PanelZone::Top);
-    let auto_return_to_pan = s.auto_return_to_pan.unwrap_or(false);
-    Some((
-        s.center_style,
-        s.grid_style,
-        s.grid_size,
-        s.autosave,
+    let canvas = CanvasSettings {
+        center_style: s.center_style,
+        grid_style: s.grid_style,
+        grid_size: s.grid_size,
+        autosave: s.autosave,
         theme,
-        tools_zone,
-        shapes_zone,
-        toolbar_zone,
-        auto_return_to_pan,
-    ))
+        tools_zone: s.tools_zone.unwrap_or(PanelZone::Left),
+        shapes_zone: s.shapes_zone.unwrap_or(PanelZone::Left),
+        toolbar_zone: s.toolbar_zone.unwrap_or(PanelZone::Top),
+        auto_return_to_pan: s.auto_return_to_pan.unwrap_or(false),
+        open_home_on_start: s.open_home_on_start.unwrap_or(true),
+    };
+    let save_dir = s.save_dir.filter(|d| !d.trim().is_empty());
+    Some((canvas, save_dir))
 }
 
 // ── Settings panel ──────────────────────────────────────────────────────────
@@ -249,6 +253,7 @@ pub fn SettingsPanel(
     let grid_size = create_rw_signal(settings.get().grid_size.px());
     let autosave = create_rw_signal(settings.get().autosave);
     let auto_return_to_pan = create_rw_signal(settings.get().auto_return_to_pan);
+    let open_home_on_start = create_rw_signal(settings.get().open_home_on_start);
 
     create_effect(move |_| {
         let s = settings.get();
@@ -267,6 +272,9 @@ pub fn SettingsPanel(
         if auto_return_to_pan.get_untracked() != s.auto_return_to_pan {
             auto_return_to_pan.set(s.auto_return_to_pan);
         }
+        if open_home_on_start.get_untracked() != s.open_home_on_start {
+            open_home_on_start.set(s.open_home_on_start);
+        }
     });
 
     create_effect(move |_| {
@@ -283,6 +291,9 @@ pub fn SettingsPanel(
     });
     create_effect(move |_| {
         settings.update(|s| s.auto_return_to_pan = auto_return_to_pan.get());
+    });
+    create_effect(move |_| {
+        settings.update(|s| s.open_home_on_start = open_home_on_start.get());
     });
 
     let close = move || open.set(false);
@@ -331,6 +342,7 @@ pub fn SettingsPanel(
     ];
 
     let toggle_opts = &[(true, "On"), (false, "Off")];
+    let startup_opts = &[(true, "Menu"), (false, "Blank")];
 
     view! {
         <div class="fixed top-4 right-4 z-50 pointer-events-none">
@@ -422,6 +434,13 @@ pub fn SettingsPanel(
                                         <span class=styles::SETTINGS_LABEL>"Auto-return to Pan"</span>
                                         <SegmentedControl options=toggle_opts active=auto_return_to_pan />
                                     </div>
+
+                                    {is_tauri.then(|| view! {
+                                        <div class="flex items-center justify-between mt-3">
+                                            <span class=styles::SETTINGS_LABEL>"Startup"</span>
+                                            <SegmentedControl options=startup_opts active=open_home_on_start />
+                                        </div>
+                                    })}
 
                                     <div class="h-px bg-border/70 my-3"></div>
 
@@ -564,36 +583,28 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_toml() {
-        let content = to_toml(
-            CenterStyle::Dot,
-            GridStyle::Line,
-            GridSize::new(37.5),
-            true,
-            Theme::Paper,
-            PanelZone::Right,
-            PanelZone::Bottom,
-            PanelZone::Top,
-            true,
-        );
+        let mut settings = CanvasSettings::default();
+        settings.center_style = CenterStyle::Dot;
+        settings.grid_style = GridStyle::Line;
+        settings.grid_size = GridSize::new(37.5);
+        settings.autosave = true;
+        settings.theme = Theme::Paper;
+        settings.tools_zone = PanelZone::Right;
+        settings.shapes_zone = PanelZone::Bottom;
+        settings.toolbar_zone = PanelZone::Top;
+        settings.auto_return_to_pan = true;
+        settings.open_home_on_start = false;
+
+        let content = settings_to_toml(&settings, Some("/tmp/my-boards"));
         assert_eq!(
-            from_toml(&content),
-            Some((
-                CenterStyle::Dot,
-                GridStyle::Line,
-                GridSize::new(37.5),
-                true,
-                Theme::Paper,
-                PanelZone::Right,
-                PanelZone::Bottom,
-                PanelZone::Top,
-                true,
-            ))
+            settings_from_toml(&content),
+            Some((settings, Some("/tmp/my-boards".to_string())))
         );
     }
 
     #[test]
     fn empty_settings_are_not_loaded() {
-        assert!(from_toml("").is_none());
+        assert!(settings_from_toml("").is_none());
     }
 
     #[test]
@@ -606,12 +617,14 @@ autosave = false
 canvas_bg = "Dark"
 "#;
         let light = dark.replace("Dark", "Light");
-        let parsed = from_toml(dark).unwrap();
-        assert_eq!(parsed.4, Theme::Storm);
-        assert_eq!(parsed.5, PanelZone::Left);
-        assert_eq!(parsed.6, PanelZone::Left);
-        assert_eq!(parsed.7, PanelZone::Top);
-        assert_eq!(parsed.8, false);
-        assert_eq!(from_toml(&light).unwrap().4, Theme::Paper);
+        let (parsed, save_dir) = settings_from_toml(dark).unwrap();
+        assert_eq!(parsed.theme, Theme::Storm);
+        assert_eq!(parsed.tools_zone, PanelZone::Left);
+        assert_eq!(parsed.shapes_zone, PanelZone::Left);
+        assert_eq!(parsed.toolbar_zone, PanelZone::Top);
+        assert!(!parsed.auto_return_to_pan);
+        assert!(parsed.open_home_on_start);
+        assert!(save_dir.is_none());
+        assert_eq!(settings_from_toml(&light).unwrap().0.theme, Theme::Paper);
     }
 }

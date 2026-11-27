@@ -142,7 +142,7 @@ where
                 let doc = doc.clone();
                 let push_snapshot = push_snapshot.clone();
                 spawn_local(async move {
-                    let dir = tauri_bridge::get_documents_dir().await.ok();
+                    let dir = crate::ui::settings::resolve_default_dir().await;
                     let path = tauri_bridge::pick_open_path(dir.as_deref()).await;
                     if let Some(path) = path {
                         match tauri_bridge::load_skea(&path).await {
@@ -204,7 +204,7 @@ where
             let default_name = format!("{stem}.skea");
             if tauri {
                 spawn_local(async move {
-                    let dir = tauri_bridge::get_documents_dir().await.ok();
+                    let dir = crate::ui::settings::resolve_default_dir().await;
                     let path = tauri_bridge::pick_save_path(&default_name, dir.as_deref()).await;
                     if let Some(path) = path {
                         match tauri_bridge::save_skea(&path, &content).await {

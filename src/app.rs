@@ -16,7 +16,7 @@ use crate::ui::components::{StylingPanel, StylingPanelContext};
 use crate::ui::dock::{Dock, Tool};
 use crate::ui::image_import::ImageImport;
 use crate::ui::notify::{self, Toasts};
-use crate::ui::settings::{from_toml, to_toml};
+use crate::ui::settings::{set_active_save_dir, settings_from_toml, settings_to_toml};
 use crate::ui::styles;
 use crate::ui::{
     align_dragged_panel, animate_snap_transition, clean_dragged_panel, detect_snap_zone, file_ops,
@@ -86,6 +86,7 @@ pub fn App() -> impl IntoView {
     let on_text_commit = create_rw_signal::<Option<Rc<dyn Fn()>>>(None);
 
     let settings = create_rw_signal(CanvasSettings::default());
+    let save_dir = create_rw_signal::<Option<String>>(None);
 
     let clipboard = create_rw_signal(Clipboard::default());
 
@@ -941,43 +942,26 @@ pub fn App() -> impl IntoView {
         crate::fonts::ensure_fonts_installed();
         spawn_local(async move {
             if let Ok(content) = tauri_bridge::load_settings().await {
-                if let Some((cs, gs, gz, auto, theme, tz, sz, tb, pan_return)) = from_toml(&content)
-                {
-                    settings.set(CanvasSettings {
-                        center_style: cs,
-                        grid_style: gs,
-                        grid_size: gz,
-                        autosave: auto,
-                        theme,
-                        tools_zone: tz,
-                        shapes_zone: sz,
-                        toolbar_zone: tb,
-                        auto_return_to_pan: pan_return,
-                    });
-                    tools_zone.set(tz);
-                    shapes_zone.set(sz);
-                    toolbar_zone.set(tb);
+                if let Some((loaded_settings, loaded_dir)) = settings_from_toml(&content) {
+                    settings.set(loaded_settings);
+                    save_dir.set(loaded_dir.clone());
+                    set_active_save_dir(loaded_dir);
+                    tools_zone.set(loaded_settings.tools_zone);
+                    shapes_zone.set(loaded_settings.shapes_zone);
+                    toolbar_zone.set(loaded_settings.toolbar_zone);
                 }
             }
             initialized.set(true);
         });
     } else {
         if let Some(content) = crate::storage::load_settings() {
-            if let Some((cs, gs, gz, auto, theme, tz, sz, tb, pan_return)) = from_toml(&content) {
-                settings.set(CanvasSettings {
-                    center_style: cs,
-                    grid_style: gs,
-                    grid_size: gz,
-                    autosave: auto,
-                    theme,
-                    tools_zone: tz,
-                    shapes_zone: sz,
-                    toolbar_zone: tb,
-                    auto_return_to_pan: pan_return,
-                });
-                tools_zone.set(tz);
-                shapes_zone.set(sz);
-                toolbar_zone.set(tb);
+            if let Some((loaded_settings, loaded_dir)) = settings_from_toml(&content) {
+                settings.set(loaded_settings);
+                save_dir.set(loaded_dir.clone());
+                set_active_save_dir(loaded_dir);
+                tools_zone.set(loaded_settings.tools_zone);
+                shapes_zone.set(loaded_settings.shapes_zone);
+                toolbar_zone.set(loaded_settings.toolbar_zone);
             }
         }
         initialized.set(true);
@@ -997,18 +981,10 @@ pub fn App() -> impl IntoView {
 
     create_effect(move |_| {
         let s = settings.get();
+        let dir = save_dir.get();
+        set_active_save_dir(dir.clone());
         if initialized.get() {
-            let content = to_toml(
-                s.center_style,
-                s.grid_style,
-                s.grid_size,
-                s.autosave,
-                s.theme,
-                s.tools_zone,
-                s.shapes_zone,
-                s.toolbar_zone,
-                s.auto_return_to_pan,
-            );
+            let content = settings_to_toml(&s, dir.as_deref());
             if is_tauri {
                 spawn_local(async move {
                     let _ = tauri_bridge::save_settings(&content).await;

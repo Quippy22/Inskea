@@ -233,6 +233,7 @@ pub struct CanvasSettings {
     pub shapes_zone: PanelZone,
     pub toolbar_zone: PanelZone,
     pub auto_return_to_pan: bool,
+    pub open_home_on_start: bool,
 }
 
 impl Default for CanvasSettings {
@@ -247,6 +248,7 @@ impl Default for CanvasSettings {
             shapes_zone: PanelZone::Left,
             toolbar_zone: PanelZone::Top,
             auto_return_to_pan: false,
+            open_home_on_start: true,
         }
     }
 }

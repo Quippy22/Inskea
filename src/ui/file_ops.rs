@@ -96,7 +96,7 @@ fn save_as(doc: DocContext, current: Option<String>, on_done: Option<SaveCallbac
         };
         let dir = match dir {
             Some(dir) => Some(dir),
-            None => tauri_bridge::get_documents_dir().await.ok(),
+            None => crate::ui::settings::resolve_default_dir().await,
         };
         let path = tauri_bridge::pick_save_path(&name, dir.as_deref()).await;
         match path {
@@ -124,6 +124,7 @@ fn save_to_path(doc: DocContext, path: String, on_done: Option<SaveCallback>) {
         match tauri_bridge::save_skea(&path, &content).await {
             Ok(()) => {
                 doc.mark_saved_for(generation, path_before, Some(path.clone()), saved);
+                let _ = tauri_bridge::record_canvas_opened(&path).await;
                 let (_, filename) = split_path(&path);
                 notify::info(notifications, format!("Saved {filename}"));
                 report_saved(&on_done, true);
@@ -150,7 +151,7 @@ pub fn file_open(doc: DocContext) {
         return;
     }
     spawn_local(async move {
-        let dir = tauri_bridge::get_documents_dir().await.ok();
+        let dir = crate::ui::settings::resolve_default_dir().await;
         let path = tauri_bridge::pick_open_path(dir.as_deref()).await;
         if let Some(path) = path {
             open_path(doc, path);
@@ -164,7 +165,12 @@ pub fn open_path(doc: DocContext, path: String) {
     spawn_local(async move {
         match tauri_bridge::load_skea(&path).await {
             Ok(content) => match skea::load_from_str(&content) {
-                Ok(loaded) => doc.adopt(loaded, Some(path)),
+                Ok(loaded) => {
+                    doc.adopt(loaded, Some(path.clone()));
+                    if tauri_bridge::is_tauri() {
+                        let _ = tauri_bridge::record_canvas_opened(&path).await;
+                    }
+                }
                 Err(e) => notify::error(
                     notifications,
                     format!("That file is not a valid Inskea drawing: {e}"),

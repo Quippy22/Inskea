@@ -140,6 +140,60 @@ pub fn scene_to_svg_crop(scene: &Scene, crop: Rect, bg: Theme) -> String {
     svg_document(crop, crop.w, crop.h, bg, &element_body)
 }
 
+/// Choose the world-space crop rectangle for a board card preview.
+///
+/// If the board defines a frame named `Preview`, `Thumbnail`, or `Cover`
+/// (case-insensitive), that frame is used directly; otherwise all elements on
+/// the board are framed with a small margin.
+pub fn preview_crop_rect(scene: &Scene) -> Option<Rect> {
+    use crate::model::elements::Bounds;
+
+    if let Some(cover) = scene.frames_ordered().into_iter().find(|f| {
+        let name = f.name.trim().to_ascii_lowercase();
+        matches!(name.as_str(), "preview" | "thumbnail" | "cover")
+    }) {
+        let b = cover.bounds();
+        if b.w > 0.0 && b.h > 0.0 {
+            return Some(b);
+        }
+    }
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    for el in scene.elements() {
+        let b = el.bounds();
+        min_x = min_x.min(b.x);
+        min_y = min_y.min(b.y);
+        max_x = max_x.max(b.x + b.w);
+        max_y = max_y.max(b.y + b.h);
+    }
+
+    if !min_x.is_finite() {
+        return None;
+    }
+
+    let pad = 16.0;
+    let w = (max_x - min_x).max(1.0) + pad * 2.0;
+    let h = (max_y - min_y).max(1.0) + pad * 2.0;
+    Some(Rect::new(min_x - pad, min_y - pad, w, h))
+}
+
+/// Render a board preview SVG sized proportionally to fit within `max_w x max_h`
+/// so the export rasterizer produces a crisp low-resolution card thumbnail.
+pub fn scene_to_thumbnail_svg(scene: &Scene, bg: Theme, max_w: u32, max_h: u32) -> Option<String> {
+    let crop = preview_crop_rect(scene)?;
+    let max_w = (max_w.max(1)) as f64;
+    let max_h = (max_h.max(1)) as f64;
+    let scale = (max_w / crop.w.max(1.0)).min(max_h / crop.h.max(1.0));
+    let out_w = (crop.w * scale).round().max(1.0);
+    let out_h = (crop.h * scale).round().max(1.0);
+    let element_body = svg_body(&scene.elements_in_view(crop), None);
+    Some(svg_document(crop, out_w, out_h, bg, &element_body))
+}
+
 /// The on-screen canvas background. Exports paint it too: the default drawing
 /// colour is white, which would be invisible on a viewer's white backdrop if
 /// the image were transparent.
@@ -654,6 +708,10 @@ fn svg_blob(svg: &str) -> Option<web_sys::Blob> {
     web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts).ok()
 }
 
+thread_local! {
+    static CACHED_FONT_CSS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Embed the app font in the SVG used for rasterization. An SVG loaded into
 /// an `<img>` cannot use `@font-face` rules from the surrounding document, so
 /// native PNG export would otherwise fall back to a different font. Browsers
@@ -662,10 +720,18 @@ async fn svg_with_fonts(svg: String) -> String {
     if !crate::tauri_bridge::is_tauri() {
         return svg;
     }
+    if let Some(css) = CACHED_FONT_CSS.with(|c| c.borrow().clone()) {
+        return if css.is_empty() {
+            svg
+        } else {
+            inject_styles(svg, &css)
+        };
+    }
     let Ok(fonts) = crate::tauri_bridge::get_font_data().await else {
         return svg;
     };
     let css = font_face_css(&fonts);
+    CACHED_FONT_CSS.with(|c| *c.borrow_mut() = Some(css.clone()));
     if css.is_empty() {
         return svg;
     }
@@ -697,8 +763,8 @@ fn inject_styles(svg: String, css: &str) -> String {
     }
 }
 
-/// Shared SVG→canvas→blob pipeline used by both browser and Tauri PNG export.
-async fn svg_to_png_blob(svg: &str) -> Option<web_sys::Blob> {
+/// Shared SVG→`<img>`→`<canvas>` rasterizer used by PNG exports and Main Menu thumbnails.
+async fn svg_to_canvas(svg: &str) -> Option<web_sys::HtmlCanvasElement> {
     let svg = svg_with_fonts(svg.to_string()).await;
     let document = web_sys::window()?.document()?;
     let blob = svg_blob(&svg)?;
@@ -720,7 +786,7 @@ async fn svg_to_png_blob(svg: &str) -> Option<web_sys::Blob> {
         .ok()?
         .dyn_into::<web_sys::HtmlCanvasElement>()
         .ok()?;
-    let (w, h) = (img.natural_width() as u32, img.natural_height() as u32);
+    let (w, h) = (img.natural_width(), img.natural_height());
     canvas.set_width(w.max(1));
     canvas.set_height(h.max(1));
     let ctx = canvas
@@ -730,12 +796,30 @@ async fn svg_to_png_blob(svg: &str) -> Option<web_sys::Blob> {
         .dyn_into::<web_sys::CanvasRenderingContext2d>()
         .ok()?;
     let _ = ctx.draw_image_with_html_image_element(&img, 0.0, 0.0);
-    let png = wasm_bindgen_futures::JsFuture::from(canvas_to_blob_promise(&canvas))
+    web_sys::Url::revoke_object_url(&url).ok();
+    Some(canvas)
+}
+
+/// Shared SVG→canvas→blob pipeline used by both browser and Tauri PNG export.
+async fn svg_to_png_blob(svg: &str) -> Option<web_sys::Blob> {
+    let canvas = svg_to_canvas(svg).await?;
+    wasm_bindgen_futures::JsFuture::from(canvas_to_blob_promise(&canvas))
         .await
         .ok()
-        .and_then(|v| v.dyn_into::<web_sys::Blob>().ok());
-    web_sys::Url::revoke_object_url(&url).ok();
-    png
+        .and_then(|v| v.dyn_into::<web_sys::Blob>().ok())
+}
+
+/// Render a reduced-resolution PNG data URL for a board preview card using the
+/// standard SVG→canvas export pipeline. Returns `None` for empty scenes.
+pub async fn render_scene_thumbnail_data_url(
+    scene: &Scene,
+    bg: Theme,
+    max_w: u32,
+    max_h: u32,
+) -> Option<String> {
+    let svg = scene_to_thumbnail_svg(scene, bg, max_w, max_h)?;
+    let canvas = svg_to_canvas(&svg).await?;
+    canvas.to_data_url_with_type("image/png").ok()
 }
 
 pub fn download_png_from_svg(svg: String, filename: String, notifications: Notifications) {
@@ -847,7 +931,7 @@ pub fn tauri_export_svg(svg: String, selection: bool, notifications: Notificatio
 /// Tauri-native SVG export with a custom default filename.
 pub fn tauri_export_svg_named(svg: String, default_name: String, notifications: Notifications) {
     spawn_local(async move {
-        let dir = crate::tauri_bridge::get_documents_dir().await.ok();
+        let dir = crate::ui::settings::resolve_default_dir().await;
         let Some(path) =
             crate::tauri_bridge::pick_save_path_svg(&default_name, dir.as_deref()).await
         else {
@@ -879,7 +963,7 @@ pub fn tauri_export_png_named(svg: String, default_name: String, notifications: 
             notify::error(notifications, "Could not render the PNG export.");
             return;
         };
-        let dir = crate::tauri_bridge::get_documents_dir().await.ok();
+        let dir = crate::ui::settings::resolve_default_dir().await;
         let Some(path) =
             crate::tauri_bridge::pick_save_path_png(&default_name, dir.as_deref()).await
         else {
@@ -933,7 +1017,7 @@ pub fn tauri_export_png_named(svg: String, default_name: String, notifications: 
 /// Tauri-native PDF export with a custom default filename.
 pub fn tauri_export_pdf_named(bytes: Vec<u8>, default_name: String, notifications: Notifications) {
     spawn_local(async move {
-        let dir = crate::tauri_bridge::get_documents_dir().await.ok();
+        let dir = crate::ui::settings::resolve_default_dir().await;
         let Some(path) =
             crate::tauri_bridge::pick_save_path_pdf(&default_name, dir.as_deref()).await
         else {
@@ -1265,5 +1349,46 @@ mod tests {
         );
         assert_eq!(document_stem(None, "canvas"), "canvas");
         assert_eq!(document_stem(Some(".skea"), "canvas"), "canvas");
+    }
+
+    #[test]
+    fn thumbnail_crop_returns_none_for_empty_scene() {
+        let scene = Scene::new();
+        assert!(preview_crop_rect(&scene).is_none());
+        assert!(scene_to_thumbnail_svg(&scene, Theme::Storm, 480, 300).is_none());
+    }
+
+    #[test]
+    fn thumbnail_crop_prioritizes_named_cover_frame() {
+        use crate::model::elements::frame::{Frame, FrameOrientation, FramePreset};
+
+        let mut scene = Scene::new();
+        let mut rect = Rectangle {
+            data: ElementData::new(0),
+        };
+        rect.data.world_point = Point::new(500.0, 500.0);
+        rect.data.width = 100.0;
+        rect.data.height = 100.0;
+        scene.add_element(Element::Rectangle(rect));
+
+        let mut cover = Frame {
+            data: ElementData::new(0),
+            name: "Cover".to_string(),
+            preset: FramePreset::Freehand,
+            orientation: FrameOrientation::Landscape,
+            frame_order: 1,
+        };
+        cover.data.world_point = Point::new(10.0, 20.0);
+        cover.data.width = 400.0;
+        cover.data.height = 200.0;
+        scene.add_element(Element::Frame(cover));
+
+        let crop = preview_crop_rect(&scene).unwrap();
+        assert_eq!(crop, Rect::new(10.0, 20.0, 400.0, 200.0));
+
+        let svg = scene_to_thumbnail_svg(&scene, Theme::Storm, 200, 150).unwrap();
+        assert!(svg.contains(r#"width="200""#));
+        assert!(svg.contains(r#"height="100""#));
+        assert!(svg.contains(r#"viewBox="10 20 400 200""#));
     }
 }
