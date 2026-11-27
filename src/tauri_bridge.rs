@@ -117,6 +117,20 @@ async fn pick_open_path_with_filter(
     result.as_string()
 }
 
+/// Open a native directory picker and return the chosen folder path, or `None` if cancelled.
+pub async fn pick_directory(default_dir: Option<&str>) -> Option<String> {
+    let mut opts = serde_json::json!({
+        "directory": true,
+        "multiple": false,
+    });
+    if let Some(dir) = default_dir {
+        opts["defaultPath"] = serde_json::json!(dir);
+    }
+    let args = serde_wasm_bindgen::to_value(&opts).ok()?;
+    let result = open(args).await;
+    result.as_string()
+}
+
 /// Read an image file as a `data:` URL, including its MIME type.
 pub async fn read_image_data(path: &str) -> Result<String, String> {
     let args = serde_wasm_bindgen::to_value(&serde_json::json!({ "path": path }))
@@ -444,6 +458,115 @@ pub fn relaunch_app() {
         let args = JsValue::from(js_sys::Object::new());
         let _ = invoke("relaunch_app", args).await;
     });
+}
+
+// ── Main Menu / Canvas Library (desktop only) ───────────────────────────────
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CanvasFileEntry {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+    pub content: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CanvasMetadataStore {
+    #[serde(default)]
+    pub pinned: Vec<String>,
+    #[serde(default)]
+    pub last_opened_ms: std::collections::HashMap<String, u64>,
+    #[serde(default)]
+    pub custom_previews: std::collections::HashMap<String, String>,
+}
+
+/// List all `.skea` canvases in `dir` (or the default `<Documents>/Inskea` folder).
+pub async fn list_canvases(dir: Option<&str>) -> Result<Vec<CanvasFileEntry>, String> {
+    let args = serde_wasm_bindgen::to_value(&serde_json::json!({ "dir": dir }))
+        .map_err(|e| format!("serialization error: {e}"))?;
+    let result = invoke("list_canvases", args).await.map_err(invoke_error)?;
+    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+}
+
+/// Load persisted pin, last-opened, and custom-preview metadata for canvases.
+pub async fn load_canvas_meta() -> Result<CanvasMetadataStore, String> {
+    let args = serde_wasm_bindgen::to_value(&serde_json::json!({}))
+        .map_err(|e| format!("serialization error: {e}"))?;
+    let result = invoke("load_canvas_meta", args)
+        .await
+        .map_err(invoke_error)?;
+    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+}
+
+/// Toggle or set pin state for a canvas path.
+pub async fn set_canvas_pinned(path: &str, pinned: bool) -> Result<CanvasMetadataStore, String> {
+    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
+        "path": path,
+        "pinned": pinned,
+    }))
+    .map_err(|e| format!("serialization error: {e}"))?;
+    let result = invoke("set_canvas_pinned", args)
+        .await
+        .map_err(invoke_error)?;
+    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+}
+
+/// Record the current timestamp as `last_opened_ms` for a canvas path.
+pub async fn record_canvas_opened(path: &str) -> Result<CanvasMetadataStore, String> {
+    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
+        "path": path,
+    }))
+    .map_err(|e| format!("serialization error: {e}"))?;
+    let result = invoke("record_canvas_opened", args)
+        .await
+        .map_err(invoke_error)?;
+    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+}
+
+/// Set or clear a custom preview image path for a canvas.
+pub async fn set_canvas_custom_preview(
+    canvas_path: &str,
+    preview_path: Option<&str>,
+) -> Result<CanvasMetadataStore, String> {
+    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
+        "canvasPath": canvas_path,
+        "previewPath": preview_path,
+    }))
+    .map_err(|e| format!("serialization error: {e}"))?;
+    let result = invoke("set_canvas_custom_preview", args)
+        .await
+        .map_err(invoke_error)?;
+    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+}
+
+/// Open the active save folder in the OS file manager.
+pub async fn open_directory(dir: Option<&str>) -> Result<(), String> {
+    let args = serde_wasm_bindgen::to_value(&serde_json::json!({ "dir": dir }))
+        .map_err(|e| format!("serialization error: {e}"))?;
+    invoke("open_directory", args).await.map_err(invoke_error)?;
+    Ok(())
+}
+
+/// Delete a `.skea` canvas file on disk.
+pub async fn delete_canvas(path: &str) -> Result<(), String> {
+    let args = serde_wasm_bindgen::to_value(&serde_json::json!({ "path": path }))
+        .map_err(|e| format!("serialization error: {e}"))?;
+    invoke("delete_canvas", args).await.map_err(invoke_error)?;
+    Ok(())
+}
+
+/// Rename a `.skea` canvas file on disk and return the updated path.
+pub async fn rename_canvas(old_path: &str, new_name: &str) -> Result<String, String> {
+    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
+        "oldPath": old_path,
+        "newName": new_name,
+    }))
+    .map_err(|e| format!("serialization error: {e}"))?;
+    let result = invoke("rename_canvas", args).await.map_err(invoke_error)?;
+    result
+        .as_string()
+        .ok_or_else(|| "failed to rename canvas".into())
 }
 
 #[cfg(test)]

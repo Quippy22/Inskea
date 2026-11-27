@@ -1,7 +1,10 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
 
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
 mod setup;
@@ -175,10 +178,7 @@ fn delete_catalogue_snippet(app_handle: tauri::AppHandle, id: String) -> Result<
     }
 }
 
-/// Show the global catalogue folder in the system file manager.
-#[tauri::command]
-fn open_catalogue_dir(app_handle: tauri::AppHandle) -> Result<(), String> {
-    let dir = setup::catalogue_dir(&app_handle)?;
+fn open_folder_in_file_manager(dir: &Path) -> Result<(), String> {
     let program = if cfg!(target_os = "windows") {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -187,10 +187,256 @@ fn open_catalogue_dir(app_handle: tauri::AppHandle) -> Result<(), String> {
         "xdg-open"
     };
     std::process::Command::new(program)
-        .arg(&dir)
+        .arg(dir)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("failed to open {}: {e}", dir.display()))
+}
+
+/// Show the global catalogue folder in the system file manager.
+#[tauri::command]
+fn open_catalogue_dir(app_handle: tauri::AppHandle) -> Result<(), String> {
+    let dir = setup::catalogue_dir(&app_handle)?;
+    open_folder_in_file_manager(&dir)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasFileEntry {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasMetadataStore {
+    #[serde(default)]
+    pub pinned: Vec<String>,
+    #[serde(default)]
+    pub last_opened_ms: HashMap<String, u64>,
+    #[serde(default)]
+    pub custom_previews: HashMap<String, String>,
+}
+
+fn validate_dir_path(dir: &str) -> Result<PathBuf, String> {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return Err("directory path cannot be empty".into());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err("directory path must be absolute".into());
+    }
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err("directory path cannot contain parent-directory components".into());
+    }
+    Ok(path)
+}
+
+fn resolve_save_dir(
+    app_handle: &tauri::AppHandle,
+    custom_dir: Option<String>,
+) -> Result<PathBuf, String> {
+    if let Some(dir) = custom_dir.filter(|d| !d.trim().is_empty()) {
+        let path = validate_dir_path(&dir)?;
+        fs::create_dir_all(&path).map_err(|e| format!("failed to create directory: {e}"))?;
+        Ok(path)
+    } else {
+        setup::documents_dir(app_handle)
+    }
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn read_meta_from_path(path: &Path) -> Result<CanvasMetadataStore, String> {
+    if !path.exists() {
+        return Ok(CanvasMetadataStore::default());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("failed to read canvas metadata: {e}"))?;
+    if raw.trim().is_empty() {
+        return Ok(CanvasMetadataStore::default());
+    }
+    serde_json::from_str(&raw).map_err(|e| format!("invalid canvas metadata: {e}"))
+}
+
+fn write_meta_to_path(path: &Path, store: &CanvasMetadataStore) -> Result<(), String> {
+    let serialized =
+        serde_json::to_string_pretty(store).map_err(|e| format!("failed to serialize metadata: {e}"))?;
+    write_atomic(path, serialized.as_bytes())
+}
+
+fn validate_canvas_rename(old_path: &str, new_name: &str) -> Result<PathBuf, String> {
+    let src = validate_file_path(old_path)?;
+    let trimmed = new_name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\'])
+    {
+        return Err("invalid canvas name".into());
+    }
+    let file_name = if trimmed.to_ascii_lowercase().ends_with(".skea") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.skea")
+    };
+    let parent = src
+        .parent()
+        .ok_or_else(|| "canvas path must have a parent directory".to_string())?;
+    Ok(parent.join(file_name))
+}
+
+#[tauri::command]
+fn list_canvases(
+    app_handle: tauri::AppHandle,
+    dir: Option<String>,
+) -> Result<Vec<CanvasFileEntry>, String> {
+    let folder = resolve_save_dir(&app_handle, dir)?;
+    let entries = fs::read_dir(&folder).map_err(|e| format!("failed to read directory: {e}"))?;
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_skea = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("skea"));
+        if !is_skea {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("untitled")
+            .to_string();
+        items.push(CanvasFileEntry {
+            path: path.to_string_lossy().to_string(),
+            name,
+            size_bytes: meta.len(),
+            modified_ms,
+            content,
+        });
+    }
+    items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.name.cmp(&b.name)));
+    Ok(items)
+}
+
+#[tauri::command]
+fn load_canvas_meta(app_handle: tauri::AppHandle) -> Result<CanvasMetadataStore, String> {
+    let path = setup::canvas_meta_file(&app_handle)?;
+    read_meta_from_path(&path)
+}
+
+#[tauri::command]
+fn set_canvas_pinned(
+    app_handle: tauri::AppHandle,
+    path: String,
+    pinned: bool,
+) -> Result<CanvasMetadataStore, String> {
+    let _ = validate_file_path(&path)?;
+    let meta_path = setup::canvas_meta_file(&app_handle)?;
+    let mut store = read_meta_from_path(&meta_path)?;
+    store.pinned.retain(|p| p != &path);
+    if pinned {
+        store.pinned.push(path);
+    }
+    write_meta_to_path(&meta_path, &store)?;
+    Ok(store)
+}
+
+#[tauri::command]
+fn record_canvas_opened(
+    app_handle: tauri::AppHandle,
+    path: String,
+) -> Result<CanvasMetadataStore, String> {
+    let _ = validate_file_path(&path)?;
+    let meta_path = setup::canvas_meta_file(&app_handle)?;
+    let mut store = read_meta_from_path(&meta_path)?;
+    store.last_opened_ms.insert(path, now_unix_ms());
+    write_meta_to_path(&meta_path, &store)?;
+    Ok(store)
+}
+
+#[tauri::command]
+fn set_canvas_custom_preview(
+    app_handle: tauri::AppHandle,
+    canvas_path: String,
+    preview_path: Option<String>,
+) -> Result<CanvasMetadataStore, String> {
+    let _ = validate_file_path(&canvas_path)?;
+    let meta_path = setup::canvas_meta_file(&app_handle)?;
+    let mut store = read_meta_from_path(&meta_path)?;
+    match preview_path {
+        Some(p) => {
+            let _ = validate_file_path(&p)?;
+            store.custom_previews.insert(canvas_path, p);
+        }
+        None => {
+            store.custom_previews.remove(&canvas_path);
+        }
+    }
+    write_meta_to_path(&meta_path, &store)?;
+    Ok(store)
+}
+
+#[tauri::command]
+fn open_directory(app_handle: tauri::AppHandle, dir: Option<String>) -> Result<(), String> {
+    let folder = resolve_save_dir(&app_handle, dir)?;
+    open_folder_in_file_manager(&folder)
+}
+
+#[tauri::command]
+fn delete_canvas(path: String) -> Result<(), String> {
+    let path = validate_file_path(&path)?;
+    let is_skea = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("skea"));
+    if !is_skea {
+        return Err("can only delete .skea canvas files".into());
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("failed to delete canvas: {error}")),
+    }
+}
+
+#[tauri::command]
+fn rename_canvas(old_path: String, new_name: String) -> Result<String, String> {
+    let src = validate_file_path(&old_path)?;
+    let dest = validate_canvas_rename(&old_path, &new_name)?;
+    if dest == src {
+        return Ok(dest.to_string_lossy().to_string());
+    }
+    if dest.exists() {
+        return Err("a canvas with that name already exists".into());
+    }
+    fs::rename(&src, &dest).map_err(|e| format!("failed to rename canvas: {e}"))?;
+    Ok(dest.to_string_lossy().to_string())
 }
 
 /// Image formats the editor can embed, with the MIME type used in their data URL.
@@ -232,8 +478,9 @@ fn read_image_data(path: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        file_exists, image_mime, is_skea_arg, resolve_arg, validate_file_path,
-        validate_snippet_id, write_atomic,
+        file_exists, image_mime, is_skea_arg, read_meta_from_path, resolve_arg,
+        validate_canvas_rename, validate_dir_path, validate_file_path, validate_snippet_id,
+        write_atomic, write_meta_to_path, CanvasMetadataStore,
     };
     use std::path::Path;
 
@@ -303,6 +550,48 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).unwrap(), b"second");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn dir_paths_must_be_absolute_without_parent_traversal() {
+        assert!(validate_dir_path("").is_err());
+        assert!(validate_dir_path("relative/dir").is_err());
+        assert!(validate_dir_path("/tmp/../other").is_err());
+        assert!(validate_dir_path("/tmp/inskea").is_ok());
+    }
+
+    #[test]
+    fn canvas_rename_validates_name_and_appends_extension() {
+        assert!(validate_canvas_rename("/tmp/a.skea", "").is_err());
+        assert!(validate_canvas_rename("/tmp/a.skea", "../evil").is_err());
+        assert!(validate_canvas_rename("/tmp/a.skea", "sub/name").is_err());
+        assert_eq!(
+            validate_canvas_rename("/tmp/a.skea", "renamed").unwrap(),
+            Path::new("/tmp/renamed.skea")
+        );
+        assert_eq!(
+            validate_canvas_rename("/tmp/a.skea", "renamed.SKEA").unwrap(),
+            Path::new("/tmp/renamed.SKEA")
+        );
+    }
+
+    #[test]
+    fn canvas_metadata_store_round_trips() {
+        let dir = std::env::temp_dir().join(format!("inskea-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta_path = dir.join("canvas_meta.json");
+
+        let mut store = CanvasMetadataStore::default();
+        store.pinned.push("/tmp/board.skea".into());
+        store.last_opened_ms.insert("/tmp/board.skea".into(), 1_700_000_000_000);
+        store
+            .custom_previews
+            .insert("/tmp/board.skea".into(), "/tmp/cover.png".into());
+
+        write_meta_to_path(&meta_path, &store).unwrap();
+        let loaded = read_meta_from_path(&meta_path).unwrap();
+        assert_eq!(loaded, store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -501,7 +790,15 @@ pub fn run() {
             get_font_data,
             check_for_update,
             install_update,
-            relaunch_app
+            relaunch_app,
+            list_canvases,
+            load_canvas_meta,
+            set_canvas_pinned,
+            record_canvas_opened,
+            set_canvas_custom_preview,
+            open_directory,
+            delete_canvas,
+            rename_canvas
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
