@@ -1,9 +1,10 @@
 use crate::canvas::CanvasMode;
-use crate::document::{DocContext, PendingAction, RequestAction};
+use crate::document::DocContext;
 use crate::edit_ops::{self, Clipboard};
 use crate::model::{Alignment, Distribution, Point};
+use crate::tauri_bridge;
 use crate::ui::dock::Tool;
-use crate::ui::{file_ops, icon, notify};
+use crate::ui::{icon, notify, MainMenuContext};
 use leptos::ev;
 use leptos::*;
 use std::rc::Rc;
@@ -18,6 +19,7 @@ pub(crate) const MODE_SHORTCUTS: &[(&str, &str)] = &[
     ("Delete", "Delete selection"),
     ("Shift + drag", "Smart guides"),
     ("Alt + drag", "Snap to grid"),
+    ("?", "Keyboard shortcuts"),
 ];
 
 pub(crate) const TOOL_SHORTCUTS: &[(&str, &str)] = &[
@@ -49,12 +51,17 @@ pub(crate) const FILE_SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+N", "New document"),
 ];
 
+pub(crate) const MAIN_MENU_SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+Shift+H", "Toggle main menu"),
+    ("Ctrl+1 / 2 / 3", "Quick-open newest canvas"),
+];
+
 pub struct HotkeysContext {
     pub canvas_mode: RwSignal<CanvasMode>,
     pub selected_tool: RwSignal<Tool>,
     pub eraser_active: RwSignal<bool>,
     pub doc: DocContext,
-    pub request_action: RequestAction,
+    pub main_menu: MainMenuContext,
     pub clipboard: RwSignal<Clipboard>,
     pub cursor_world: RwSignal<Point>,
     pub shortcuts_open: RwSignal<bool>,
@@ -99,6 +106,11 @@ fn is_browser_shortcut(key: &str, ctrl: bool, alt: bool) -> bool {
                 | "C"
                 | "t"
                 | "T"
+                | "h"
+                | "H"
+                | "1"
+                | "2"
+                | "3"
         ) || (alt && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"));
     }
     matches!(key, "Delete" | "Backspace")
@@ -121,6 +133,13 @@ fn is_text_input(target: &web_sys::EventTarget) -> bool {
 }
 
 pub fn register_hotkeys(ctx: HotkeysContext) {
+    let main_menu_open = ctx.main_menu.open;
+    let shortcuts_open = ctx.shortcuts_open;
+    let modal_open = ctx.modal_open;
+    let canvas_mode = ctx.canvas_mode;
+    let eraser_active = ctx.eraser_active;
+    let selected_tool = ctx.selected_tool;
+
     let handle_shortcut = move |key: &str, ctrl: bool, shift: bool, alt: bool| {
         // Any plain mode or tool shortcut leaves the dock's eraser toggle.
         if !ctrl
@@ -229,24 +248,29 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                 }
             }
             (true, "n") | (true, "N") => {
-                let doc = ctx.doc.clone();
-                (ctx.request_action)(PendingAction {
-                    label: "start a new drawing",
-                    run: Rc::new(move || file_ops::file_new(doc.clone())),
-                });
+                ctx.main_menu.create_new_canvas();
             }
             (true, "o") | (true, "O") => {
-                let doc = ctx.doc.clone();
-                (ctx.request_action)(PendingAction {
-                    label: "open another drawing",
-                    run: Rc::new(move || file_ops::file_open(doc.clone())),
-                });
+                ctx.main_menu.open_file_dialog();
+            }
+            (true, "h") | (true, "H") if shift && tauri_bridge::is_tauri() => {
+                ctx.main_menu.settings_open.set(false);
+                ctx.main_menu.open.update(|v| *v = !*v);
+            }
+            (true, "1") if tauri_bridge::is_tauri() => {
+                ctx.main_menu.open_quick_slot(0);
+            }
+            (true, "2") if tauri_bridge::is_tauri() => {
+                ctx.main_menu.open_quick_slot(1);
+            }
+            (true, "3") if tauri_bridge::is_tauri() => {
+                ctx.main_menu.open_quick_slot(2);
             }
             (true, "s") | (true, "S") => {
                 if shift {
-                    file_ops::file_save_as(ctx.doc.clone());
+                    crate::ui::file_ops::file_save_as(ctx.doc.clone());
                 } else {
-                    file_ops::file_save(ctx.doc.clone());
+                    crate::ui::file_ops::file_save(ctx.doc.clone());
                 }
             }
             (true, "t") | (true, "T") => {
@@ -313,31 +337,48 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
     };
 
     let _ = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
-        if ctx.modal_open.get_untracked() {
-            return;
-        }
-        if ev.key() == "Tab" {
-            ev.prevent_default();
-            if let Some(target) = ev.target() {
-                if is_text_input(&target) {
-                    return;
-                }
-            }
-            if ctx.canvas_mode.get() == CanvasMode::Draw && !ctx.eraser_active.get() {
-                if let Some(tool) = next_tab_tool(ctx.selected_tool.get()) {
-                    ctx.selected_tool.set(tool);
-                }
-            }
-            return;
-        }
         let key = ev.key();
         // Cmd on macOS, Ctrl elsewhere.
         let ctrl = ev.ctrl_key() || ev.meta_key();
         let shift = ev.shift_key();
         let alt = ev.alt_key();
-        if ev.target().is_some_and(|target| is_text_input(&target))
-            && !(ctrl && matches!(key.as_str(), "t" | "T"))
-        {
+        let in_input = ev.target().is_some_and(|target| is_text_input(&target));
+
+        if shortcuts_open.get_untracked() {
+            if !ctrl && key == "?" && !in_input {
+                shortcuts_open.set(false);
+            }
+            return;
+        }
+
+        if modal_open.get_untracked() {
+            if main_menu_open.get_untracked() {
+                let allow_in_menu = (ctrl
+                    && matches!(key.as_str(), "n" | "N" | "o" | "O" | "1" | "2" | "3"))
+                    || (ctrl && shift && matches!(key.as_str(), "h" | "H"))
+                    || (!ctrl && key == "?" && !in_input);
+                if allow_in_menu {
+                    if is_browser_shortcut(&key, ctrl, alt) {
+                        ev.prevent_default();
+                    }
+                    handle_shortcut(&key, ctrl, shift, alt);
+                }
+            }
+            return;
+        }
+        if key == "Tab" {
+            ev.prevent_default();
+            if in_input {
+                return;
+            }
+            if canvas_mode.get() == CanvasMode::Draw && !eraser_active.get() {
+                if let Some(tool) = next_tab_tool(selected_tool.get()) {
+                    selected_tool.set(tool);
+                }
+            }
+            return;
+        }
+        if in_input && !(ctrl && matches!(key.as_str(), "t" | "T")) {
             return;
         }
         let is_paste = ctrl && matches!(key.as_str(), "v" | "V");
@@ -359,6 +400,8 @@ mod tests {
         assert!(is_browser_shortcut("s", true, false));
         assert!(is_browser_shortcut("S", true, false));
         assert!(is_browser_shortcut("n", true, false));
+        assert!(is_browser_shortcut("1", true, false));
+        assert!(is_browser_shortcut("h", true, false));
         assert!(is_browser_shortcut("ArrowLeft", true, true));
         assert!(is_browser_shortcut("Backspace", false, false));
         assert!(!is_browser_shortcut("s", false, false));
@@ -380,15 +423,16 @@ mod tests {
 
 #[component]
 pub fn ShortcutsModal(shortcuts_open: RwSignal<bool>) -> impl IntoView {
+    let is_tauri = tauri_bridge::is_tauri();
     move || {
         if shortcuts_open.get() {
             view! {
                 <>
                     <div
-                        class="fixed inset-0 z-40"
+                        class="fixed inset-0 z-[60] bg-black/40"
                         on:click=move |_| shortcuts_open.set(false)
                     ></div>
-                    <div class="fixed inset-0 z-50 grid place-items-center pointer-events-none">
+                    <div class="fixed inset-0 z-[61] grid place-items-center pointer-events-none">
                         <div class="relative pointer-events-auto rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-5 px-7 max-w-4xl w-full mx-4 max-h-[85vh] overflow-y-auto">
                             <button
                                 class="absolute top-3 right-3 text-subtle hover:text-fg transition-colors"
@@ -487,6 +531,30 @@ pub fn ShortcutsModal(shortcuts_open: RwSignal<bool>) -> impl IntoView {
                                         </tbody>
                                     </table>
                                 </div>
+                                {is_tauri.then(|| view! {
+                                    <div class="min-w-0">
+                                        <h3 class="text-xs font-semibold text-subtle uppercase tracking-wider mb-2">
+                                            "Main Menu"
+                                        </h3>
+                                        <table class="text-sm">
+                                            <tbody>
+                                                {MAIN_MENU_SHORTCUTS
+                                                    .iter()
+                                                    .map(|(key, desc)| {
+                                                        view! {
+                                                            <tr>
+                                                                <td class="py-1 pr-4 font-mono text-accent whitespace-nowrap align-top">
+                                                                    {*key}
+                                                                </td>
+                                                                <td class="py-1 text-fg align-top">{*desc}</td>
+                                                            </tr>
+                                                        }
+                                                    })
+                                                    .collect::<Vec<_>>()}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                })}
                             </div>
                         </div>
                     </div>

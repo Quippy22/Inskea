@@ -22,9 +22,10 @@ use crate::ui::{
     align_dragged_panel, animate_snap_transition, clean_dragged_panel, detect_snap_zone, file_ops,
     grip_line_horizontal, grip_line_vertical, shapes_container_class, CanvasStatus,
     CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor, DraggedPanel,
-    FrameReaderOverlay, FramesContext, FramesContextMenu, OpeningScreen, PanelSnapHighlight,
-    PanelZone, SaveSnippetDialog, SelectionContextMenu, SettingsPanel, ThemePicker, ToolBar,
-    UnsavedChangesDialog, WelcomeOverlay, WhatsNewModal,
+    FrameReaderOverlay, FramesContext, FramesContextMenu, MainMenu, MainMenuButton,
+    MainMenuContext, OpeningScreen, PanelSnapHighlight, PanelZone, SaveSnippetDialog,
+    SelectionContextMenu, SettingsPanel, ThemePicker, ToolBar, UnsavedChangesDialog,
+    WelcomeOverlay, WhatsNewModal,
 };
 use crate::util::window_size;
 use leptos::*;
@@ -71,6 +72,7 @@ pub fn App() -> impl IntoView {
     let shortcuts_open = create_rw_signal(false);
     let theme_open = create_rw_signal(false);
     let whats_new_open = create_rw_signal(false);
+    let main_menu_open = create_rw_signal(false);
 
     {
         let current_version = env!("CARGO_PKG_VERSION");
@@ -762,17 +764,15 @@ pub fn App() -> impl IntoView {
                 let doc = doc.clone();
                 request(PendingAction {
                     label: "open another drawing",
-                    run: Rc::new(move || file_ops::open_path(doc.clone(), path.clone())),
+                    run: Rc::new(move || {
+                        main_menu_open.set(false);
+                        file_ops::open_path(doc.clone(), path.clone());
+                    }),
                 });
             })
         };
         let listener_open = open_file.clone();
         tauri_bridge::on_open_file(move |path| listener_open(path));
-        spawn_local(async move {
-            if let Some(path) = tauri_bridge::startup_file().await {
-                open_file(path);
-            }
-        });
     } else if let Some(window) = web_sys::window() {
         let doc = doc.clone();
         let handler = wasm_bindgen::closure::Closure::wrap(Box::new(
@@ -816,9 +816,21 @@ pub fn App() -> impl IntoView {
     });
     let dialog_cancel = Callback::new(move |_: ()| pending_action.set(None));
 
-    // Escape dismisses the unsaved-changes and save-snippet dialogs. Canvas
-    // shortcuts stay quiet while either is open. The theme picker joins them
-    // in `modal_open` below, but closes through the canvas Escape handler.
+    let main_menu = MainMenuContext::new(
+        main_menu_open,
+        doc.clone(),
+        request_action.clone(),
+        settings,
+        save_dir,
+        theme_open,
+        shortcuts_open,
+        whats_new_open,
+    );
+    let main_menu_settings_open = main_menu.settings_open;
+
+    // Escape dismisses the unsaved-changes, save-snippet, shortcuts, what's new,
+    // theme picker, and main menu overlays. Canvas shortcuts stay quiet while any
+    // blocking overlay is open.
     let snippet_open = catalogue.pending;
     let read_mode_index = frames.read_mode_index;
     let modal_open = Signal::derive(move || {
@@ -827,6 +839,7 @@ pub fn App() -> impl IntoView {
             || snippet_open.get().is_some()
             || read_mode_index.get().is_some()
             || whats_new_open.get()
+            || main_menu_open.get()
     });
     {
         let catalogue_escape = catalogue.clone();
@@ -835,12 +848,24 @@ pub fn App() -> impl IntoView {
             if ev.key() != "Escape" {
                 return;
             }
-            if whats_new_open.get_untracked() {
-                ev.prevent_default();
-                whats_new_open.set(false);
-            } else if pending_action.get_untracked().is_some() {
+            if pending_action.get_untracked().is_some() {
                 ev.prevent_default();
                 dialog_cancel.call(());
+            } else if shortcuts_open.get_untracked() {
+                ev.prevent_default();
+                shortcuts_open.set(false);
+            } else if whats_new_open.get_untracked() {
+                ev.prevent_default();
+                whats_new_open.set(false);
+            } else if theme_open.get_untracked() {
+                ev.prevent_default();
+                theme_open.set(false);
+            } else if main_menu_settings_open.get_untracked() {
+                ev.prevent_default();
+                main_menu_settings_open.set(false);
+            } else if main_menu_open.get_untracked() {
+                ev.prevent_default();
+                main_menu_open.set(false);
             } else if catalogue_escape.pending.get_untracked().is_some() {
                 ev.prevent_default();
                 catalogue_escape.cancel_save();
@@ -914,7 +939,7 @@ pub fn App() -> impl IntoView {
         selected_tool,
         eraser_active,
         doc: doc.clone(),
-        request_action: request_action.clone(),
+        main_menu: main_menu.clone(),
         clipboard,
         cursor_world,
         shortcuts_open,
@@ -940,6 +965,8 @@ pub fn App() -> impl IntoView {
 
     if is_tauri {
         crate::fonts::ensure_fonts_installed();
+        let doc_start = doc.clone();
+        let request_start = request_action.clone();
         spawn_local(async move {
             if let Ok(content) = tauri_bridge::load_settings().await {
                 if let Some((loaded_settings, loaded_dir)) = settings_from_toml(&content) {
@@ -950,6 +977,17 @@ pub fn App() -> impl IntoView {
                     shapes_zone.set(loaded_settings.shapes_zone);
                     toolbar_zone.set(loaded_settings.toolbar_zone);
                 }
+            }
+            if let Some(path) = tauri_bridge::startup_file().await {
+                request_start(PendingAction {
+                    label: "open another drawing",
+                    run: Rc::new(move || {
+                        main_menu_open.set(false);
+                        file_ops::open_path(doc_start.clone(), path.clone());
+                    }),
+                });
+            } else if settings.get_untracked().open_home_on_start {
+                main_menu_open.set(true);
             }
             initialized.set(true);
         });
@@ -1237,6 +1275,7 @@ pub fn App() -> impl IntoView {
                 on_drop_snap=on_panel_zone_changed.clone()
             />
             <CanvasStatus scene=scene viewport=viewport />
+            <MainMenuButton context=main_menu.clone() />
             <SettingsPanel
                 settings=settings
                 theme_open=theme_open
@@ -1245,6 +1284,7 @@ pub fn App() -> impl IntoView {
                 request_action=request_action.clone()
             />
             <FrameReaderOverlay context=frames.clone() />
+            <MainMenu context=main_menu.clone() />
             <ThemePicker open=theme_open settings=settings />
             <ShortcutsModal shortcuts_open=shortcuts_open />
             <WhatsNewModal open=whats_new_open />
