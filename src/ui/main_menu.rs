@@ -1,0 +1,1090 @@
+//! Minimalist desktop Main Menu (home screen) displaying canvas previews
+//! from the active save directory, quick-open slots, pins, metadata, and
+//! collapsible extended settings.
+
+use crate::canvas::settings::{CanvasSettings, Theme};
+use crate::document::{DocContext, PendingAction, RequestAction};
+use crate::skea;
+use crate::tauri_bridge::{self, CanvasFileEntry, CanvasMetadataStore};
+use crate::ui::components::{IconButton, SegmentedControl};
+use crate::ui::settings::resolve_default_dir;
+use crate::ui::{export, file_ops, icon, notify, styles};
+use leptos::*;
+use std::collections::HashMap;
+use std::rc::Rc;
+use wasm_bindgen_futures::spawn_local;
+
+const THUMB_MAX_W: u32 = 480;
+const THUMB_MAX_H: u32 = 300;
+
+thread_local! {
+    /// Cached reduced-resolution PNG data URLs keyed by `(path, modified_ms, theme_attr)`.
+    static THUMB_CACHE: std::cell::RefCell<HashMap<(String, u64, &'static str), String>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanvasCardData {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+    pub last_opened_ms: Option<u64>,
+    pub element_count: usize,
+    pub pinned: bool,
+    pub custom_preview_path: Option<String>,
+    pub raw_content: String,
+}
+
+#[derive(Clone, Debug)]
+struct CardContextMenu {
+    path: String,
+    name: String,
+    pinned: bool,
+    has_custom_preview: bool,
+    x: f64,
+    y: f64,
+}
+
+#[derive(Clone)]
+pub struct MainMenuContext {
+    pub open: RwSignal<bool>,
+    pub settings_open: RwSignal<bool>,
+    pub entries: RwSignal<Vec<CanvasCardData>>,
+    pub loading: RwSignal<bool>,
+    pub effective_dir: RwSignal<String>,
+    pub search_query: RwSignal<String>,
+    pub pinned_only: RwSignal<bool>,
+    pub doc: DocContext,
+    pub request_action: RequestAction,
+    pub settings: RwSignal<CanvasSettings>,
+    pub save_dir: RwSignal<Option<String>>,
+    pub theme_open: RwSignal<bool>,
+    pub shortcuts_open: RwSignal<bool>,
+    pub whats_new_open: RwSignal<bool>,
+    pub thumbnails: RwSignal<HashMap<String, String>>,
+    menu: RwSignal<Option<CardContextMenu>>,
+    renaming_path: RwSignal<Option<String>>,
+    rename_draft: RwSignal<String>,
+}
+
+impl MainMenuContext {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        open: RwSignal<bool>,
+        doc: DocContext,
+        request_action: RequestAction,
+        settings: RwSignal<CanvasSettings>,
+        save_dir: RwSignal<Option<String>>,
+        theme_open: RwSignal<bool>,
+        shortcuts_open: RwSignal<bool>,
+        whats_new_open: RwSignal<bool>,
+    ) -> Self {
+        Self {
+            open,
+            settings_open: create_rw_signal(false),
+            entries: create_rw_signal(Vec::new()),
+            loading: create_rw_signal(false),
+            effective_dir: create_rw_signal(String::new()),
+            search_query: create_rw_signal(String::new()),
+            pinned_only: create_rw_signal(false),
+            doc,
+            request_action,
+            settings,
+            save_dir,
+            theme_open,
+            shortcuts_open,
+            whats_new_open,
+            thumbnails: create_rw_signal(HashMap::new()),
+            menu: create_rw_signal(None),
+            renaming_path: create_rw_signal(None),
+            rename_draft: create_rw_signal(String::new()),
+        }
+    }
+
+    /// Fetch the save directory's `.skea` files, metadata, and generate low-res board thumbnails.
+    pub fn refresh(&self) {
+        if !tauri_bridge::is_tauri() {
+            return;
+        }
+        let ctx = self.clone();
+        ctx.loading.set(true);
+        spawn_local(async move {
+            let dir_override = ctx.save_dir.get_untracked();
+            let resolved_dir = resolve_default_dir().await.unwrap_or_default();
+            ctx.effective_dir.set(resolved_dir);
+
+            let files_res = tauri_bridge::list_canvases(dir_override.as_deref()).await;
+            let meta = tauri_bridge::load_canvas_meta().await.unwrap_or_default();
+
+            match files_res {
+                Ok(raw_entries) => {
+                    let cards = build_sorted_cards(raw_entries, &meta);
+                    let theme = ctx.settings.get_untracked().theme;
+                    ctx.entries.set(cards.clone());
+                    ctx.loading.set(false);
+                    ctx.populate_thumbnails(cards, theme);
+                }
+                Err(err) => {
+                    ctx.loading.set(false);
+                    notify::error(
+                        ctx.doc.notifications,
+                        format!("Could not list canvases: {err}"),
+                    );
+                }
+            }
+        });
+    }
+
+    fn populate_thumbnails(&self, cards: Vec<CanvasCardData>, theme: Theme) {
+        let thumbnails = self.thumbnails;
+        spawn_local(async move {
+            let mut initial = HashMap::new();
+            let mut to_render = Vec::new();
+
+            for card in cards {
+                if let Some(custom_path) = card.custom_preview_path.clone() {
+                    if let Ok(data_url) = tauri_bridge::read_image_data(&custom_path).await {
+                        initial.insert(card.path.clone(), data_url);
+                        continue;
+                    }
+                }
+                let cache_key = (card.path.clone(), card.modified_ms, theme.attr());
+                if let Some(cached) = THUMB_CACHE.with(|c| c.borrow().get(&cache_key).cloned()) {
+                    initial.insert(card.path.clone(), cached);
+                } else if card.element_count > 0 {
+                    to_render.push(card);
+                }
+            }
+
+            if !initial.is_empty() {
+                thumbnails.update(|map| {
+                    map.extend(initial);
+                });
+            }
+
+            for card in to_render {
+                let Ok(scene) = skea::load_from_str(&card.raw_content) else {
+                    continue;
+                };
+                if let Some(data_url) =
+                    export::render_scene_thumbnail_data_url(&scene, theme, THUMB_MAX_W, THUMB_MAX_H)
+                        .await
+                {
+                    let cache_key = (card.path.clone(), card.modified_ms, theme.attr());
+                    THUMB_CACHE.with(|c| {
+                        c.borrow_mut().insert(cache_key, data_url.clone());
+                    });
+                    thumbnails.update(|map| {
+                        map.insert(card.path.clone(), data_url);
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn open_canvas(&self, path: String) {
+        let doc = self.doc.clone();
+        let menu_open = self.open;
+        let settings_open = self.settings_open;
+        let card_menu = self.menu;
+        (self.request_action)(PendingAction {
+            label: "open another drawing",
+            run: Rc::new(move || {
+                card_menu.set(None);
+                settings_open.set(false);
+                menu_open.set(false);
+                file_ops::open_path(doc.clone(), path.clone());
+            }),
+        });
+    }
+
+    pub fn create_new_canvas(&self) {
+        let doc = self.doc.clone();
+        let menu_open = self.open;
+        let settings_open = self.settings_open;
+        let card_menu = self.menu;
+        (self.request_action)(PendingAction {
+            label: "start a new drawing",
+            run: Rc::new(move || {
+                card_menu.set(None);
+                settings_open.set(false);
+                menu_open.set(false);
+                file_ops::file_new(doc.clone());
+            }),
+        });
+    }
+
+    pub fn open_file_dialog(&self) {
+        let doc = self.doc.clone();
+        let menu_open = self.open;
+        let settings_open = self.settings_open;
+        (self.request_action)(PendingAction {
+            label: "open another drawing",
+            run: Rc::new(move || {
+                settings_open.set(false);
+                menu_open.set(false);
+                file_ops::file_open(doc.clone());
+            }),
+        });
+    }
+
+    /// Quick-open slot `0`, `1`, or `2` (`Ctrl+1`, `Ctrl+2`, `Ctrl+3`).
+    pub fn open_quick_slot(&self, slot: usize) {
+        if !tauri_bridge::is_tauri() {
+            return;
+        }
+        let cached = self.entries.get_untracked();
+        if !cached.is_empty() {
+            if let Some(path) = quick_open_target(&cached, slot) {
+                self.open_canvas(path.to_string());
+            } else {
+                notify::info(
+                    self.doc.notifications,
+                    format!("No canvas in quick-open slot {}", slot + 1),
+                );
+            }
+            return;
+        }
+
+        let ctx = self.clone();
+        spawn_local(async move {
+            let dir_override = ctx.save_dir.get_untracked();
+            let Ok(raw_entries) = tauri_bridge::list_canvases(dir_override.as_deref()).await else {
+                return;
+            };
+            let meta = tauri_bridge::load_canvas_meta().await.unwrap_or_default();
+            let cards = build_sorted_cards(raw_entries, &meta);
+            ctx.entries.set(cards.clone());
+            if let Some(path) = quick_open_target(&cards, slot) {
+                ctx.open_canvas(path.to_string());
+            } else {
+                notify::info(
+                    ctx.doc.notifications,
+                    format!("No canvas in quick-open slot {}", slot + 1),
+                );
+            }
+        });
+    }
+
+    pub fn toggle_pin(&self, path: String, currently_pinned: bool) {
+        let ctx = self.clone();
+        spawn_local(async move {
+            match tauri_bridge::set_canvas_pinned(&path, !currently_pinned).await {
+                Ok(meta) => {
+                    ctx.entries.update(|list| {
+                        for item in list.iter_mut() {
+                            item.pinned = meta.pinned.iter().any(|p| p == &item.path);
+                        }
+                        sort_cards(list);
+                    });
+                }
+                Err(e) => {
+                    notify::error(ctx.doc.notifications, format!("Could not update pin: {e}"))
+                }
+            }
+        });
+    }
+
+    pub fn choose_custom_preview(&self, canvas_path: String) {
+        let ctx = self.clone();
+        spawn_local(async move {
+            let dir = resolve_default_dir().await;
+            let Some(img_path) = tauri_bridge::pick_image_path(dir.as_deref()).await else {
+                return;
+            };
+            match tauri_bridge::set_canvas_custom_preview(&canvas_path, Some(&img_path)).await {
+                Ok(_) => {
+                    if let Ok(data_url) = tauri_bridge::read_image_data(&img_path).await {
+                        ctx.thumbnails.update(|map| {
+                            map.insert(canvas_path.clone(), data_url);
+                        });
+                    }
+                    ctx.entries.update(|list| {
+                        if let Some(card) = list.iter_mut().find(|c| c.path == canvas_path) {
+                            card.custom_preview_path = Some(img_path);
+                        }
+                    });
+                }
+                Err(e) => notify::error(ctx.doc.notifications, format!("Could not set cover: {e}")),
+            }
+        });
+    }
+
+    pub fn clear_custom_preview(&self, canvas_path: String) {
+        let ctx = self.clone();
+        spawn_local(async move {
+            if let Err(e) = tauri_bridge::set_canvas_custom_preview(&canvas_path, None).await {
+                notify::error(ctx.doc.notifications, format!("Could not reset cover: {e}"));
+                return;
+            }
+            ctx.thumbnails.update(|map| {
+                map.remove(&canvas_path);
+            });
+            ctx.refresh();
+        });
+    }
+
+    pub fn delete_canvas(&self, path: String, name: String) {
+        let ctx = self.clone();
+        spawn_local(async move {
+            if let Err(e) = tauri_bridge::delete_canvas(&path).await {
+                notify::error(
+                    ctx.doc.notifications,
+                    format!("Could not delete {name}: {e}"),
+                );
+                return;
+            }
+            if ctx.doc.saved_path.get_untracked().as_deref() == Some(path.as_str()) {
+                ctx.doc.saved_path.set(None);
+            }
+            ctx.entries.update(|list| list.retain(|c| c.path != path));
+            notify::info(ctx.doc.notifications, format!("Deleted {name}"));
+        });
+    }
+
+    pub fn begin_rename(&self, path: String, current_name: String) {
+        self.menu.set(None);
+        self.rename_draft.set(current_name);
+        self.renaming_path.set(Some(path));
+    }
+
+    pub fn commit_rename(&self) {
+        let Some(old_path) = self.renaming_path.get_untracked() else {
+            return;
+        };
+        let draft = self.rename_draft.get_untracked().trim().to_string();
+        self.renaming_path.set(None);
+        if draft.is_empty() {
+            return;
+        }
+        let ctx = self.clone();
+        spawn_local(async move {
+            match tauri_bridge::rename_canvas(&old_path, &draft).await {
+                Ok(new_path) => {
+                    if ctx.doc.saved_path.get_untracked().as_deref() == Some(old_path.as_str()) {
+                        ctx.doc.saved_path.set(Some(new_path));
+                    }
+                    ctx.refresh();
+                }
+                Err(e) => notify::error(ctx.doc.notifications, format!("Could not rename: {e}")),
+            }
+        });
+    }
+
+    pub fn change_save_dir(&self) {
+        let ctx = self.clone();
+        spawn_local(async move {
+            let current = resolve_default_dir().await;
+            if let Some(chosen) = tauri_bridge::pick_directory(current.as_deref()).await {
+                ctx.save_dir.set(Some(chosen));
+                ctx.refresh();
+            }
+        });
+    }
+
+    pub fn reset_save_dir(&self) {
+        self.save_dir.set(None);
+        self.refresh();
+    }
+}
+
+// ── Pure Metadata, Sorting & Formatting Helpers ────────────────────────────
+
+pub fn build_sorted_cards(
+    entries: Vec<CanvasFileEntry>,
+    meta: &CanvasMetadataStore,
+) -> Vec<CanvasCardData> {
+    let mut cards: Vec<CanvasCardData> = entries
+        .into_iter()
+        .map(|entry| {
+            let element_count = skea::load_from_str(&entry.content)
+                .map(|scene| scene.element_count())
+                .unwrap_or(0);
+            let pinned = meta.pinned.iter().any(|p| p == &entry.path);
+            let last_opened_ms = meta.last_opened_ms.get(&entry.path).copied();
+            let custom_preview_path = meta.custom_previews.get(&entry.path).cloned();
+            CanvasCardData {
+                path: entry.path,
+                name: entry.name,
+                size_bytes: entry.size_bytes,
+                modified_ms: entry.modified_ms,
+                last_opened_ms,
+                element_count,
+                pinned,
+                custom_preview_path,
+                raw_content: entry.content,
+            }
+        })
+        .collect();
+    sort_cards(&mut cards);
+    cards
+}
+
+pub fn sort_cards(cards: &mut [CanvasCardData]) {
+    cards.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| {
+                let a_recent = a.last_opened_ms.unwrap_or(0).max(a.modified_ms);
+                let b_recent = b.last_opened_ms.unwrap_or(0).max(b.modified_ms);
+                b_recent.cmp(&a_recent)
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+pub fn quick_open_target(cards: &[CanvasCardData], slot: usize) -> Option<&str> {
+    cards.get(slot).map(|c| c.path.as_str())
+}
+
+pub fn format_file_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        let kb = (bytes as f64 / 1024.0).round() as u64;
+        format!("{kb} KB")
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+pub fn format_relative_time(ts_ms: u64, now_ms: u64) -> String {
+    if ts_ms == 0 || now_ms <= ts_ms {
+        return "Just now".to_string();
+    }
+    let secs = (now_ms - ts_ms) / 1000;
+    if secs < 60 {
+        "Just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3600)
+    } else if secs < 86_400 * 30 {
+        format!("{}d ago", secs / 86_400)
+    } else {
+        format!("{}mo ago", secs / (86_400 * 30))
+    }
+}
+
+fn current_epoch_ms() -> u64 {
+    js_sys::Date::now() as u64
+}
+
+// ── Top-Left Canvas Trigger Button ─────────────────────────────────────────
+
+/// Minimalist top-left button on the canvas to enter the desktop Main Menu.
+/// Hidden in browser builds where local canvas directories do not exist.
+#[component]
+pub fn MainMenuButton(context: MainMenuContext) -> impl IntoView {
+    if !tauri_bridge::is_tauri() {
+        return view! {}.into_view();
+    }
+
+    let open = context.open;
+    let on_open = {
+        let context = context.clone();
+        move || {
+            context.settings_open.set(false);
+            context.open.set(true);
+            context.refresh();
+        }
+    };
+
+    view! {
+        <div
+            class="fixed top-4 left-4 max-sm:top-2 max-sm:left-2 z-50 pointer-events-none"
+            class:hidden=move || open.get()
+        >
+            <div class=format!("{} flex items-center pointer-events-auto", styles::PANEL)>
+                <IconButton
+                    on_click=on_open
+                    title="Main Menu (Ctrl+Shift+H)"
+                    class=styles::BTN_COLLAPSE
+                >
+                    {icon::frames_grid()}
+                </IconButton>
+            </div>
+        </div>
+    }
+    .into_view()
+}
+
+// ── Main Menu Screen ───────────────────────────────────────────────────────
+
+#[component]
+pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
+    if !tauri_bridge::is_tauri() {
+        return view! {}.into_view();
+    }
+
+    let open = context.open;
+    let settings_open = context.settings_open;
+    let entries = context.entries;
+    let loading = context.loading;
+    let search_query = context.search_query;
+    let pinned_only = context.pinned_only;
+    let thumbnails = context.thumbnails;
+    let doc = context.doc.clone();
+
+    let ctx_effect = context.clone();
+    create_effect(move |_| {
+        if open.get() {
+            ctx_effect.refresh();
+        }
+    });
+
+    let startup_opts = &[(true, "Menu"), (false, "Blank")];
+    let startup_signal = create_rw_signal(context.settings.get_untracked().open_home_on_start);
+    {
+        let settings = context.settings;
+        create_effect(move |_| {
+            let val = settings.get().open_home_on_start;
+            if startup_signal.get_untracked() != val {
+                startup_signal.set(val);
+            }
+        });
+        create_effect(move |_| {
+            let val = startup_signal.get();
+            settings.update(|s| s.open_home_on_start = val);
+        });
+    }
+
+    let filtered_cards = Signal::derive(move || {
+        let q = search_query.get().trim().to_ascii_lowercase();
+        let only_pinned = pinned_only.get();
+        entries
+            .get()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                (!only_pinned || c.pinned)
+                    && (q.is_empty() || c.name.to_ascii_lowercase().contains(&q))
+            })
+            .collect::<Vec<_>>()
+    });
+
+    let ctx_stored = store_value(context.clone());
+
+    (move || {
+        if !open.get() {
+            return view! {}.into_view();
+        }
+
+        let doc = doc.clone();
+
+        view! {
+            <div
+                class="fixed inset-0 z-[55] bg-bg/95 backdrop-blur-md flex flex-col select-none animate-backdrop-in"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Main Menu"
+            >
+                // Minimalist top bar
+                <header class="max-w-5xl w-full mx-auto px-6 pt-6 pb-4 flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <span class="text-sm font-semibold tracking-wide text-fg">"Inskea"</span>
+                        <div class="relative flex items-center">
+                            <span class="pointer-events-none absolute left-2.5 text-subtle">
+                                {icon::search_small()}
+                            </span>
+                            <input
+                                type="text"
+                                placeholder="Filter…"
+                                class="h-8 w-44 sm:w-56 pl-8 pr-2.5 rounded-md border border-border bg-surface/50 text-xs text-fg placeholder:text-subtle focus:outline-none focus:border-accent/60 transition-colors"
+                                prop:value=move || search_query.get()
+                                on:input=move |ev| search_query.set(event_target_value(&ev))
+                            />
+                        </div>
+                        <button
+                            type="button"
+                            class=move || {
+                                if pinned_only.get() {
+                                    "h-8 px-2.5 rounded-md border border-accent text-accent bg-accent/10 text-xs flex items-center gap-1.5 transition-colors"
+                                } else {
+                                    "h-8 px-2.5 rounded-md border border-border text-subtle hover:text-fg hover:bg-surface/50 text-xs flex items-center gap-1.5 transition-colors"
+                                }
+                            }
+                            on:click=move |_| pinned_only.update(|v| *v = !*v)
+                            title="Show pinned only"
+                        >
+                            {move || icon::pin_small(pinned_only.get())}
+                            <span class="hidden sm:inline">"Pinned"</span>
+                        </button>
+                    </div>
+
+                    <div class="flex items-center gap-2 relative">
+                        <button
+                            type="button"
+                            class=styles::BTN_TEXT_ACTIVE
+                            on:click=move |_| ctx_stored.with_value(|c| c.create_new_canvas())
+                            title="New Canvas (Ctrl+N)"
+                        >
+                            <span class="flex items-center gap-1.5">
+                                {icon::plus_small()}
+                                <span>"New"</span>
+                            </span>
+                        </button>
+                        <button
+                            type="button"
+                            class=styles::BTN_TEXT
+                            on:click=move |_| ctx_stored.with_value(|c| c.open_file_dialog())
+                            title="Open File… (Ctrl+O)"
+                        >
+                            "Open…"
+                        </button>
+
+                        // Extended settings hidden behind gear button
+                        <div class="relative">
+                            <button
+                                type="button"
+                                class=move || {
+                                    if settings_open.get() {
+                                        "flex items-center justify-center h-8 w-8 rounded-md border border-accent text-accent bg-accent/10 transition-colors"
+                                    } else {
+                                        "flex items-center justify-center h-8 w-8 rounded-md border border-border text-subtle hover:text-fg hover:bg-surface/50 transition-colors"
+                                    }
+                                }
+                                on:click=move |_| settings_open.update(|v| *v = !*v)
+                                title="Directory & App Settings"
+                            >
+                                {icon::gear()}
+                            </button>
+
+                            <Show when=move || settings_open.get()>
+                                <div
+                                    class="fixed inset-0 z-10"
+                                    on:click=move |_| settings_open.set(false)
+                                ></div>
+                                <div class="absolute right-0 top-full mt-2 z-20 w-72 rounded-lg bg-panel/95 backdrop-blur-md border border-border shadow-xl p-4 space-y-3 animate-dropdown-in">
+                                    <div class="space-y-1.5">
+                                        <div class="flex items-center justify-between">
+                                            <span class=styles::SETTINGS_LABEL>"Save directory"</span>
+                                            {move || {
+                                                ctx_stored.with_value(|c| c.save_dir.get().is_some()).then(|| view! {
+                                                    <button
+                                                        type="button"
+                                                        class="text-[11px] text-subtle hover:text-accent transition-colors"
+                                                        on:click=move |_| ctx_stored.with_value(|c| c.reset_save_dir())
+                                                    >
+                                                        "Reset"
+                                                    </button>
+                                                })
+                                            }}
+                                        </div>
+                                        <div
+                                            class="rounded-md border border-border bg-bg/70 px-2.5 py-1.5 font-mono text-[11px] text-fg truncate"
+                                            title=move || ctx_stored.with_value(|c| c.effective_dir.get())
+                                        >
+                                            {move || {
+                                                let d = ctx_stored.with_value(|c| c.effective_dir.get());
+                                                if d.is_empty() { "Default".to_string() } else { d }
+                                            }}
+                                        </div>
+                                        <div class="flex gap-1.5">
+                                            <button
+                                                type="button"
+                                                class="flex-1 h-7 rounded-md border border-border text-xs text-fg hover:bg-surface/60 transition-colors"
+                                                on:click=move |_| ctx_stored.with_value(|c| c.change_save_dir())
+                                            >
+                                                "Change…"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="flex-1 h-7 rounded-md border border-border text-xs text-fg hover:bg-surface/60 transition-colors"
+                                                on:click=move |_| {
+                                                    let dir = ctx_stored.with_value(|c| c.save_dir.get_untracked());
+                                                    spawn_local(async move {
+                                                        let _ = tauri_bridge::open_directory(dir.as_deref()).await;
+                                                    });
+                                                }
+                                            >
+                                                "Open Folder"
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div class="h-px bg-border/70"></div>
+
+                                    <div class="flex items-center justify-between">
+                                        <span class=styles::SETTINGS_LABEL>"On launch"</span>
+                                        <SegmentedControl options=startup_opts active=startup_signal />
+                                    </div>
+
+                                    <div class="h-px bg-border/70"></div>
+
+                                    <div class="flex gap-1.5">
+                                        <button
+                                            type="button"
+                                            class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
+                                            on:click=move |_| {
+                                                settings_open.set(false);
+                                                ctx_stored.with_value(|c| c.theme_open.set(true));
+                                            }
+                                        >
+                                            "Theme"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
+                                            on:click=move |_| {
+                                                settings_open.set(false);
+                                                ctx_stored.with_value(|c| c.shortcuts_open.set(true));
+                                            }
+                                        >
+                                            "Shortcuts"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
+                                            on:click=move |_| {
+                                                settings_open.set(false);
+                                                ctx_stored.with_value(|c| c.whats_new_open.set(true));
+                                            }
+                                        >
+                                            "What's New"
+                                        </button>
+                                    </div>
+                                </div>
+                            </Show>
+                        </div>
+
+                        <button
+                            type="button"
+                            class="flex items-center justify-center h-8 w-8 rounded-md text-subtle hover:text-fg hover:bg-surface/50 transition-colors"
+                            on:click=move |_| {
+                                settings_open.set(false);
+                                open.set(false);
+                            }
+                            title="Back to Canvas (Esc)"
+                        >
+                            {icon::close()}
+                        </button>
+                    </div>
+                </header>
+
+                // Card Grid
+                <main class="max-w-5xl w-full mx-auto px-6 pb-10 flex-1 overflow-y-auto">
+                    {move || {
+                        let cards = filtered_cards.get();
+                        if loading.get() && cards.is_empty() {
+                            return view! {
+                                <div class="py-24 text-center text-xs text-subtle">"Loading canvases…"</div>
+                            }.into_view();
+                        }
+                        if cards.is_empty() {
+                            return view! {
+                                <div class="py-24 text-center space-y-2">
+                                    <p class="text-sm text-fg">"No canvases found"</p>
+                                    <p class="text-xs text-subtle">
+                                        "Create a new board with Ctrl+N or change the save folder in settings."
+                                    </p>
+                                </div>
+                            }.into_view();
+                        }
+
+                        let now_ms = current_epoch_ms();
+                        let active_path = doc.saved_path.get();
+
+                        view! {
+                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                {cards.into_iter().map(|(global_idx, card)| {
+                                    let path = card.path.clone();
+                                    let path_thumb = card.path.clone();
+                                    let path_pin = card.path.clone();
+                                    let path_ctx = card.path.clone();
+                                    let path_renaming = card.path.clone();
+                                    let name = card.name.clone();
+                                    let name_ctx = card.name.clone();
+                                    let name_rename = card.name.clone();
+                                    let is_open = active_path.as_deref() == Some(card.path.as_str());
+                                    let pinned = card.pinned;
+                                    let has_custom = card.custom_preview_path.is_some();
+                                    let quick_badge = (global_idx < 3).then(|| format!("^{}", global_idx + 1));
+
+                                    let ts = card.last_opened_ms.unwrap_or(card.modified_ms);
+                                    let meta_line = format!(
+                                        "{} {} · {} · {}",
+                                        card.element_count,
+                                        if card.element_count == 1 { "item" } else { "items" },
+                                        format_file_size(card.size_bytes),
+                                        format_relative_time(ts, now_ms),
+                                    );
+
+                                    let card_border = if is_open {
+                                        "group relative rounded-lg border border-accent/60 bg-panel/60 hover:bg-panel/90 overflow-hidden transition-colors cursor-pointer"
+                                    } else {
+                                        "group relative rounded-lg border border-border/80 bg-panel/45 hover:border-subtle hover:bg-panel/80 overflow-hidden transition-colors cursor-pointer"
+                                    };
+
+                                    view! {
+                                        <div
+                                            class=card_border
+                                            on:click=move |_| ctx_stored.with_value(|c| c.open_canvas(path.clone()))
+                                            on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                                ev.prevent_default();
+                                                ev.stop_propagation();
+                                                ctx_stored.with_value(|c| c.menu.set(Some(CardContextMenu {
+                                                    path: path_ctx.clone(),
+                                                    name: name_ctx.clone(),
+                                                    pinned,
+                                                    has_custom_preview: has_custom,
+                                                    x: ev.client_x() as f64,
+                                                    y: ev.client_y() as f64,
+                                                })));
+                                            }
+                                        >
+                                            <div class="relative aspect-[16/10] bg-surface/50 border-b border-border/60 overflow-hidden flex items-center justify-center">
+                                                {move || {
+                                                    if let Some(url) = thumbnails.get().get(&path_thumb).cloned() {
+                                                        view! {
+                                                            <img
+                                                                src=url
+                                                                alt=""
+                                                                class="w-full h-full object-contain"
+                                                                draggable="false"
+                                                            />
+                                                        }.into_view()
+                                                    } else if card.element_count == 0 {
+                                                        view! {
+                                                            <div class="w-16 h-10 rounded border border-dashed border-border/80"></div>
+                                                        }.into_view()
+                                                    } else {
+                                                        view! {
+                                                            <span class="text-[11px] text-subtle">"Rendering…"</span>
+                                                        }.into_view()
+                                                    }
+                                                }}
+
+                                                {quick_badge.map(|b| view! {
+                                                    <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-bg/75 backdrop-blur-sm border border-border/70 font-mono text-[10px] text-subtle">
+                                                        {b}
+                                                    </span>
+                                                })}
+
+                                                <button
+                                                    type="button"
+                                                    class=if pinned {
+                                                        "absolute top-2 right-2 p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-accent border border-accent/40 transition-opacity"
+                                                    } else {
+                                                        "absolute top-2 right-2 p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-subtle hover:text-fg border border-border/70 opacity-0 group-hover:opacity-100 transition-opacity"
+                                                    }
+                                                    title=if pinned { "Unpin" } else { "Pin" }
+                                                    on:click=move |ev: web_sys::MouseEvent| {
+                                                        ev.stop_propagation();
+                                                        ctx_stored.with_value(|c| c.toggle_pin(path_pin.clone(), pinned));
+                                                    }
+                                                >
+                                                    {icon::pin_small(pinned)}
+                                                </button>
+                                            </div>
+
+                                            <div class="px-3.5 py-2.5">
+                                                <div class="flex items-center justify-between gap-2">
+                                                    {move || {
+                                                        if ctx_stored.with_value(|c| c.renaming_path.get().as_deref() == Some(path_renaming.as_str())) {
+                                                            view! {
+                                                                <input
+                                                                    type="text"
+                                                                    class="w-full h-6 px-1.5 rounded border border-accent bg-bg text-xs text-fg focus:outline-none"
+                                                                    prop:value=move || ctx_stored.with_value(|c| c.rename_draft.get())
+                                                                    on:click=move |ev| ev.stop_propagation()
+                                                                    on:input=move |ev| ctx_stored.with_value(|c| c.rename_draft.set(event_target_value(&ev)))
+                                                                    on:blur=move |_| ctx_stored.with_value(|c| c.commit_rename())
+                                                                    on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                                                        ev.stop_propagation();
+                                                                        if ev.key() == "Enter" {
+                                                                            ctx_stored.with_value(|c| c.commit_rename());
+                                                                        } else if ev.key() == "Escape" {
+                                                                            ctx_stored.with_value(|c| c.renaming_path.set(None));
+                                                                        }
+                                                                    }
+                                                                    autofocus=true
+                                                                />
+                                                            }.into_view()
+                                                        } else {
+                                                            let p_dbl = path_renaming.clone();
+                                                            let n_dbl = name_rename.clone();
+                                                            view! {
+                                                                <span
+                                                                    class="text-xs font-medium text-fg truncate"
+                                                                    on:dblclick=move |ev: web_sys::MouseEvent| {
+                                                                        ev.stop_propagation();
+                                                                        ctx_stored.with_value(|c| c.begin_rename(p_dbl.clone(), n_dbl.clone()));
+                                                                    }
+                                                                >
+                                                                    {name.clone()}
+                                                                </span>
+                                                            }.into_view()
+                                                        }
+                                                    }}
+                                                    {is_open.then(|| view! {
+                                                        <span class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="Currently open"></span>
+                                                    })}
+                                                </div>
+                                                <div class="mt-0.5 text-[11px] text-subtle tabular-nums truncate">
+                                                    {meta_line}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    }
+                                }).collect::<Vec<_>>()}
+                            </div>
+                        }.into_view()
+                    }}
+                </main>
+
+                // Card Right-Click Context Menu
+                {move || {
+                    let Some(m) = ctx_stored.with_value(|c| c.menu.get()) else {
+                        return view! {}.into_view();
+                    };
+                    let menu_sig = ctx_stored.with_value(|c| c.menu);
+                    let style = format!("left:{}px;top:{}px;", m.x, m.y);
+                    let path_o = m.path.clone();
+                    let path_p = m.path.clone();
+                    let path_r = m.path.clone();
+                    let name_r = m.name.clone();
+                    let path_c = m.path.clone();
+                    let path_clr = m.path.clone();
+                    let path_d = m.path.clone();
+                    let name_d = m.name.clone();
+
+                    view! {
+                        <>
+                            <div
+                                class="fixed inset-0 z-[58]"
+                                on:click=move |_| menu_sig.set(None)
+                                on:contextmenu=move |ev| {
+                                    ev.prevent_default();
+                                    menu_sig.set(None);
+                                }
+                            ></div>
+                            <div
+                                class="fixed z-[59] min-w-44 rounded-lg bg-panel/95 backdrop-blur-md border border-border shadow-xl py-1 text-xs"
+                                style=style
+                            >
+                                <button
+                                    class=styles::MENU_ITEM
+                                    on:click=move |_| ctx_stored.with_value(|c| c.open_canvas(path_o.clone()))
+                                >
+                                    <span>"Open"</span>
+                                </button>
+                                <button
+                                    class=styles::MENU_ITEM
+                                    on:click=move |_| {
+                                        menu_sig.set(None);
+                                        ctx_stored.with_value(|c| c.toggle_pin(path_p.clone(), m.pinned));
+                                    }
+                                >
+                                    <span>{if m.pinned { "Unpin" } else { "Pin to top" }}</span>
+                                </button>
+                                <button
+                                    class=styles::MENU_ITEM
+                                    on:click=move |_| ctx_stored.with_value(|c| c.begin_rename(path_r.clone(), name_r.clone()))
+                                >
+                                    <span>"Rename"</span>
+                                </button>
+                                <button
+                                    class=styles::MENU_ITEM
+                                    on:click=move |_| {
+                                        menu_sig.set(None);
+                                        ctx_stored.with_value(|c| c.choose_custom_preview(path_c.clone()));
+                                    }
+                                >
+                                    <span class="flex items-center gap-2">
+                                        {icon::image_small()}
+                                        <span>"Set Cover Image…"</span>
+                                    </span>
+                                </button>
+                                {m.has_custom_preview.then(|| view! {
+                                    <button
+                                        class=styles::MENU_ITEM
+                                        on:click=move |_| {
+                                            menu_sig.set(None);
+                                            ctx_stored.with_value(|c| c.clear_custom_preview(path_clr.clone()));
+                                        }
+                                    >
+                                        <span>"Reset Cover to Board"</span>
+                                    </button>
+                                })}
+                                <div class="h-px bg-border/60 my-1"></div>
+                                <button
+                                    class="flex items-center justify-between w-full text-left px-4 py-1.5 text-xs text-red hover:bg-red/10 transition-colors"
+                                    on:click=move |_| {
+                                        menu_sig.set(None);
+                                        ctx_stored.with_value(|c| c.delete_canvas(path_d.clone(), name_d.clone()));
+                                    }
+                                >
+                                    <span>"Delete"</span>
+                                </button>
+                            </div>
+                        </>
+                    }.into_view()
+                }}
+            </div>
+        }.into_view()
+    }).into_view()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_file_sizes_concisely() {
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(14_336), "14 KB");
+        assert_eq!(format_file_size(1_572_864), "1.5 MB");
+    }
+
+    #[test]
+    fn formats_relative_timestamps() {
+        let now = 1_700_000_000_000;
+        assert_eq!(format_relative_time(now - 20_000, now), "Just now");
+        assert_eq!(format_relative_time(now - 12 * 60_000, now), "12m ago");
+        assert_eq!(format_relative_time(now - 3 * 3_600_000, now), "3h ago");
+        assert_eq!(format_relative_time(now - 2 * 86_400_000, now), "2d ago");
+    }
+
+    #[test]
+    fn sorts_pinned_then_recent_and_maps_quick_open_slots() {
+        let mut meta = CanvasMetadataStore::default();
+        meta.pinned.push("/dir/older-pinned.skea".into());
+        meta.last_opened_ms
+            .insert("/dir/opened-latest.skea".into(), 5000);
+
+        let entries = vec![
+            CanvasFileEntry {
+                path: "/dir/older-pinned.skea".into(),
+                name: "older-pinned".into(),
+                size_bytes: 100,
+                modified_ms: 1000,
+                content: String::new(),
+            },
+            CanvasFileEntry {
+                path: "/dir/modified-mid.skea".into(),
+                name: "modified-mid".into(),
+                size_bytes: 200,
+                modified_ms: 3000,
+                content: String::new(),
+            },
+            CanvasFileEntry {
+                path: "/dir/opened-latest.skea".into(),
+                name: "opened-latest".into(),
+                size_bytes: 300,
+                modified_ms: 2000,
+                content: String::new(),
+            },
+        ];
+
+        let cards = build_sorted_cards(entries, &meta);
+        assert_eq!(quick_open_target(&cards, 0), Some("/dir/older-pinned.skea"));
+        assert_eq!(
+            quick_open_target(&cards, 1),
+            Some("/dir/opened-latest.skea")
+        );
+        assert_eq!(quick_open_target(&cards, 2), Some("/dir/modified-mid.skea"));
+        assert_eq!(quick_open_target(&cards, 3), None);
+    }
+}
