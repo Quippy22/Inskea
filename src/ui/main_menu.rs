@@ -499,10 +499,10 @@ pub fn MainMenuButton(context: MainMenuContext) -> impl IntoView {
             <div class=format!("{} flex items-center pointer-events-auto", styles::PANEL)>
                 <IconButton
                     on_click=on_open
-                    title="Main Menu (Ctrl+Shift+H)"
+                    title="Back to Main Menu (Ctrl+Shift+H)"
                     class=styles::BTN_COLLAPSE
                 >
-                    {icon::frames_grid()}
+                    {icon::arrow_left()}
                 </IconButton>
             </div>
         </div>

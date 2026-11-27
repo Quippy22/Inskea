@@ -198,6 +198,13 @@ pub fn image_small() -> impl IntoView {
     svg(IMG_SVG, "w-3.5 h-3.5")
 }
 
+/// Back arrow icon used to return to the Main Menu from the canvas.
+pub fn arrow_left() -> impl IntoView {
+    const ARROW_LEFT_SVG: &str =
+        r#"<svg viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>"#;
+    svg(ARROW_LEFT_SVG, DEFAULT_CLASS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::inner;
