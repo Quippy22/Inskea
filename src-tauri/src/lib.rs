@@ -280,6 +280,7 @@ fn validate_canvas_rename(old_path: &str, new_name: &str) -> Result<PathBuf, Str
     if trimmed.is_empty()
         || trimmed == "."
         || trimmed == ".."
+        || trimmed.eq_ignore_ascii_case(".skea")
         || trimmed.contains(['/', '\\'])
     {
         return Err("invalid canvas name".into());
@@ -293,6 +294,59 @@ fn validate_canvas_rename(old_path: &str, new_name: &str) -> Result<PathBuf, Str
         .parent()
         .ok_or_else(|| "canvas path must have a parent directory".to_string())?;
     Ok(parent.join(file_name))
+}
+
+/// Remove a deleted canvas path from persisted pin, timestamp, and cover metadata.
+fn remove_canvas_meta(store: &mut CanvasMetadataStore, path: &str) -> bool {
+    let len_before = store.pinned.len();
+    store.pinned.retain(|p| p != path);
+    let mut changed = store.pinned.len() != len_before;
+    changed |= store.last_opened_ms.remove(path).is_some();
+    changed |= store.custom_previews.remove(path).is_some();
+    changed
+}
+
+/// Re-key persisted pin, timestamp, and cover metadata after a canvas rename.
+fn migrate_canvas_meta(store: &mut CanvasMetadataStore, old_path: &str, new_path: &str) -> bool {
+    if old_path == new_path {
+        return false;
+    }
+    let mut changed = false;
+    for entry in &mut store.pinned {
+        if entry == old_path {
+            *entry = new_path.to_string();
+            changed = true;
+        }
+    }
+    if let Some(ts) = store.last_opened_ms.remove(old_path) {
+        store.last_opened_ms.insert(new_path.to_string(), ts);
+        changed = true;
+    }
+    if let Some(preview) = store.custom_previews.remove(old_path) {
+        store.custom_previews.insert(new_path.to_string(), preview);
+        changed = true;
+    }
+    changed
+}
+
+/// Re-apply pin, last-opened, and custom-preview metadata when restoring a deleted canvas.
+fn restore_canvas_meta_in_store(
+    store: &mut CanvasMetadataStore,
+    path: &str,
+    pinned: bool,
+    last_opened_ms: Option<u64>,
+    custom_preview_path: Option<String>,
+) {
+    store.pinned.retain(|p| p != path);
+    if pinned {
+        store.pinned.push(path.to_string());
+    }
+    if let Some(ts) = last_opened_ms {
+        store.last_opened_ms.insert(path.to_string(), ts);
+    }
+    if let Some(preview) = custom_preview_path {
+        store.custom_previews.insert(path.to_string(), preview);
+    }
 }
 
 #[tauri::command]
@@ -409,24 +463,36 @@ fn open_directory(app_handle: tauri::AppHandle, dir: Option<String>) -> Result<(
 }
 
 #[tauri::command]
-fn delete_canvas(path: String) -> Result<(), String> {
-    let path = validate_file_path(&path)?;
-    let is_skea = path
+fn delete_canvas(app_handle: tauri::AppHandle, path: String) -> Result<(), String> {
+    let validated = validate_file_path(&path)?;
+    let is_skea = validated
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("skea"));
     if !is_skea {
         return Err("can only delete .skea canvas files".into());
     }
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("failed to delete canvas: {error}")),
+    match fs::remove_file(&validated) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("failed to delete canvas: {error}")),
     }
+    if let Ok(meta_path) = setup::canvas_meta_file(&app_handle) {
+        if let Ok(mut store) = read_meta_from_path(&meta_path) {
+            if remove_canvas_meta(&mut store, &path) {
+                let _ = write_meta_to_path(&meta_path, &store);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
-fn rename_canvas(old_path: String, new_name: String) -> Result<String, String> {
+fn rename_canvas(
+    app_handle: tauri::AppHandle,
+    old_path: String,
+    new_name: String,
+) -> Result<String, String> {
     let src = validate_file_path(&old_path)?;
     let dest = validate_canvas_rename(&old_path, &new_name)?;
     if dest == src {
@@ -436,7 +502,34 @@ fn rename_canvas(old_path: String, new_name: String) -> Result<String, String> {
         return Err("a canvas with that name already exists".into());
     }
     fs::rename(&src, &dest).map_err(|e| format!("failed to rename canvas: {e}"))?;
-    Ok(dest.to_string_lossy().to_string())
+    let new_path = dest.to_string_lossy().to_string();
+    if let Ok(meta_path) = setup::canvas_meta_file(&app_handle) {
+        if let Ok(mut store) = read_meta_from_path(&meta_path) {
+            if migrate_canvas_meta(&mut store, &old_path, &new_path) {
+                let _ = write_meta_to_path(&meta_path, &store);
+            }
+        }
+    }
+    Ok(new_path)
+}
+
+#[tauri::command]
+fn restore_canvas_meta(
+    app_handle: tauri::AppHandle,
+    path: String,
+    pinned: bool,
+    last_opened_ms: Option<u64>,
+    custom_preview_path: Option<String>,
+) -> Result<CanvasMetadataStore, String> {
+    let _ = validate_file_path(&path)?;
+    if let Some(ref preview) = custom_preview_path {
+        let _ = validate_file_path(preview)?;
+    }
+    let meta_path = setup::canvas_meta_file(&app_handle)?;
+    let mut store = read_meta_from_path(&meta_path)?;
+    restore_canvas_meta_in_store(&mut store, &path, pinned, last_opened_ms, custom_preview_path);
+    write_meta_to_path(&meta_path, &store)?;
+    Ok(store)
 }
 
 /// Image formats the editor can embed, with the MIME type used in their data URL.
@@ -478,9 +571,10 @@ fn read_image_data(path: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        file_exists, image_mime, is_skea_arg, read_meta_from_path, resolve_arg,
-        validate_canvas_rename, validate_dir_path, validate_file_path, validate_snippet_id,
-        write_atomic, write_meta_to_path, CanvasMetadataStore,
+        file_exists, image_mime, is_skea_arg, migrate_canvas_meta, read_meta_from_path,
+        remove_canvas_meta, resolve_arg, restore_canvas_meta_in_store, validate_canvas_rename,
+        validate_dir_path, validate_file_path, validate_snippet_id, write_atomic,
+        write_meta_to_path, CanvasMetadataStore,
     };
     use std::path::Path;
 
@@ -564,6 +658,7 @@ mod tests {
     #[test]
     fn canvas_rename_validates_name_and_appends_extension() {
         assert!(validate_canvas_rename("/tmp/a.skea", "").is_err());
+        assert!(validate_canvas_rename("/tmp/a.skea", ".skea").is_err());
         assert!(validate_canvas_rename("/tmp/a.skea", "../evil").is_err());
         assert!(validate_canvas_rename("/tmp/a.skea", "sub/name").is_err());
         assert_eq!(
@@ -593,6 +688,43 @@ mod tests {
         let loaded = read_meta_from_path(&meta_path).unwrap();
         assert_eq!(loaded, store);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn canvas_metadata_migrates_removes_and_restores() {
+        let mut store = CanvasMetadataStore::default();
+        store.pinned.push("/tmp/a.skea".into());
+        store.last_opened_ms.insert("/tmp/a.skea".into(), 42);
+        store
+            .custom_previews
+            .insert("/tmp/a.skea".into(), "/tmp/cover.png".into());
+
+        assert!(migrate_canvas_meta(&mut store, "/tmp/a.skea", "/tmp/b.skea"));
+        assert_eq!(store.pinned, vec!["/tmp/b.skea"]);
+        assert_eq!(store.last_opened_ms.get("/tmp/b.skea"), Some(&42));
+        assert_eq!(
+            store.custom_previews.get("/tmp/b.skea").map(String::as_str),
+            Some("/tmp/cover.png")
+        );
+
+        assert!(remove_canvas_meta(&mut store, "/tmp/b.skea"));
+        assert!(store.pinned.is_empty());
+        assert!(store.last_opened_ms.is_empty());
+        assert!(store.custom_previews.is_empty());
+
+        restore_canvas_meta_in_store(
+            &mut store,
+            "/tmp/b.skea",
+            true,
+            Some(42),
+            Some("/tmp/cover.png".into()),
+        );
+        assert_eq!(store.pinned, vec!["/tmp/b.skea"]);
+        assert_eq!(store.last_opened_ms.get("/tmp/b.skea"), Some(&42));
+        assert_eq!(
+            store.custom_previews.get("/tmp/b.skea").map(String::as_str),
+            Some("/tmp/cover.png")
+        );
     }
 }
 
@@ -798,7 +930,8 @@ pub fn run() {
             set_canvas_custom_preview,
             open_directory,
             delete_canvas,
-            rename_canvas
+            rename_canvas,
+            restore_canvas_meta
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

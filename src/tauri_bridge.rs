@@ -569,6 +569,26 @@ pub async fn rename_canvas(old_path: &str, new_name: &str) -> Result<String, Str
         .ok_or_else(|| "failed to rename canvas".into())
 }
 
+/// Restore persisted pin, last-opened, and custom-preview metadata for a canvas path.
+pub async fn restore_canvas_meta(
+    path: &str,
+    pinned: bool,
+    last_opened_ms: Option<u64>,
+    custom_preview_path: Option<&str>,
+) -> Result<CanvasMetadataStore, String> {
+    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
+        "path": path,
+        "pinned": pinned,
+        "lastOpenedMs": last_opened_ms,
+        "customPreviewPath": custom_preview_path,
+    }))
+    .map_err(|e| format!("serialization error: {e}"))?;
+    let result = invoke("restore_canvas_meta", args)
+        .await
+        .map_err(invoke_error)?;
+    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::with_skea_extension;
