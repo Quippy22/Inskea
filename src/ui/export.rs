@@ -181,17 +181,32 @@ pub fn preview_crop_rect(scene: &Scene) -> Option<Rect> {
     Some(Rect::new(min_x - pad, min_y - pad, w, h))
 }
 
-/// Render a board preview SVG sized proportionally to fit within `max_w x max_h`
+/// Expand `crop` centered so it matches `target_aspect` (`width / height`),
+/// preventing mismatched letterbox bars inside fixed-aspect card previews.
+fn frame_crop_to_aspect(crop: Rect, target_aspect: f64) -> Rect {
+    let cw = crop.w.max(1.0);
+    let ch = crop.h.max(1.0);
+    let current_aspect = cw / ch;
+    if current_aspect < target_aspect {
+        let framed_w = ch * target_aspect;
+        Rect::new(crop.x - (framed_w - cw) * 0.5, crop.y, framed_w, ch)
+    } else if current_aspect > target_aspect {
+        let framed_h = cw / target_aspect;
+        Rect::new(crop.x, crop.y - (framed_h - ch) * 0.5, cw, framed_h)
+    } else {
+        crop
+    }
+}
+
+/// Render a board preview SVG framed to the `max_w x max_h` aspect ratio
 /// so the export rasterizer produces a crisp low-resolution card thumbnail.
 pub fn scene_to_thumbnail_svg(scene: &Scene, bg: Theme, max_w: u32, max_h: u32) -> Option<String> {
     let crop = preview_crop_rect(scene)?;
-    let max_w = (max_w.max(1)) as f64;
-    let max_h = (max_h.max(1)) as f64;
-    let scale = (max_w / crop.w.max(1.0)).min(max_h / crop.h.max(1.0));
-    let out_w = (crop.w * scale).round().max(1.0);
-    let out_h = (crop.h * scale).round().max(1.0);
+    let out_w = (max_w.max(1)) as f64;
+    let out_h = (max_h.max(1)) as f64;
+    let framed = frame_crop_to_aspect(crop, out_w / out_h);
     let element_body = svg_body(&scene.elements_in_view(crop), None);
-    Some(svg_document(crop, out_w, out_h, bg, &element_body))
+    Some(svg_document(framed, out_w, out_h, bg, &element_body))
 }
 
 /// The on-screen canvas background. Exports paint it too: the default drawing
@@ -1388,7 +1403,11 @@ mod tests {
 
         let svg = scene_to_thumbnail_svg(&scene, Theme::Storm, 200, 150).unwrap();
         assert!(svg.contains(r#"width="200""#));
-        assert!(svg.contains(r#"height="100""#));
-        assert!(svg.contains(r#"viewBox="10 20 400 200""#));
+        assert!(svg.contains(r#"height="150""#));
+        assert!(svg.contains(r#"viewBox="10 -30 400 300""#));
+
+        // Tall cover frame (100x400) centers horizontally to fill 16:10 (480x300).
+        let tall = frame_crop_to_aspect(Rect::new(0.0, 0.0, 100.0, 400.0), 480.0 / 300.0);
+        assert_eq!(tall, Rect::new(-270.0, 0.0, 640.0, 400.0));
     }
 }
