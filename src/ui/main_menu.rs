@@ -7,7 +7,7 @@ use crate::document::{DocContext, PendingAction, RequestAction};
 use crate::model::Scene;
 use crate::skea;
 use crate::tauri_bridge::{self, CanvasFileEntry, CanvasMetadataStore};
-use crate::ui::components::{IconButton, SegmentedControl};
+use crate::ui::components::{IconButton, LogoAnimation, SegmentedControl};
 use crate::ui::settings::{resolve_default_dir, set_active_save_dir};
 use crate::ui::{export, file_ops, icon, notify, styles};
 use leptos::*;
@@ -971,21 +971,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                 // Full-width top bar: Logo top-left, Search center, Actions top-right
                 <header class="relative z-20 w-full px-6 pt-5 pb-3 grid grid-cols-[auto_1fr] sm:grid-cols-[1fr_auto_1fr] items-center gap-4 shrink-0">
                     <div class="flex items-center gap-2 min-w-0 justify-self-start">
-                        <svg
-                            viewBox="0 0 24 24"
-                            class="w-4 h-4 text-accent shrink-0"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            aria-hidden="true"
-                        >
-                            <path d="M12 19l7-7 3 3-7 7-3-3z" />
-                            <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-                            <path d="M2 2l7.586 7.586" />
-                            <circle cx="11" cy="11" r="2" />
-                        </svg>
+                        <LogoAnimation size=34.0 show_text=false spinning=false animated=false />
                         <span class="text-sm font-semibold tracking-[0.14em] uppercase text-fg">"Inskea"</span>
                     </div>
 
