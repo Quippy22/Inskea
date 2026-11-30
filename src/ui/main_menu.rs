@@ -4,6 +4,7 @@
 
 use crate::canvas::settings::{CanvasSettings, Theme};
 use crate::document::{DocContext, PendingAction, RequestAction};
+use crate::model::Scene;
 use crate::skea;
 use crate::tauri_bridge::{self, CanvasFileEntry, CanvasMetadataStore};
 use crate::ui::components::{IconButton, SegmentedControl};
@@ -26,6 +27,9 @@ thread_local! {
     /// Cached reduced-resolution PNG data URLs keyed by `(path, modified_ms, theme_attr)`.
     static THUMB_CACHE: std::cell::RefCell<HashMap<(String, u64, &'static str), String>> =
         std::cell::RefCell::new(HashMap::new());
+    /// Cached custom cover image data URLs keyed by `(canvas_path, image_path)`.
+    static COVER_CACHE: std::cell::RefCell<HashMap<(String, String), String>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,7 +42,6 @@ pub struct CanvasCardData {
     pub element_count: usize,
     pub pinned: bool,
     pub custom_preview_path: Option<String>,
-    pub raw_content: String,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +94,7 @@ pub struct MainMenuContext {
     pub whats_new_open: RwSignal<bool>,
     pub thumbnails: RwSignal<HashMap<String, String>>,
     pub failed_thumbs: RwSignal<HashSet<String>>,
+    refresh_gen: RwSignal<u64>,
     menu: RwSignal<Option<CardContextMenu>>,
     pub pending_delete: RwSignal<Option<PendingDelete>>,
     pub delete_undo: RwSignal<Option<DeletedCanvasUndo>>,
@@ -127,6 +131,7 @@ impl MainMenuContext {
             whats_new_open,
             thumbnails: create_rw_signal(HashMap::new()),
             failed_thumbs: create_rw_signal(HashSet::new()),
+            refresh_gen: create_rw_signal(0),
             menu: create_rw_signal(None),
             pending_delete: create_rw_signal(None),
             delete_undo: create_rw_signal(None),
@@ -158,6 +163,8 @@ impl MainMenuContext {
         if !tauri_bridge::is_tauri() {
             return;
         }
+        let gen = self.refresh_gen.get_untracked().wrapping_add(1);
+        self.refresh_gen.set(gen);
         let ctx = self.clone();
         ctx.loading.set(true);
         spawn_local(async move {
@@ -171,18 +178,24 @@ impl MainMenuContext {
                 Some(d) => d.to_string(),
                 None => tauri_bridge::get_documents_dir().await.unwrap_or_default(),
             };
+            if ctx.refresh_gen.get_untracked() != gen {
+                return;
+            }
             ctx.effective_dir.set(resolved_dir);
 
             let files_res = tauri_bridge::list_canvases(dir_override.as_deref()).await;
             let meta = tauri_bridge::load_canvas_meta().await.unwrap_or_default();
+            if ctx.refresh_gen.get_untracked() != gen {
+                return;
+            }
 
             match files_res {
                 Ok(raw_entries) => {
-                    let cards = build_sorted_cards(raw_entries, &meta);
+                    let (cards, scenes) = build_cards_and_scenes(raw_entries, &meta);
                     let theme = ctx.settings.get_untracked().theme;
                     ctx.entries.set(cards.clone());
                     ctx.loading.set(false);
-                    ctx.populate_thumbnails(cards, theme);
+                    ctx.populate_thumbnails(cards, scenes, theme, gen);
                 }
                 Err(err) => {
                     ctx.loading.set(false);
@@ -195,10 +208,23 @@ impl MainMenuContext {
         });
     }
 
-    fn populate_thumbnails(&self, cards: Vec<CanvasCardData>, theme: Theme) {
+    fn populate_thumbnails(
+        &self,
+        cards: Vec<CanvasCardData>,
+        mut scenes: HashMap<String, Scene>,
+        theme: Theme,
+        gen: u64,
+    ) {
         let thumbnails = self.thumbnails;
         let failed_thumbs = self.failed_thumbs;
+        let refresh_gen = self.refresh_gen;
+        let menu_open = self.open;
         spawn_local(async move {
+            let is_current = || refresh_gen.get_untracked() == gen && menu_open.get_untracked();
+            if !is_current() {
+                return;
+            }
+
             let valid_rendered: HashSet<String> = cards
                 .iter()
                 .filter(|c| c.element_count > 0 || c.custom_preview_path.is_some())
@@ -213,8 +239,20 @@ impl MainMenuContext {
             let mut to_render = Vec::new();
 
             for card in cards {
+                if !is_current() {
+                    return;
+                }
                 if let Some(custom_path) = card.custom_preview_path.clone() {
+                    let cover_key = (card.path.clone(), custom_path.clone());
+                    if let Some(cached) = COVER_CACHE.with(|c| c.borrow().get(&cover_key).cloned())
+                    {
+                        initial.insert(card.path.clone(), cached);
+                        continue;
+                    }
                     if let Ok(data_url) = tauri_bridge::read_image_data(&custom_path).await {
+                        COVER_CACHE.with(|c| {
+                            c.borrow_mut().insert(cover_key, data_url.clone());
+                        });
                         initial.insert(card.path.clone(), data_url);
                         continue;
                     }
@@ -227,6 +265,9 @@ impl MainMenuContext {
                 }
             }
 
+            if !is_current() {
+                return;
+            }
             if !initial.is_empty() {
                 thumbnails.update(|map| {
                     map.extend(initial);
@@ -234,16 +275,26 @@ impl MainMenuContext {
             }
 
             for card in to_render {
-                let Ok(scene) = skea::load_from_str(&card.raw_content) else {
+                if !is_current() {
+                    return;
+                }
+                let Some(scene) = scenes.remove(&card.path) else {
                     failed_thumbs.update(|set| {
                         set.insert(card.path.clone());
                     });
                     continue;
                 };
-                if let Some(data_url) =
-                    export::render_scene_thumbnail_data_url(&scene, theme, THUMB_MAX_W, THUMB_MAX_H)
-                        .await
-                {
+                let rendered = export::render_scene_thumbnail_data_url(
+                    &scene,
+                    theme,
+                    THUMB_MAX_W,
+                    THUMB_MAX_H,
+                )
+                .await;
+                if !is_current() {
+                    return;
+                }
+                if let Some(data_url) = rendered {
                     let cache_key = (card.path.clone(), card.modified_ms, theme.attr());
                     THUMB_CACHE.with(|c| {
                         c.borrow_mut().insert(cache_key, data_url.clone());
@@ -325,7 +376,6 @@ impl MainMenuContext {
             };
             let meta = tauri_bridge::load_canvas_meta().await.unwrap_or_default();
             let cards = build_sorted_cards(raw_entries, &meta);
-            ctx.entries.set(cards.clone());
             if let Some(path) = quick_open_target(&cards, slot) {
                 ctx.open_canvas(path.to_string());
             } else {
@@ -365,7 +415,14 @@ impl MainMenuContext {
             };
             match tauri_bridge::set_canvas_custom_preview(&canvas_path, Some(&img_path)).await {
                 Ok(_) => {
+                    COVER_CACHE.with(|c| {
+                        c.borrow_mut().retain(|(p, _), _| p != &canvas_path);
+                    });
                     if let Ok(data_url) = tauri_bridge::read_image_data(&img_path).await {
+                        COVER_CACHE.with(|c| {
+                            c.borrow_mut()
+                                .insert((canvas_path.clone(), img_path.clone()), data_url.clone());
+                        });
                         ctx.thumbnails.update(|map| {
                             map.insert(canvas_path.clone(), data_url);
                         });
@@ -388,6 +445,9 @@ impl MainMenuContext {
                 notify::error(ctx.doc.notifications, format!("Could not reset cover: {e}"));
                 return;
             }
+            COVER_CACHE.with(|c| {
+                c.borrow_mut().retain(|(p, _), _| p != &canvas_path);
+            });
             ctx.thumbnails.update(|map| {
                 map.remove(&canvas_path);
             });
@@ -432,6 +492,12 @@ impl MainMenuContext {
             }
             ctx.entries
                 .update(|list| list.retain(|c| c.path != pending.path));
+            ctx.thumbnails.update(|map| {
+                map.remove(&pending.path);
+            });
+            COVER_CACHE.with(|c| {
+                c.borrow_mut().retain(|(p, _), _| p != &pending.path);
+            });
 
             if let Some(content) = content {
                 let id = NEXT_UNDO_ID.fetch_add(1, Ordering::Relaxed);
@@ -519,6 +585,9 @@ impl MainMenuContext {
         spawn_local(async move {
             match tauri_bridge::rename_canvas(&old_path, &draft).await {
                 Ok(new_path) => {
+                    COVER_CACHE.with(|c| {
+                        c.borrow_mut().retain(|(p, _), _| p != &old_path);
+                    });
                     if ctx.doc.saved_path.get_untracked().as_deref() == Some(old_path.as_str()) {
                         ctx.doc.saved_path.set(Some(new_path));
                     }
@@ -548,16 +617,24 @@ impl MainMenuContext {
 
 // ── Pure Metadata, Sorting & Formatting Helpers ────────────────────────────
 
-pub fn build_sorted_cards(
+fn build_cards_and_scenes(
     entries: Vec<CanvasFileEntry>,
     meta: &CanvasMetadataStore,
-) -> Vec<CanvasCardData> {
+) -> (Vec<CanvasCardData>, HashMap<String, Scene>) {
+    let mut scenes = HashMap::new();
     let mut cards: Vec<CanvasCardData> = entries
         .into_iter()
         .map(|entry| {
-            let element_count = skea::load_from_str(&entry.content)
-                .map(|scene| scene.element_count())
-                .unwrap_or(0);
+            let element_count = match skea::load_from_str(&entry.content) {
+                Ok(scene) => {
+                    let count = scene.element_count();
+                    if count > 0 {
+                        scenes.insert(entry.path.clone(), scene);
+                    }
+                    count
+                }
+                Err(_) => 0,
+            };
             let pinned = meta.pinned.iter().any(|p| p == &entry.path);
             let last_opened_ms = meta.last_opened_ms.get(&entry.path).copied();
             let custom_preview_path = meta.custom_previews.get(&entry.path).cloned();
@@ -570,12 +647,18 @@ pub fn build_sorted_cards(
                 element_count,
                 pinned,
                 custom_preview_path,
-                raw_content: entry.content,
             }
         })
         .collect();
     sort_cards(&mut cards);
-    cards
+    (cards, scenes)
+}
+
+pub fn build_sorted_cards(
+    entries: Vec<CanvasFileEntry>,
+    meta: &CanvasMetadataStore,
+) -> Vec<CanvasCardData> {
+    build_cards_and_scenes(entries, meta).0
 }
 
 pub fn sort_cards(cards: &mut [CanvasCardData]) {
@@ -659,7 +742,6 @@ pub fn MainMenuButton(context: MainMenuContext) -> impl IntoView {
         move || {
             context.settings_open.set(false);
             context.open.set(true);
-            context.refresh();
         }
     };
 
@@ -732,7 +814,9 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
         });
         create_effect(move |_| {
             let val = startup_signal.get();
-            settings.update(|s| s.open_home_on_start = val);
+            if settings.with_untracked(|s| s.open_home_on_start) != val {
+                settings.update(|s| s.open_home_on_start = val);
+            }
         });
     }
 
