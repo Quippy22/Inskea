@@ -1417,7 +1417,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                         </button>
                                         <button
                                             type="button"
-                                            class="flex items-center justify-center h-8 px-3 text-xs rounded-md border border-red/60 text-red bg-red/10 hover:bg-red/20 transition-colors"
+                                            class="flex items-center justify-center h-8 px-3 text-xs font-medium rounded-md border border-red bg-red text-bg hover:bg-red/90 transition-colors"
                                             on:click=move |_| ctx_stored.with_value(|c| c.confirm_delete())
                                         >
                                             "Delete"
