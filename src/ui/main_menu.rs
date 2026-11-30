@@ -415,13 +415,20 @@ impl MainMenuContext {
     }
 
     pub fn open_file_dialog(&self) {
+        if !tauri_bridge::is_tauri() {
+            let doc = self.doc.clone();
+            (self.request_action)(PendingAction {
+                label: "open another drawing",
+                run: Rc::new(move || file_ops::file_open(doc.clone())),
+            });
+            return;
+        }
         let ctx = self.clone();
-        (self.request_action)(PendingAction {
-            label: "open another drawing",
-            run: Rc::new(move || {
-                ctx.close_menu();
-                file_ops::file_open(ctx.doc.clone());
-            }),
+        spawn_local(async move {
+            let dir = resolve_default_dir().await;
+            if let Some(path) = tauri_bridge::pick_open_path(dir.as_deref()).await {
+                ctx.open_canvas(path);
+            }
         });
     }
 
@@ -969,13 +976,13 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                 aria-label="Main Menu"
             >
                 // Full-width top bar: Logo top-left, Search center, Actions top-right
-                <header class="relative z-20 w-full px-6 pt-5 pb-3 grid grid-cols-[auto_1fr] sm:grid-cols-[1fr_auto_1fr] items-center gap-4 shrink-0">
+                <header class="relative z-20 w-full px-6 pt-5 pb-3 grid grid-cols-[auto_1fr] md:grid-cols-[1fr_auto_1fr] items-center gap-4 shrink-0">
                     <div class="flex items-center gap-2 min-w-0 justify-self-start">
                         <LogoAnimation size=34.0 show_text=false spinning=false animated=false />
                         <span class="text-sm font-semibold tracking-[0.14em] uppercase text-fg">"Inskea"</span>
                     </div>
 
-                    <div class="relative flex items-center col-span-2 order-last sm:order-none sm:col-span-1 sm:justify-self-center w-full sm:w-72 md:w-80">
+                    <div class="relative flex items-center col-span-2 order-last md:order-none md:col-span-1 md:justify-self-center w-full md:w-[min(53rem,calc(100vw-31rem))]">
                         <span class="pointer-events-none absolute left-2.5 text-subtle">
                             {icon::search_small()}
                         </span>
@@ -1031,7 +1038,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                             type="button"
                             class=styles::BTN_TEXT
                             on:click=move |_| ctx_stored.with_value(|c| c.open_file_dialog())
-                            title="Open File… (Ctrl+O)"
+                            title="Open from computer… (Ctrl+O)"
                         >
                             "Open…"
                         </button>
