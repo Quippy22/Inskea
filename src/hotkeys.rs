@@ -53,7 +53,7 @@ pub(crate) const FILE_SHORTCUTS: &[(&str, &str)] = &[
 
 pub(crate) const MAIN_MENU_SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+Shift+H", "Toggle main menu"),
-    ("Ctrl+1 / 2 / 3", "Quick-open newest canvas"),
+    ("Ctrl+1 / 2 / 3", "Quick-open top 3 canvases"),
 ];
 
 pub struct HotkeysContext {
@@ -254,8 +254,12 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                 ctx.main_menu.open_file_dialog();
             }
             (true, "h") | (true, "H") if shift && tauri_bridge::is_tauri() => {
-                ctx.main_menu.settings_open.set(false);
-                ctx.main_menu.open.update(|v| *v = !*v);
+                if ctx.main_menu.open.get_untracked() {
+                    ctx.main_menu.close_menu();
+                } else {
+                    ctx.main_menu.settings_open.set(false);
+                    ctx.main_menu.open.set(true);
+                }
             }
             (true, "1") if tauri_bridge::is_tauri() => {
                 ctx.main_menu.open_quick_slot(0);

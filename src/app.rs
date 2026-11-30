@@ -845,6 +845,7 @@ pub fn App() -> impl IntoView {
     {
         let catalogue_escape = catalogue.clone();
         let frames_escape = frames.clone();
+        let main_menu_escape = main_menu.clone();
         let _ = window_event_listener(leptos::ev::keydown, move |ev: leptos::ev::KeyboardEvent| {
             if ev.key() != "Escape" {
                 return;
@@ -864,12 +865,14 @@ pub fn App() -> impl IntoView {
             } else if main_menu_pending_delete.get_untracked().is_some() {
                 ev.prevent_default();
                 main_menu_pending_delete.set(None);
+            } else if main_menu_escape.dismiss_card_menu() {
+                ev.prevent_default();
             } else if main_menu_settings_open.get_untracked() {
                 ev.prevent_default();
                 main_menu_settings_open.set(false);
             } else if main_menu_open.get_untracked() {
                 ev.prevent_default();
-                main_menu_open.set(false);
+                main_menu_escape.close_menu();
             } else if catalogue_escape.pending.get_untracked().is_some() {
                 ev.prevent_default();
                 catalogue_escape.cancel_save();

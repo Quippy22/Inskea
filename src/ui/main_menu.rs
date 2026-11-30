@@ -7,13 +7,14 @@ use crate::document::{DocContext, PendingAction, RequestAction};
 use crate::skea;
 use crate::tauri_bridge::{self, CanvasFileEntry, CanvasMetadataStore};
 use crate::ui::components::{IconButton, SegmentedControl};
-use crate::ui::settings::resolve_default_dir;
+use crate::ui::settings::{resolve_default_dir, set_active_save_dir};
 use crate::ui::{export, file_ops, icon, notify, styles};
 use leptos::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 static NEXT_UNDO_ID: AtomicU64 = AtomicU64::new(1);
@@ -89,6 +90,7 @@ pub struct MainMenuContext {
     pub shortcuts_open: RwSignal<bool>,
     pub whats_new_open: RwSignal<bool>,
     pub thumbnails: RwSignal<HashMap<String, String>>,
+    pub failed_thumbs: RwSignal<HashSet<String>>,
     menu: RwSignal<Option<CardContextMenu>>,
     pub pending_delete: RwSignal<Option<PendingDelete>>,
     pub delete_undo: RwSignal<Option<DeletedCanvasUndo>>,
@@ -124,11 +126,30 @@ impl MainMenuContext {
             shortcuts_open,
             whats_new_open,
             thumbnails: create_rw_signal(HashMap::new()),
+            failed_thumbs: create_rw_signal(HashSet::new()),
             menu: create_rw_signal(None),
             pending_delete: create_rw_signal(None),
             delete_undo: create_rw_signal(None),
             renaming_path: create_rw_signal(None),
             rename_draft: create_rw_signal(String::new()),
+        }
+    }
+
+    pub fn close_menu(&self) {
+        self.menu.set(None);
+        self.pending_delete.set(None);
+        self.renaming_path.set(None);
+        self.settings_open.set(false);
+        self.open.set(false);
+    }
+
+    /// Dismiss the card context menu if open; returns `true` when one was active.
+    pub fn dismiss_card_menu(&self) -> bool {
+        if self.menu.get_untracked().is_some() {
+            self.menu.set(None);
+            true
+        } else {
+            false
         }
     }
 
@@ -141,7 +162,15 @@ impl MainMenuContext {
         ctx.loading.set(true);
         spawn_local(async move {
             let dir_override = ctx.save_dir.get_untracked();
-            let resolved_dir = resolve_default_dir().await.unwrap_or_default();
+            set_active_save_dir(dir_override.clone());
+            let resolved_dir = match dir_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+            {
+                Some(d) => d.to_string(),
+                None => tauri_bridge::get_documents_dir().await.unwrap_or_default(),
+            };
             ctx.effective_dir.set(resolved_dir);
 
             let files_res = tauri_bridge::list_canvases(dir_override.as_deref()).await;
@@ -168,7 +197,18 @@ impl MainMenuContext {
 
     fn populate_thumbnails(&self, cards: Vec<CanvasCardData>, theme: Theme) {
         let thumbnails = self.thumbnails;
+        let failed_thumbs = self.failed_thumbs;
         spawn_local(async move {
+            let valid_rendered: HashSet<String> = cards
+                .iter()
+                .filter(|c| c.element_count > 0 || c.custom_preview_path.is_some())
+                .map(|c| c.path.clone())
+                .collect();
+            thumbnails.update(|map| {
+                map.retain(|path, _| valid_rendered.contains(path));
+            });
+            failed_thumbs.update(|set| set.clear());
+
             let mut initial = HashMap::new();
             let mut to_render = Vec::new();
 
@@ -195,6 +235,9 @@ impl MainMenuContext {
 
             for card in to_render {
                 let Ok(scene) = skea::load_from_str(&card.raw_content) else {
+                    failed_thumbs.update(|set| {
+                        set.insert(card.path.clone());
+                    });
                     continue;
                 };
                 if let Some(data_url) =
@@ -208,53 +251,48 @@ impl MainMenuContext {
                     thumbnails.update(|map| {
                         map.insert(card.path.clone(), data_url);
                     });
+                } else {
+                    failed_thumbs.update(|set| {
+                        set.insert(card.path.clone());
+                    });
                 }
             }
         });
     }
 
     pub fn open_canvas(&self, path: String) {
-        let doc = self.doc.clone();
-        let menu_open = self.open;
-        let settings_open = self.settings_open;
-        let card_menu = self.menu;
+        if self.doc.saved_path.get_untracked().as_deref() == Some(path.as_str()) {
+            self.close_menu();
+            return;
+        }
+        let ctx = self.clone();
         (self.request_action)(PendingAction {
             label: "open another drawing",
             run: Rc::new(move || {
-                card_menu.set(None);
-                settings_open.set(false);
-                menu_open.set(false);
-                file_ops::open_path(doc.clone(), path.clone());
+                ctx.close_menu();
+                file_ops::open_path(ctx.doc.clone(), path.clone());
             }),
         });
     }
 
     pub fn create_new_canvas(&self) {
-        let doc = self.doc.clone();
-        let menu_open = self.open;
-        let settings_open = self.settings_open;
-        let card_menu = self.menu;
+        let ctx = self.clone();
         (self.request_action)(PendingAction {
             label: "start a new drawing",
             run: Rc::new(move || {
-                card_menu.set(None);
-                settings_open.set(false);
-                menu_open.set(false);
-                file_ops::file_new(doc.clone());
+                ctx.close_menu();
+                file_ops::file_new(ctx.doc.clone());
             }),
         });
     }
 
     pub fn open_file_dialog(&self) {
-        let doc = self.doc.clone();
-        let menu_open = self.open;
-        let settings_open = self.settings_open;
+        let ctx = self.clone();
         (self.request_action)(PendingAction {
             label: "open another drawing",
             run: Rc::new(move || {
-                settings_open.set(false);
-                menu_open.set(false);
-                file_ops::file_open(doc.clone());
+                ctx.close_menu();
+                file_ops::file_open(ctx.doc.clone());
             }),
         });
     }
@@ -264,17 +302,19 @@ impl MainMenuContext {
         if !tauri_bridge::is_tauri() {
             return;
         }
-        let cached = self.entries.get_untracked();
-        if !cached.is_empty() {
-            if let Some(path) = quick_open_target(&cached, slot) {
-                self.open_canvas(path.to_string());
-            } else {
-                notify::info(
-                    self.doc.notifications,
-                    format!("No canvas in quick-open slot {}", slot + 1),
-                );
+        if self.open.get_untracked() {
+            let cached = self.entries.get_untracked();
+            if !cached.is_empty() {
+                if let Some(path) = quick_open_target(&cached, slot) {
+                    self.open_canvas(path.to_string());
+                } else {
+                    notify::info(
+                        self.doc.notifications,
+                        format!("No canvas in quick-open slot {}", slot + 1),
+                    );
+                }
+                return;
             }
-            return;
         }
 
         let ctx = self.clone();
@@ -588,6 +628,21 @@ fn current_epoch_ms() -> u64 {
     js_sys::Date::now() as u64
 }
 
+fn focus_and_select_input(input_ref: NodeRef<leptos::html::Input>) {
+    fn try_focus(input_ref: NodeRef<leptos::html::Input>, mut attempts: u32) {
+        if let Some(el) = input_ref.get_untracked() {
+            let _ = el.focus();
+            el.select();
+        } else if attempts < 10 {
+            attempts += 1;
+            leptos::leptos_dom::helpers::request_animation_frame(move || {
+                try_focus(input_ref, attempts)
+            });
+        }
+    }
+    leptos::leptos_dom::helpers::request_animation_frame(move || try_focus(input_ref, 0));
+}
+
 // ── Top-Left Canvas Trigger Button ─────────────────────────────────────────
 
 /// Minimalist top-left button on the canvas to enter the desktop Main Menu.
@@ -642,14 +697,28 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
     let search_query = context.search_query;
     let pinned_only = context.pinned_only;
     let thumbnails = context.thumbnails;
+    let failed_thumbs = context.failed_thumbs;
     let doc = context.doc.clone();
+    let rename_input_ref: NodeRef<leptos::html::Input> = create_node_ref();
 
     let ctx_effect = context.clone();
+    let settings_signal = context.settings;
     create_effect(move |_| {
-        if open.get() {
+        let is_open = open.get();
+        let _theme = settings_signal.get().theme;
+        if is_open {
             ctx_effect.refresh();
         }
     });
+
+    {
+        let renaming_path = context.renaming_path;
+        create_effect(move |_| {
+            if renaming_path.get().is_some() {
+                focus_and_select_input(rename_input_ref);
+            }
+        });
+    }
 
     let startup_opts = &[(true, "Menu"), (false, "Blank")];
     let startup_signal = create_rw_signal(context.settings.get_untracked().open_home_on_start);
@@ -698,7 +767,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                 aria-label="Main Menu"
             >
                 // Minimalist top bar
-                <header class="max-w-5xl w-full mx-auto px-6 pt-6 pb-4 flex flex-wrap items-center justify-between gap-3">
+                <header class="relative z-20 max-w-5xl w-full mx-auto px-6 pt-6 pb-4 flex flex-wrap items-center justify-between gap-3">
                     <div class="flex items-center gap-3 min-w-0">
                         <span class="text-sm font-semibold tracking-wide text-fg">"Inskea"</span>
                         <div class="relative flex items-center">
@@ -708,10 +777,33 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                             <input
                                 type="text"
                                 placeholder="Filter…"
-                                class="h-8 w-44 sm:w-56 pl-8 pr-2.5 rounded-md border border-border bg-surface/50 text-xs text-fg placeholder:text-subtle focus:outline-none focus:border-accent/60 transition-colors"
+                                class="h-8 w-44 sm:w-56 pl-8 pr-7 rounded-md border border-border bg-surface/50 text-xs text-fg placeholder:text-subtle focus:outline-none focus:border-accent/60 transition-colors"
                                 prop:value=move || search_query.get()
                                 on:input=move |ev| search_query.set(event_target_value(&ev))
+                                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                    if ev.key() == "Escape" {
+                                        ev.stop_propagation();
+                                        if !search_query.get_untracked().is_empty() {
+                                            search_query.set(String::new());
+                                        } else if let Some(el) = ev
+                                            .target()
+                                            .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+                                        {
+                                            let _ = el.blur();
+                                        }
+                                    }
+                                }
                             />
+                            <Show when=move || !search_query.get().is_empty()>
+                                <button
+                                    type="button"
+                                    class="absolute right-1.5 flex items-center justify-center w-5 h-5 rounded text-subtle hover:text-fg transition-colors"
+                                    title="Clear filter"
+                                    on:click=move |_| search_query.set(String::new())
+                                >
+                                    <span class="scale-75 flex">{icon::close()}</span>
+                                </button>
+                            </Show>
                         </div>
                         <button
                             type="button"
@@ -869,10 +961,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                         <button
                             type="button"
                             class="flex items-center justify-center h-8 w-8 rounded-md text-subtle hover:text-fg hover:bg-surface/50 transition-colors"
-                            on:click=move |_| {
-                                settings_open.set(false);
-                                open.set(false);
-                            }
+                            on:click=move |_| ctx_stored.with_value(|c| c.close_menu())
                             title="Back to Canvas (Esc)"
                         >
                             {icon::close()}
@@ -890,6 +979,24 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                             }.into_view();
                         }
                         if cards.is_empty() {
+                            let has_any = entries.with(|list| !list.is_empty());
+                            if has_any {
+                                return view! {
+                                    <div class="py-24 text-center space-y-3">
+                                        <p class="text-sm text-fg">"No matching canvases"</p>
+                                        <button
+                                            type="button"
+                                            class=styles::BTN_TEXT
+                                            on:click=move |_| {
+                                                search_query.set(String::new());
+                                                pinned_only.set(false);
+                                            }
+                                        >
+                                            "Clear filters"
+                                        </button>
+                                    </div>
+                                }.into_view();
+                            }
                             return view! {
                                 <div class="py-24 text-center space-y-2">
                                     <p class="text-sm text-fg">"No canvases found"</p>
@@ -907,7 +1014,9 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                                 {cards.into_iter().map(|(global_idx, card)| {
                                     let path = card.path.clone();
+                                    let path_click_guard = card.path.clone();
                                     let path_thumb = card.path.clone();
+                                    let path_failed = card.path.clone();
                                     let path_pin = card.path.clone();
                                     let path_ctx = card.path.clone();
                                     let path_renaming = card.path.clone();
@@ -917,9 +1026,9 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                     let is_open = active_path.as_deref() == Some(card.path.as_str());
                                     let pinned = card.pinned;
                                     let has_custom = card.custom_preview_path.is_some();
-                                    let quick_badge = (global_idx < 3).then(|| format!("^{}", global_idx + 1));
+                                    let quick_badge = (global_idx < 3).then(|| format!("Ctrl+{}", global_idx + 1));
 
-                                    let ts = card.last_opened_ms.unwrap_or(card.modified_ms);
+                                    let ts = card.last_opened_ms.unwrap_or(0).max(card.modified_ms);
                                     let meta_line = format!(
                                         "{} {} · {} · {}",
                                         card.element_count,
@@ -937,7 +1046,14 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                     view! {
                                         <div
                                             class=card_border
-                                            on:click=move |_| ctx_stored.with_value(|c| c.open_canvas(path.clone()))
+                                            on:click=move |_| {
+                                                let renaming_this = ctx_stored.with_value(|c| {
+                                                    c.renaming_path.get_untracked().as_deref() == Some(path_click_guard.as_str())
+                                                });
+                                                if !renaming_this {
+                                                    ctx_stored.with_value(|c| c.open_canvas(path.clone()));
+                                                }
+                                            }
                                             on:contextmenu=move |ev: web_sys::MouseEvent| {
                                                 ev.prevent_default();
                                                 ev.stop_propagation();
@@ -962,7 +1078,9 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                                                 draggable="false"
                                                             />
                                                         }.into_view()
-                                                    } else if card.element_count == 0 {
+                                                    } else if card.element_count == 0
+                                                        || failed_thumbs.get().contains(&path_failed)
+                                                    {
                                                         view! {
                                                             <div class="w-16 h-10 rounded border border-dashed border-border/80"></div>
                                                         }.into_view()
@@ -1002,6 +1120,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                                         if ctx_stored.with_value(|c| c.renaming_path.get().as_deref() == Some(path_renaming.as_str())) {
                                                             view! {
                                                                 <input
+                                                                    node_ref=rename_input_ref
                                                                     type="text"
                                                                     class="w-full h-6 px-1.5 rounded border border-accent bg-bg text-xs text-fg focus:outline-none"
                                                                     prop:value=move || ctx_stored.with_value(|c| c.rename_draft.get())
@@ -1016,7 +1135,6 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                                                             ctx_stored.with_value(|c| c.renaming_path.set(None));
                                                                         }
                                                                     }
-                                                                    autofocus=true
                                                                 />
                                                             }.into_view()
                                                         } else {
@@ -1057,7 +1175,10 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                         return view! {}.into_view();
                     };
                     let menu_sig = ctx_stored.with_value(|c| c.menu);
-                    let style = format!("left:{}px;top:{}px;", m.x, m.y);
+                    let size = crate::util::window_size();
+                    let left = m.x.min(size.x - 196.0).max(8.0);
+                    let top = m.y.min(size.y - 220.0).max(8.0);
+                    let style = format!("left:{left}px;top:{top}px;");
                     let path_o = m.path.clone();
                     let path_p = m.path.clone();
                     let path_r = m.path.clone();
@@ -1080,15 +1201,18 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                             <div
                                 class="fixed z-[59] min-w-44 rounded-lg bg-panel/95 backdrop-blur-md border border-border shadow-xl py-1 text-xs"
                                 style=style
+                                role="menu"
                             >
                                 <button
                                     class=styles::MENU_ITEM
+                                    role="menuitem"
                                     on:click=move |_| ctx_stored.with_value(|c| c.open_canvas(path_o.clone()))
                                 >
                                     <span>"Open"</span>
                                 </button>
                                 <button
                                     class=styles::MENU_ITEM
+                                    role="menuitem"
                                     on:click=move |_| {
                                         menu_sig.set(None);
                                         ctx_stored.with_value(|c| c.toggle_pin(path_p.clone(), m.pinned));
@@ -1098,12 +1222,14 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                 </button>
                                 <button
                                     class=styles::MENU_ITEM
+                                    role="menuitem"
                                     on:click=move |_| ctx_stored.with_value(|c| c.begin_rename(path_r.clone(), name_r.clone()))
                                 >
                                     <span>"Rename"</span>
                                 </button>
                                 <button
                                     class=styles::MENU_ITEM
+                                    role="menuitem"
                                     on:click=move |_| {
                                         menu_sig.set(None);
                                         ctx_stored.with_value(|c| c.choose_custom_preview(path_c.clone()));
@@ -1117,6 +1243,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                 {m.has_custom_preview.then(|| view! {
                                     <button
                                         class=styles::MENU_ITEM
+                                        role="menuitem"
                                         on:click=move |_| {
                                             menu_sig.set(None);
                                             ctx_stored.with_value(|c| c.clear_custom_preview(path_clr.clone()));
@@ -1128,11 +1255,13 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                 <div class="h-px bg-border/60 my-1"></div>
                                 <button
                                     class="flex items-center justify-between w-full text-left px-4 py-1.5 text-xs text-red hover:bg-red/10 transition-colors"
+                                    role="menuitem"
                                     on:click=move |_| {
                                         ctx_stored.with_value(|c| c.request_delete(path_d.clone(), name_d.clone()));
                                     }
                                 >
                                     <span>"Delete"</span>
+                                    <span class="text-red">{icon::trash_small()}</span>
                                 </button>
                             </div>
                         </>
