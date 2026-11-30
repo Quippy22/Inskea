@@ -850,8 +850,8 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                 aria-modal="true"
                 aria-label="Main Menu"
             >
-                <div class="flex-1 overflow-y-auto flex flex-col">
-                    <div class="max-w-4xl w-full mx-auto px-6 py-8 sm:py-12 my-auto flex flex-col gap-5">
+                <div class="flex-1 overflow-y-auto">
+                    <div class="max-w-4xl w-full mx-auto px-6 pt-8 pb-12 flex flex-col gap-5">
                         // Minimalist centered top bar: Logo left, Search center, Actions right
                         <header class="relative z-20 grid grid-cols-[auto_1fr] sm:grid-cols-[1fr_auto_1fr] items-center gap-3">
                             <div class="flex items-center gap-2 min-w-0 justify-self-start">
