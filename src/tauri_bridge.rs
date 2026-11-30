@@ -9,11 +9,11 @@ extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"])]
     pub fn convert_file_src(path: &str) -> String;
 
-    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "dialog"])]
-    pub async fn save(options: JsValue) -> JsValue;
+    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "dialog"], catch)]
+    pub async fn save(options: JsValue) -> Result<JsValue, JsValue>;
 
-    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "dialog"])]
-    pub async fn open(options: JsValue) -> JsValue;
+    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "dialog"], catch)]
+    pub async fn open(options: JsValue) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "event"], catch)]
     async fn listen(event: &str, handler: &JsValue) -> Result<JsValue, JsValue>;
@@ -48,7 +48,7 @@ async fn pick_save_path_with_filter(
         opts["defaultPath"] = serde_json::json!(format!("{dir}/{default_name}"));
     }
     let args = serde_wasm_bindgen::to_value(&opts).ok()?;
-    let result = save(args).await;
+    let result = save(args).await.ok()?;
     result.as_string()
 }
 
@@ -100,6 +100,15 @@ pub async fn pick_csv_path(default_dir: Option<&str>) -> Option<String> {
     .await
 }
 
+fn extract_dialog_path(result: JsValue) -> Option<String> {
+    let raw = result.as_string().or_else(|| {
+        js_sys::Reflect::get(&result, &JsValue::from_str("path"))
+            .ok()
+            .and_then(|v| v.as_string())
+    })?;
+    Some(raw.strip_prefix("file://").unwrap_or(&raw).to_string())
+}
+
 async fn pick_open_path_with_filter(
     filter_name: &str,
     extensions: &[&str],
@@ -113,8 +122,8 @@ async fn pick_open_path_with_filter(
         opts["defaultPath"] = serde_json::json!(dir);
     }
     let args = serde_wasm_bindgen::to_value(&opts).ok()?;
-    let result = open(args).await;
-    result.as_string()
+    let result = open(args).await.ok()?;
+    extract_dialog_path(result)
 }
 
 /// Open a native directory picker and return the chosen folder path, or `None` if cancelled.
@@ -127,8 +136,8 @@ pub async fn pick_directory(default_dir: Option<&str>) -> Option<String> {
         opts["defaultPath"] = serde_json::json!(dir);
     }
     let args = serde_wasm_bindgen::to_value(&opts).ok()?;
-    let result = open(args).await;
-    result.as_string()
+    let result = open(args).await.ok()?;
+    extract_dialog_path(result)
 }
 
 /// Read an image file as a `data:` URL, including its MIME type.
