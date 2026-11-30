@@ -1103,9 +1103,11 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                     let path_failed = card.path.clone();
                                     let path_pin = card.path.clone();
                                     let path_ctx = card.path.clone();
+                                    let path_more = card.path.clone();
                                     let path_renaming = card.path.clone();
                                     let name = card.name.clone();
                                     let name_ctx = card.name.clone();
+                                    let name_more = card.name.clone();
                                     let name_rename = card.name.clone();
                                     let is_open = active_path.as_deref() == Some(card.path.as_str());
                                     let pinned = card.pinned;
@@ -1181,21 +1183,50 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                                     </span>
                                                 })}
 
-                                                <button
-                                                    type="button"
-                                                    class=if pinned {
-                                                        "absolute top-2 right-2 p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-accent border border-accent/40 transition-opacity"
-                                                    } else {
-                                                        "absolute top-2 right-2 p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-subtle hover:text-fg border border-border/70 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                    }
-                                                    title=if pinned { "Unpin" } else { "Pin" }
-                                                    on:click=move |ev: web_sys::MouseEvent| {
-                                                        ev.stop_propagation();
-                                                        ctx_stored.with_value(|c| c.toggle_pin(path_pin.clone(), pinned));
-                                                    }
-                                                >
-                                                    {icon::pin_small(pinned)}
-                                                </button>
+                                                <div class="absolute top-2 right-2 flex items-center gap-1">
+                                                    <button
+                                                        type="button"
+                                                        class=if pinned {
+                                                            "p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-accent border border-accent/40 transition-opacity"
+                                                        } else {
+                                                            "p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-subtle hover:text-fg border border-border/70 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+                                                        }
+                                                        title=if pinned { "Unpin" } else { "Pin" }
+                                                        on:click=move |ev: web_sys::MouseEvent| {
+                                                            ev.stop_propagation();
+                                                            ctx_stored.with_value(|c| c.toggle_pin(path_pin.clone(), pinned));
+                                                        }
+                                                    >
+                                                        {icon::pin_small(pinned)}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-subtle hover:text-fg border border-border/70 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+                                                        title="More actions"
+                                                        aria-label="More actions"
+                                                        on:click=move |ev: web_sys::MouseEvent| {
+                                                            ev.stop_propagation();
+                                                            let (x, y) = ev
+                                                                .current_target()
+                                                                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                                                                .map(|el| {
+                                                                    let r = el.get_bounding_client_rect();
+                                                                    (r.left(), r.bottom() + 4.0)
+                                                                })
+                                                                .unwrap_or((ev.client_x() as f64, ev.client_y() as f64));
+                                                            ctx_stored.with_value(|c| c.menu.set(Some(CardContextMenu {
+                                                                path: path_more.clone(),
+                                                                name: name_more.clone(),
+                                                                pinned,
+                                                                has_custom_preview: has_custom,
+                                                                x,
+                                                                y,
+                                                            })));
+                                                        }
+                                                    >
+                                                        {icon::more_small()}
+                                                    </button>
+                                                </div>
                                             </div>
 
                                             <div class="px-3.5 py-2.5">

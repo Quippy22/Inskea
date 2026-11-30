@@ -198,6 +198,12 @@ pub fn image_small() -> impl IntoView {
     svg(IMG_SVG, "w-3.5 h-3.5")
 }
 
+/// Small horizontal ellipsis icon for card action menus.
+pub fn more_small() -> impl IntoView {
+    const MORE_SVG: &str = r#"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/><circle cx="5" cy="12" r="1" fill="currentColor"/></svg>"#;
+    svg(MORE_SVG, "w-3.5 h-3.5")
+}
+
 /// Back arrow icon used to return to the Main Menu from the canvas.
 pub fn arrow_left() -> impl IntoView {
     const ARROW_LEFT_SVG: &str =
