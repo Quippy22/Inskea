@@ -133,6 +133,20 @@ body {
   animation: section-in 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes undo-shrink {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@utility animate-undo-shrink {
+  animation: undo-shrink 5000ms linear forwards;
+  transform-origin: left center;
+}
+
 @keyframes logo-spin {
   from {
     transform: rotate(0deg);

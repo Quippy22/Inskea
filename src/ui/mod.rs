@@ -31,7 +31,7 @@ pub use chart_editor::ChartDataEditor;
 #[allow(unused_imports)]
 pub use components::{LogoAnimation, OpeningScreen};
 pub use frames::{FrameReaderOverlay, FramesContext, FramesContextMenu};
-pub use main_menu::{MainMenu, MainMenuButton, MainMenuContext};
+pub use main_menu::{DeleteUndoBanner, MainMenu, MainMenuButton, MainMenuContext};
 #[allow(unused_imports)]
 pub use panel_zone::{
     align_dragged_panel, animate_snap_transition, clean_dragged_panel, detect_snap_zone,

@@ -12,7 +12,11 @@ use crate::ui::{export, file_ops, icon, notify, styles};
 use leptos::*;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use wasm_bindgen_futures::spawn_local;
+
+static NEXT_UNDO_ID: AtomicU64 = AtomicU64::new(1);
 
 const THUMB_MAX_W: u32 = 480;
 const THUMB_MAX_H: u32 = 300;
@@ -46,6 +50,28 @@ struct CardContextMenu {
     y: f64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingDelete {
+    pub path: String,
+    pub name: String,
+    pub pinned: bool,
+    pub last_opened_ms: Option<u64>,
+    pub custom_preview_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletedCanvasUndo {
+    pub id: u64,
+    pub path: String,
+    pub name: String,
+    pub content: String,
+    pub pinned: bool,
+    pub last_opened_ms: Option<u64>,
+    pub custom_preview_path: Option<String>,
+    pub was_open_doc: bool,
+    pub doc_generation: u32,
+}
+
 #[derive(Clone)]
 pub struct MainMenuContext {
     pub open: RwSignal<bool>,
@@ -64,6 +90,8 @@ pub struct MainMenuContext {
     pub whats_new_open: RwSignal<bool>,
     pub thumbnails: RwSignal<HashMap<String, String>>,
     menu: RwSignal<Option<CardContextMenu>>,
+    pub pending_delete: RwSignal<Option<PendingDelete>>,
+    pub delete_undo: RwSignal<Option<DeletedCanvasUndo>>,
     renaming_path: RwSignal<Option<String>>,
     rename_draft: RwSignal<String>,
 }
@@ -97,6 +125,8 @@ impl MainMenuContext {
             whats_new_open,
             thumbnails: create_rw_signal(HashMap::new()),
             menu: create_rw_signal(None),
+            pending_delete: create_rw_signal(None),
+            delete_undo: create_rw_signal(None),
             renaming_path: create_rw_signal(None),
             rename_draft: create_rw_signal(String::new()),
         }
@@ -325,21 +355,108 @@ impl MainMenuContext {
         });
     }
 
-    pub fn delete_canvas(&self, path: String, name: String) {
+    pub fn request_delete(&self, path: String, name: String) {
+        self.menu.set(None);
+        let card = self
+            .entries
+            .with_untracked(|list| list.iter().find(|c| c.path == path).cloned());
+        self.pending_delete.set(Some(PendingDelete {
+            path,
+            name,
+            pinned: card.as_ref().is_some_and(|c| c.pinned),
+            last_opened_ms: card.as_ref().and_then(|c| c.last_opened_ms),
+            custom_preview_path: card.and_then(|c| c.custom_preview_path),
+        }));
+    }
+
+    pub fn confirm_delete(&self) {
+        let Some(pending) = self.pending_delete.get_untracked() else {
+            return;
+        };
+        self.pending_delete.set(None);
         let ctx = self.clone();
         spawn_local(async move {
-            if let Err(e) = tauri_bridge::delete_canvas(&path).await {
+            let content = tauri_bridge::load_skea(&pending.path).await.ok();
+            if let Err(e) = tauri_bridge::delete_canvas(&pending.path).await {
                 notify::error(
                     ctx.doc.notifications,
-                    format!("Could not delete {name}: {e}"),
+                    format!("Could not delete {}: {e}", pending.name),
                 );
                 return;
             }
-            if ctx.doc.saved_path.get_untracked().as_deref() == Some(path.as_str()) {
+            let was_open_doc =
+                ctx.doc.saved_path.get_untracked().as_deref() == Some(pending.path.as_str());
+            let doc_generation = ctx.doc.generation_now();
+            if was_open_doc {
                 ctx.doc.saved_path.set(None);
             }
-            ctx.entries.update(|list| list.retain(|c| c.path != path));
-            notify::info(ctx.doc.notifications, format!("Deleted {name}"));
+            ctx.entries
+                .update(|list| list.retain(|c| c.path != pending.path));
+
+            if let Some(content) = content {
+                let id = NEXT_UNDO_ID.fetch_add(1, Ordering::Relaxed);
+                ctx.delete_undo.set(Some(DeletedCanvasUndo {
+                    id,
+                    path: pending.path,
+                    name: pending.name,
+                    content,
+                    pinned: pending.pinned,
+                    last_opened_ms: pending.last_opened_ms,
+                    custom_preview_path: pending.custom_preview_path,
+                    was_open_doc,
+                    doc_generation,
+                }));
+                let delete_undo = ctx.delete_undo;
+                set_timeout(
+                    move || {
+                        delete_undo.update(|cur| {
+                            if cur.as_ref().is_some_and(|u| u.id == id) {
+                                *cur = None;
+                            }
+                        });
+                    },
+                    Duration::from_secs(5),
+                );
+            } else {
+                notify::info(ctx.doc.notifications, format!("Deleted {}", pending.name));
+            }
+        });
+    }
+
+    pub fn undo_delete(&self) {
+        let Some(undo) = self.delete_undo.get_untracked() else {
+            return;
+        };
+        self.delete_undo.set(None);
+        let ctx = self.clone();
+        spawn_local(async move {
+            if let Err(e) = tauri_bridge::save_file(&undo.path, &undo.content).await {
+                notify::error(
+                    ctx.doc.notifications,
+                    format!("Could not restore {}: {e}", undo.name),
+                );
+                return;
+            }
+            if let Err(e) = tauri_bridge::restore_canvas_meta(
+                &undo.path,
+                undo.pinned,
+                undo.last_opened_ms,
+                undo.custom_preview_path.as_deref(),
+            )
+            .await
+            {
+                notify::error(
+                    ctx.doc.notifications,
+                    format!("Restored {} without metadata: {e}", undo.name),
+                );
+            }
+            if undo.was_open_doc
+                && ctx.doc.saved_path.get_untracked().is_none()
+                && ctx.doc.generation_now() == undo.doc_generation
+            {
+                ctx.doc.saved_path.set(Some(undo.path.clone()));
+            }
+            ctx.refresh();
         });
     }
 
@@ -1012,8 +1129,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                 <button
                                     class="flex items-center justify-between w-full text-left px-4 py-1.5 text-xs text-red hover:bg-red/10 transition-colors"
                                     on:click=move |_| {
-                                        menu_sig.set(None);
-                                        ctx_stored.with_value(|c| c.delete_canvas(path_d.clone(), name_d.clone()));
+                                        ctx_stored.with_value(|c| c.request_delete(path_d.clone(), name_d.clone()));
                                     }
                                 >
                                     <span>"Delete"</span>
@@ -1022,9 +1138,88 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                         </>
                     }.into_view()
                 }}
+
+                // Delete Confirmation Dialog
+                {move || {
+                    let Some(pending) = ctx_stored.with_value(|c| c.pending_delete.get()) else {
+                        return view! {}.into_view();
+                    };
+                    let pending_sig = ctx_stored.with_value(|c| c.pending_delete);
+                    view! {
+                        <>
+                            <div
+                                class="fixed inset-0 z-[60] bg-black/40"
+                                on:click=move |_| pending_sig.set(None)
+                            ></div>
+                            <div class="fixed inset-0 z-[61] grid place-items-center pointer-events-none">
+                                <div
+                                    class=format!("{} w-80 p-5", styles::PANEL)
+                                    role="dialog"
+                                    aria-modal="true"
+                                    aria-label="Delete canvas"
+                                >
+                                    <h2 class="text-sm font-medium text-fg">"Delete canvas"</h2>
+                                    <p class="mt-2 text-xs text-subtle">
+                                        "Delete \"" {pending.name} "\"? This removes the file from disk."
+                                    </p>
+                                    <div class="mt-5 flex justify-end gap-2">
+                                        <button
+                                            type="button"
+                                            class=styles::BTN_TEXT
+                                            autofocus=true
+                                            on:click=move |_| pending_sig.set(None)
+                                        >
+                                            "Cancel"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="flex items-center justify-center h-8 px-3 text-xs rounded-md border border-red/60 text-red bg-red/10 hover:bg-red/20 transition-colors"
+                                            on:click=move |_| ctx_stored.with_value(|c| c.confirm_delete())
+                                        >
+                                            "Delete"
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </>
+                    }.into_view()
+                }}
             </div>
         }.into_view()
     }).into_view()
+}
+
+/// Persistent 5-second undo bar shown at the bottom after deleting a canvas.
+#[component]
+pub fn DeleteUndoBanner(context: MainMenuContext) -> impl IntoView {
+    if !tauri_bridge::is_tauri() {
+        return view! {}.into_view();
+    }
+
+    let delete_undo = context.delete_undo;
+    let ctx_stored = store_value(context);
+    let each_undo = move || delete_undo.get().into_iter().collect::<Vec<_>>();
+
+    view! {
+        <div class="fixed bottom-4 left-1/2 -translate-x-1/2 z-[72] flex flex-col items-center pointer-events-none">
+            <For each=each_undo key=|u| u.id let:undo>
+                <div class="pointer-events-auto relative overflow-hidden rounded-lg border border-border bg-panel/95 backdrop-blur-md shadow-xl px-3.5 py-2 flex items-center gap-3 text-xs text-fg animate-section-in">
+                    <span class="truncate max-w-56">
+                        "Deleted \"" {undo.name} "\""
+                    </span>
+                    <button
+                        type="button"
+                        class="px-2.5 py-1 rounded border border-border bg-surface/60 text-fg font-medium hover:bg-surface hover:border-subtle transition-colors shrink-0"
+                        on:click=move |_| ctx_stored.with_value(|c| c.undo_delete())
+                    >
+                        "Undo"
+                    </button>
+                    <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-white animate-undo-shrink"></div>
+                </div>
+            </For>
+        </div>
+    }
+    .into_view()
 }
 
 #[cfg(test)]

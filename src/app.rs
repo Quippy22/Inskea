@@ -21,8 +21,8 @@ use crate::ui::styles;
 use crate::ui::{
     align_dragged_panel, animate_snap_transition, clean_dragged_panel, detect_snap_zone, file_ops,
     grip_line_horizontal, grip_line_vertical, shapes_container_class, CanvasStatus,
-    CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor, DraggedPanel,
-    FrameReaderOverlay, FramesContext, FramesContextMenu, MainMenu, MainMenuButton,
+    CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor, DeleteUndoBanner,
+    DraggedPanel, FrameReaderOverlay, FramesContext, FramesContextMenu, MainMenu, MainMenuButton,
     MainMenuContext, OpeningScreen, PanelSnapHighlight, PanelZone, SaveSnippetDialog,
     SelectionContextMenu, SettingsPanel, ThemePicker, ToolBar, UnsavedChangesDialog,
     WelcomeOverlay, WhatsNewModal,
@@ -827,6 +827,7 @@ pub fn App() -> impl IntoView {
         whats_new_open,
     );
     let main_menu_settings_open = main_menu.settings_open;
+    let main_menu_pending_delete = main_menu.pending_delete;
 
     // Escape dismisses the unsaved-changes, save-snippet, shortcuts, what's new,
     // theme picker, and main menu overlays. Canvas shortcuts stay quiet while any
@@ -860,6 +861,9 @@ pub fn App() -> impl IntoView {
             } else if theme_open.get_untracked() {
                 ev.prevent_default();
                 theme_open.set(false);
+            } else if main_menu_pending_delete.get_untracked().is_some() {
+                ev.prevent_default();
+                main_menu_pending_delete.set(None);
             } else if main_menu_settings_open.get_untracked() {
                 ev.prevent_default();
                 main_menu_settings_open.set(false);
@@ -1316,6 +1320,7 @@ pub fn App() -> impl IntoView {
                 push_snapshot=push_snapshot.clone()
             />
             <Toasts notifications=notifications />
+            <DeleteUndoBanner context=main_menu.clone() />
             <OpeningScreen loaded=initialized.into() />
 
             <div
