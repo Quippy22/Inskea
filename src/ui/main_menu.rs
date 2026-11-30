@@ -98,6 +98,8 @@ pub struct MainMenuContext {
     menu: RwSignal<Option<CardContextMenu>>,
     pub pending_delete: RwSignal<Option<PendingDelete>>,
     pub delete_undo: RwSignal<Option<DeletedCanvasUndo>>,
+    pub selected_path: RwSignal<Option<String>>,
+    pub focus_search_gen: RwSignal<u64>,
     renaming_path: RwSignal<Option<String>>,
     rename_draft: RwSignal<String>,
 }
@@ -135,6 +137,8 @@ impl MainMenuContext {
             menu: create_rw_signal(None),
             pending_delete: create_rw_signal(None),
             delete_undo: create_rw_signal(None),
+            selected_path: create_rw_signal(None),
+            focus_search_gen: create_rw_signal(0),
             renaming_path: create_rw_signal(None),
             rename_draft: create_rw_signal(String::new()),
         }
@@ -144,8 +148,81 @@ impl MainMenuContext {
         self.menu.set(None);
         self.pending_delete.set(None);
         self.renaming_path.set(None);
+        self.selected_path.set(None);
         self.settings_open.set(false);
         self.open.set(false);
+    }
+
+    pub fn focus_search(&self) {
+        self.focus_search_gen.update(|g| *g = g.wrapping_add(1));
+    }
+
+    pub fn has_blocking_sub_overlay(&self) -> bool {
+        self.settings_open.get_untracked()
+            || self.menu.get_untracked().is_some()
+            || self.pending_delete.get_untracked().is_some()
+            || self.renaming_path.get_untracked().is_some()
+    }
+
+    fn visible_cards_untracked(&self) -> Vec<CanvasCardData> {
+        let q = self.search_query.get_untracked();
+        let only_pinned = self.pinned_only.get_untracked();
+        self.entries
+            .with_untracked(|list| filter_cards(list, &q, only_pinned))
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect()
+    }
+
+    pub fn navigate_grid(&self, dx: isize, dy: isize) {
+        let cards = self.visible_cards_untracked();
+        let paths: Vec<String> = cards.into_iter().map(|c| c.path).collect();
+        let width = crate::util::window_size().x;
+        let cols = if width >= 1024.0 {
+            3
+        } else if width >= 640.0 {
+            2
+        } else {
+            1
+        };
+        let next = self
+            .selected_path
+            .with_untracked(|cur| step_grid_selection(&paths, cur.as_deref(), dx, dy, cols));
+        if next.is_some() {
+            self.selected_path.set(next);
+        }
+    }
+
+    pub fn open_selected(&self) {
+        let cards = self.visible_cards_untracked();
+        let target = self
+            .selected_path
+            .get_untracked()
+            .and_then(|sel| cards.iter().find(|c| c.path == sel).map(|c| c.path.clone()))
+            .or_else(|| cards.first().map(|c| c.path.clone()));
+        if let Some(path) = target {
+            self.open_canvas(path);
+        }
+    }
+
+    pub fn rename_selected(&self) {
+        let cards = self.visible_cards_untracked();
+        let Some(sel) = self.selected_path.get_untracked() else {
+            return;
+        };
+        if let Some(card) = cards.into_iter().find(|c| c.path == sel) {
+            self.begin_rename(card.path, card.name);
+        }
+    }
+
+    pub fn delete_selected(&self) {
+        let cards = self.visible_cards_untracked();
+        let Some(sel) = self.selected_path.get_untracked() else {
+            return;
+        };
+        if let Some(card) = cards.into_iter().find(|c| c.path == sel) {
+            self.request_delete(card.path, card.name);
+        }
     }
 
     /// Dismiss the card context menu if open; returns `true` when one was active.
@@ -678,6 +755,44 @@ pub fn quick_open_target(cards: &[CanvasCardData], slot: usize) -> Option<&str> 
     cards.get(slot).map(|c| c.path.as_str())
 }
 
+pub fn filter_cards(
+    entries: &[CanvasCardData],
+    query: &str,
+    pinned_only: bool,
+) -> Vec<(usize, CanvasCardData)> {
+    let q = query.trim().to_ascii_lowercase();
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            (!pinned_only || c.pinned) && (q.is_empty() || c.name.to_ascii_lowercase().contains(&q))
+        })
+        .map(|(i, c)| (i, c.clone()))
+        .collect()
+}
+
+pub fn step_grid_selection(
+    paths: &[String],
+    current: Option<&str>,
+    dx: isize,
+    dy: isize,
+    cols: usize,
+) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let cols = cols.max(1) as isize;
+    let cur_idx = current.and_then(|p| paths.iter().position(|item| item == p));
+    let next_idx = match cur_idx {
+        None => 0,
+        Some(idx) => {
+            let delta = dx + dy * cols;
+            (idx as isize + delta).clamp(0, paths.len() as isize - 1) as usize
+        }
+    };
+    paths.get(next_idx).cloned()
+}
+
 pub fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
@@ -753,7 +868,7 @@ pub fn MainMenuButton(context: MainMenuContext) -> impl IntoView {
             <div class=format!("{} flex items-center pointer-events-auto", styles::PANEL)>
                 <IconButton
                     on_click=on_open
-                    title="Back to Main Menu (Ctrl+Shift+H)"
+                    title="Back to Main Menu (Ctrl+H)"
                     class=styles::BTN_COLLAPSE
                 >
                     {icon::arrow_left()}
@@ -780,8 +895,10 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
     let pinned_only = context.pinned_only;
     let thumbnails = context.thumbnails;
     let failed_thumbs = context.failed_thumbs;
+    let selected_path = context.selected_path;
     let doc = context.doc.clone();
     let rename_input_ref: NodeRef<leptos::html::Input> = create_node_ref();
+    let search_input_ref: NodeRef<leptos::html::Input> = create_node_ref();
 
     let ctx_effect = context.clone();
     let settings_signal = context.settings;
@@ -798,6 +915,15 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
         create_effect(move |_| {
             if renaming_path.get().is_some() {
                 focus_and_select_input(rename_input_ref);
+            }
+        });
+    }
+
+    {
+        let focus_search_gen = context.focus_search_gen;
+        create_effect(move |_| {
+            if focus_search_gen.get() > 0 {
+                focus_and_select_input(search_input_ref);
             }
         });
     }
@@ -821,17 +947,9 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
     }
 
     let filtered_cards = Signal::derive(move || {
-        let q = search_query.get().trim().to_ascii_lowercase();
+        let q = search_query.get();
         let only_pinned = pinned_only.get();
-        entries
-            .get()
-            .into_iter()
-            .enumerate()
-            .filter(|(_, c)| {
-                (!only_pinned || c.pinned)
-                    && (q.is_empty() || c.name.to_ascii_lowercase().contains(&q))
-            })
-            .collect::<Vec<_>>()
+        entries.with(|list| filter_cards(list, &q, only_pinned))
     });
 
     let ctx_stored = store_value(context.clone());
@@ -850,212 +968,216 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                 aria-modal="true"
                 aria-label="Main Menu"
             >
-                <div class="flex-1 overflow-y-auto">
-                    <div class="max-w-4xl w-full mx-auto px-6 pt-8 pb-12 flex flex-col gap-5">
-                        // Minimalist centered top bar: Logo left, Search center, Actions right
-                        <header class="relative z-20 grid grid-cols-[auto_1fr] sm:grid-cols-[1fr_auto_1fr] items-center gap-3">
-                            <div class="flex items-center gap-2 min-w-0 justify-self-start">
-                                <svg
-                                    viewBox="0 0 24 24"
-                                    class="w-4 h-4 text-accent shrink-0"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    aria-hidden="true"
-                                >
-                                    <path d="M12 19l7-7 3 3-7 7-3-3z" />
-                                    <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-                                    <path d="M2 2l7.586 7.586" />
-                                    <circle cx="11" cy="11" r="2" />
-                                </svg>
-                                <span class="text-sm font-semibold tracking-[0.14em] uppercase text-fg">"Inskea"</span>
-                            </div>
+                // Full-width top bar: Logo top-left, Search center, Actions top-right
+                <header class="relative z-20 w-full px-6 pt-5 pb-3 grid grid-cols-[auto_1fr] sm:grid-cols-[1fr_auto_1fr] items-center gap-4 shrink-0">
+                    <div class="flex items-center gap-2 min-w-0 justify-self-start">
+                        <svg
+                            viewBox="0 0 24 24"
+                            class="w-4 h-4 text-accent shrink-0"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <path d="M12 19l7-7 3 3-7 7-3-3z" />
+                            <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
+                            <path d="M2 2l7.586 7.586" />
+                            <circle cx="11" cy="11" r="2" />
+                        </svg>
+                        <span class="text-sm font-semibold tracking-[0.14em] uppercase text-fg">"Inskea"</span>
+                    </div>
 
-                            <div class="relative flex items-center col-span-2 order-last sm:order-none sm:col-span-1 sm:justify-self-center w-full sm:w-64 md:w-72">
-                                <span class="pointer-events-none absolute left-2.5 text-subtle">
-                                    {icon::search_small()}
-                                </span>
-                                <input
-                                    type="text"
-                                    placeholder="Filter canvases…"
-                                    class="h-8 w-full pl-8 pr-7 rounded-md border border-border bg-surface/50 text-xs text-fg placeholder:text-subtle focus:outline-none focus:border-accent/60 transition-colors"
-                                    prop:value=move || search_query.get()
-                                    on:input=move |ev| search_query.set(event_target_value(&ev))
-                                    on:keydown=move |ev: web_sys::KeyboardEvent| {
-                                        if ev.key() == "Escape" {
-                                            ev.stop_propagation();
-                                            if !search_query.get_untracked().is_empty() {
-                                                search_query.set(String::new());
-                                            } else if let Some(el) = ev
-                                                .target()
-                                                .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
-                                            {
-                                                let _ = el.blur();
-                                            }
-                                        }
+                    <div class="relative flex items-center col-span-2 order-last sm:order-none sm:col-span-1 sm:justify-self-center w-full sm:w-72 md:w-80">
+                        <span class="pointer-events-none absolute left-2.5 text-subtle">
+                            {icon::search_small()}
+                        </span>
+                        <input
+                            node_ref=search_input_ref
+                            type="text"
+                            placeholder="Filter canvases… (/)"
+                            class="h-8 w-full pl-8 pr-7 rounded-md border border-border bg-surface/50 text-xs text-fg placeholder:text-subtle focus:outline-none focus:border-accent/60 transition-colors"
+                            prop:value=move || search_query.get()
+                            on:input=move |ev| search_query.set(event_target_value(&ev))
+                            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                if ev.key() == "Escape" {
+                                    ev.stop_propagation();
+                                    if !search_query.get_untracked().is_empty() {
+                                        search_query.set(String::new());
+                                    } else if let Some(el) = ev
+                                        .target()
+                                        .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+                                    {
+                                        let _ = el.blur();
                                     }
-                                />
-                                <Show when=move || !search_query.get().is_empty()>
-                                    <button
-                                        type="button"
-                                        class="absolute right-1.5 flex items-center justify-center w-5 h-5 rounded text-subtle hover:text-fg transition-colors"
-                                        title="Clear filter"
-                                        on:click=move |_| search_query.set(String::new())
-                                    >
-                                        <span class="scale-75 flex">{icon::close()}</span>
-                                    </button>
-                                </Show>
-                            </div>
+                                } else if ev.key() == "Enter" {
+                                    ev.stop_propagation();
+                                    ctx_stored.with_value(|c| c.open_selected());
+                                }
+                            }
+                        />
+                        <Show when=move || !search_query.get().is_empty()>
+                            <button
+                                type="button"
+                                class="absolute right-1.5 flex items-center justify-center w-5 h-5 rounded text-subtle hover:text-fg transition-colors"
+                                title="Clear filter"
+                                on:click=move |_| search_query.set(String::new())
+                            >
+                                <span class="scale-75 flex">{icon::close()}</span>
+                            </button>
+                        </Show>
+                    </div>
 
-                            <div class="flex items-center gap-2 relative justify-self-end">
-                                <button
-                                    type="button"
-                                    class=styles::BTN_TEXT_ACTIVE
-                                    on:click=move |_| ctx_stored.with_value(|c| c.create_new_canvas())
-                                    title="New Canvas (Ctrl+N)"
-                                >
-                                    <span class="flex items-center gap-1.5">
-                                        {icon::plus_small()}
-                                        <span>"New"</span>
-                                    </span>
-                                </button>
-                                <button
-                                    type="button"
-                                    class=styles::BTN_TEXT
-                                    on:click=move |_| ctx_stored.with_value(|c| c.open_file_dialog())
-                                    title="Open File… (Ctrl+O)"
-                                >
-                                    "Open…"
-                                </button>
+                    <div class="flex items-center gap-2 relative justify-self-end">
+                        <button
+                            type="button"
+                            class=styles::BTN_TEXT_ACTIVE
+                            on:click=move |_| ctx_stored.with_value(|c| c.create_new_canvas())
+                            title="New Canvas (Ctrl+N)"
+                        >
+                            <span class="flex items-center gap-1.5">
+                                {icon::plus_small()}
+                                <span>"New"</span>
+                            </span>
+                        </button>
+                        <button
+                            type="button"
+                            class=styles::BTN_TEXT
+                            on:click=move |_| ctx_stored.with_value(|c| c.open_file_dialog())
+                            title="Open File… (Ctrl+O)"
+                        >
+                            "Open…"
+                        </button>
 
-                                // Extended settings hidden behind gear button
-                                <div class="relative">
-                                    <button
-                                        type="button"
-                                        class=move || {
-                                            if settings_open.get() {
-                                                "flex items-center justify-center h-8 w-8 rounded-md border border-accent text-accent bg-accent/10 transition-colors"
-                                            } else {
-                                                "flex items-center justify-center h-8 w-8 rounded-md border border-border text-subtle hover:text-fg hover:bg-surface/50 transition-colors"
-                                            }
-                                        }
-                                        on:click=move |_| settings_open.update(|v| *v = !*v)
-                                        title="Directory & App Settings"
-                                    >
-                                        {icon::gear()}
-                                    </button>
+                        // Extended settings hidden behind gear button
+                        <div class="relative">
+                            <button
+                                type="button"
+                                class=move || {
+                                    if settings_open.get() {
+                                        "flex items-center justify-center h-8 w-8 rounded-md border border-accent text-accent bg-accent/10 transition-colors"
+                                    } else {
+                                        "flex items-center justify-center h-8 w-8 rounded-md border border-border text-subtle hover:text-fg hover:bg-surface/50 transition-colors"
+                                    }
+                                }
+                                on:click=move |_| settings_open.update(|v| *v = !*v)
+                                title="Directory & App Settings"
+                            >
+                                {icon::gear()}
+                            </button>
 
-                                    <Show when=move || settings_open.get()>
-                                        <div
-                                            class="fixed inset-0 z-10"
-                                            on:click=move |_| settings_open.set(false)
-                                        ></div>
-                                        <div class="absolute right-0 top-full mt-2 z-20 w-72 rounded-lg bg-panel/95 backdrop-blur-md border border-border shadow-xl p-4 space-y-3 animate-dropdown-in">
-                                            <div class="space-y-1.5">
-                                                <div class="flex items-center justify-between">
-                                                    <span class=styles::SETTINGS_LABEL>"Save directory"</span>
-                                                    {move || {
-                                                        ctx_stored.with_value(|c| c.save_dir.get().is_some()).then(|| view! {
-                                                            <button
-                                                                type="button"
-                                                                class="text-[11px] text-subtle hover:text-accent transition-colors"
-                                                                on:click=move |_| ctx_stored.with_value(|c| c.reset_save_dir())
-                                                            >
-                                                                "Reset"
-                                                            </button>
-                                                        })
-                                                    }}
-                                                </div>
-                                                <div
-                                                    class="rounded-md border border-border bg-bg/70 px-2.5 py-1.5 font-mono text-[11px] text-fg truncate"
-                                                    title=move || ctx_stored.with_value(|c| c.effective_dir.get())
-                                                >
-                                                    {move || {
-                                                        let d = ctx_stored.with_value(|c| c.effective_dir.get());
-                                                        if d.is_empty() { "Default".to_string() } else { d }
-                                                    }}
-                                                </div>
-                                                <div class="flex gap-1.5">
+                            <Show when=move || settings_open.get()>
+                                <div
+                                    class="fixed inset-0 z-10"
+                                    on:click=move |_| settings_open.set(false)
+                                ></div>
+                                <div class="absolute right-0 top-full mt-2 z-20 w-72 rounded-lg bg-panel/95 backdrop-blur-md border border-border shadow-xl p-4 space-y-3 animate-dropdown-in">
+                                    <div class="space-y-1.5">
+                                        <div class="flex items-center justify-between">
+                                            <span class=styles::SETTINGS_LABEL>"Save directory"</span>
+                                            {move || {
+                                                ctx_stored.with_value(|c| c.save_dir.get().is_some()).then(|| view! {
                                                     <button
                                                         type="button"
-                                                        class="flex-1 h-7 rounded-md border border-border text-xs text-fg hover:bg-surface/60 transition-colors"
-                                                        on:click=move |_| ctx_stored.with_value(|c| c.change_save_dir())
+                                                        class="text-[11px] text-subtle hover:text-accent transition-colors"
+                                                        on:click=move |_| ctx_stored.with_value(|c| c.reset_save_dir())
                                                     >
-                                                        "Change…"
+                                                        "Reset"
                                                     </button>
-                                                    <button
-                                                        type="button"
-                                                        class="flex-1 h-7 rounded-md border border-border text-xs text-fg hover:bg-surface/60 transition-colors"
-                                                        on:click=move |_| {
-                                                            let dir = ctx_stored.with_value(|c| c.save_dir.get_untracked());
-                                                            spawn_local(async move {
-                                                                let _ = tauri_bridge::open_directory(dir.as_deref()).await;
-                                                            });
-                                                        }
-                                                    >
-                                                        "Open Folder"
-                                                    </button>
-                                                </div>
-                                            </div>
-
-                                            <div class="h-px bg-border/70"></div>
-
-                                            <div class="flex items-center justify-between">
-                                                <span class=styles::SETTINGS_LABEL>"On launch"</span>
-                                                <SegmentedControl options=startup_opts active=startup_signal />
-                                            </div>
-
-                                            <div class="h-px bg-border/70"></div>
-
-                                            <div class="flex gap-1.5">
-                                                <button
-                                                    type="button"
-                                                    class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
-                                                    on:click=move |_| {
-                                                        settings_open.set(false);
-                                                        ctx_stored.with_value(|c| c.theme_open.set(true));
-                                                    }
-                                                >
-                                                    "Theme"
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
-                                                    on:click=move |_| {
-                                                        settings_open.set(false);
-                                                        ctx_stored.with_value(|c| c.shortcuts_open.set(true));
-                                                    }
-                                                >
-                                                    "Shortcuts"
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
-                                                    on:click=move |_| {
-                                                        settings_open.set(false);
-                                                        ctx_stored.with_value(|c| c.whats_new_open.set(true));
-                                                    }
-                                                >
-                                                    "What's New"
-                                                </button>
-                                            </div>
+                                                })
+                                            }}
                                         </div>
-                                    </Show>
+                                        <div
+                                            class="rounded-md border border-border bg-bg/70 px-2.5 py-1.5 font-mono text-[11px] text-fg truncate"
+                                            title=move || ctx_stored.with_value(|c| c.effective_dir.get())
+                                        >
+                                            {move || {
+                                                let d = ctx_stored.with_value(|c| c.effective_dir.get());
+                                                if d.is_empty() { "Default".to_string() } else { d }
+                                            }}
+                                        </div>
+                                        <div class="flex gap-1.5">
+                                            <button
+                                                type="button"
+                                                class="flex-1 h-7 rounded-md border border-border text-xs text-fg hover:bg-surface/60 transition-colors"
+                                                on:click=move |_| ctx_stored.with_value(|c| c.change_save_dir())
+                                            >
+                                                "Change…"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="flex-1 h-7 rounded-md border border-border text-xs text-fg hover:bg-surface/60 transition-colors"
+                                                on:click=move |_| {
+                                                    let dir = ctx_stored.with_value(|c| c.save_dir.get_untracked());
+                                                    spawn_local(async move {
+                                                        let _ = tauri_bridge::open_directory(dir.as_deref()).await;
+                                                    });
+                                                }
+                                            >
+                                                "Open Folder"
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div class="h-px bg-border/70"></div>
+
+                                    <div class="flex items-center justify-between">
+                                        <span class=styles::SETTINGS_LABEL>"On launch"</span>
+                                        <SegmentedControl options=startup_opts active=startup_signal />
+                                    </div>
+
+                                    <div class="h-px bg-border/70"></div>
+
+                                    <div class="flex gap-1.5">
+                                        <button
+                                            type="button"
+                                            class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
+                                            on:click=move |_| {
+                                                settings_open.set(false);
+                                                ctx_stored.with_value(|c| c.theme_open.set(true));
+                                            }
+                                        >
+                                            "Theme"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
+                                            on:click=move |_| {
+                                                settings_open.set(false);
+                                                ctx_stored.with_value(|c| c.shortcuts_open.set(true));
+                                            }
+                                        >
+                                            "Shortcuts"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
+                                            on:click=move |_| {
+                                                settings_open.set(false);
+                                                ctx_stored.with_value(|c| c.whats_new_open.set(true));
+                                            }
+                                        >
+                                            "What's New"
+                                        </button>
+                                    </div>
                                 </div>
+                            </Show>
+                        </div>
 
-                                <button
-                                    type="button"
-                                    class="flex items-center justify-center h-8 w-8 rounded-md text-subtle hover:text-fg hover:bg-surface/50 transition-colors"
-                                    on:click=move |_| ctx_stored.with_value(|c| c.close_menu())
-                                    title="Back to Canvas (Esc)"
-                                >
-                                    {icon::close()}
-                                </button>
-                            </div>
-                        </header>
+                        <button
+                            type="button"
+                            class="flex items-center justify-center h-8 w-8 rounded-md text-subtle hover:text-fg hover:bg-surface/50 transition-colors"
+                            on:click=move |_| ctx_stored.with_value(|c| c.close_menu())
+                            title="Back to Canvas (Esc)"
+                        >
+                            {icon::close()}
+                        </button>
+                    </div>
+                </header>
 
+                <div class="flex-1 overflow-y-auto">
+                    <div class="max-w-4xl w-full mx-auto px-6 pt-4 pb-12 flex flex-col gap-4">
                         // Filter bar below header: Pins filter on left, count on right
                         <div class="flex items-center justify-between gap-3 border-b border-border/50 pb-3">
                             <div class="flex items-center gap-1.5">
@@ -1160,6 +1282,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                     let name_ctx = card.name.clone();
                                     let name_more = card.name.clone();
                                     let name_rename = card.name.clone();
+                                    let path_sel = card.path.clone();
                                     let is_open = active_path.as_deref() == Some(card.path.as_str());
                                     let pinned = card.pinned;
                                     let has_custom = card.custom_preview_path.is_some();
@@ -1174,10 +1297,16 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                                         format_relative_time(ts, now_ms),
                                     );
 
-                                    let card_border = if is_open {
-                                        "group relative rounded-lg border border-accent/60 bg-panel/60 hover:bg-panel/90 overflow-hidden transition-colors cursor-pointer"
-                                    } else {
-                                        "group relative rounded-lg border border-border/80 bg-panel/45 hover:border-subtle hover:bg-panel/80 overflow-hidden transition-colors cursor-pointer"
+                                    let card_border = move || {
+                                        let is_selected =
+                                            selected_path.get().as_deref() == Some(path_sel.as_str());
+                                        if is_selected {
+                                            "group relative rounded-lg border border-accent ring-2 ring-accent/40 bg-panel/80 overflow-hidden transition-colors cursor-pointer"
+                                        } else if is_open {
+                                            "group relative rounded-lg border border-accent/60 bg-panel/60 hover:bg-panel/90 overflow-hidden transition-colors cursor-pointer"
+                                        } else {
+                                            "group relative rounded-lg border border-border/80 bg-panel/45 hover:border-subtle hover:bg-panel/80 overflow-hidden transition-colors cursor-pointer"
+                                        }
                                     };
 
                                     view! {
@@ -1578,5 +1707,26 @@ mod tests {
         );
         assert_eq!(quick_open_target(&cards, 2), Some("/dir/modified-mid.skea"));
         assert_eq!(quick_open_target(&cards, 3), None);
+    }
+
+    #[test]
+    fn steps_grid_selection_with_bounds() {
+        let paths: Vec<String> = (0..5).map(|i| format!("/dir/c{i}.skea")).collect();
+        assert_eq!(
+            step_grid_selection(&paths, None, 1, 0, 3).as_deref(),
+            Some("/dir/c0.skea")
+        );
+        assert_eq!(
+            step_grid_selection(&paths, Some("/dir/c0.skea"), 0, 1, 3).as_deref(),
+            Some("/dir/c3.skea")
+        );
+        assert_eq!(
+            step_grid_selection(&paths, Some("/dir/c3.skea"), 1, 0, 3).as_deref(),
+            Some("/dir/c4.skea")
+        );
+        assert_eq!(
+            step_grid_selection(&paths, Some("/dir/c3.skea"), 0, -1, 3).as_deref(),
+            Some("/dir/c0.skea")
+        );
     }
 }

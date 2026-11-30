@@ -52,8 +52,13 @@ pub(crate) const FILE_SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 pub(crate) const MAIN_MENU_SHORTCUTS: &[(&str, &str)] = &[
-    ("Ctrl+Shift+H", "Toggle main menu"),
-    ("Ctrl+1 / 2 / 3", "Quick-open top 3 canvases"),
+    ("Ctrl+H", "Toggle main menu"),
+    ("Ctrl+F / /", "Search canvases"),
+    ("P", "Toggle pinned filter"),
+    ("↑ ↓ ← →", "Navigate cards"),
+    ("Enter", "Open selected"),
+    ("F2 / Del", "Rename / delete selected"),
+    ("Ctrl+1 / 2 / 3", "Quick-open top 3"),
 ];
 
 pub struct HotkeysContext {
@@ -132,13 +137,78 @@ fn is_text_input(target: &web_sys::EventTarget) -> bool {
     false
 }
 
+fn is_button_target(target: &web_sys::EventTarget) -> bool {
+    target
+        .clone()
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()
+        .is_some_and(|el| el.tag_name().eq_ignore_ascii_case("button"))
+}
+
 pub fn register_hotkeys(ctx: HotkeysContext) {
     let main_menu_open = ctx.main_menu.open;
+    let main_menu = ctx.main_menu.clone();
     let shortcuts_open = ctx.shortcuts_open;
     let modal_open = ctx.modal_open;
     let canvas_mode = ctx.canvas_mode;
     let eraser_active = ctx.eraser_active;
     let selected_tool = ctx.selected_tool;
+
+    let handle_menu_shortcut = {
+        let menu = main_menu.clone();
+        move |key: &str, ctrl: bool, in_input: bool, on_button: bool| -> bool {
+            if ctrl && matches!(key, "f" | "F") {
+                menu.focus_search();
+                return true;
+            }
+            if in_input
+                || menu.has_blocking_sub_overlay()
+                || menu.theme_open.get_untracked()
+                || menu.whats_new_open.get_untracked()
+            {
+                return false;
+            }
+            match (ctrl, key) {
+                (false, "/") => {
+                    menu.focus_search();
+                    true
+                }
+                (false, "p") | (false, "P") => {
+                    menu.pinned_only.update(|v| *v = !*v);
+                    true
+                }
+                (false, "ArrowLeft") => {
+                    menu.navigate_grid(-1, 0);
+                    true
+                }
+                (false, "ArrowRight") => {
+                    menu.navigate_grid(1, 0);
+                    true
+                }
+                (false, "ArrowUp") => {
+                    menu.navigate_grid(0, -1);
+                    true
+                }
+                (false, "ArrowDown") => {
+                    menu.navigate_grid(0, 1);
+                    true
+                }
+                (false, "Enter") if !on_button => {
+                    menu.open_selected();
+                    true
+                }
+                (false, "F2") => {
+                    menu.rename_selected();
+                    true
+                }
+                (false, "Delete") | (false, "Backspace") => {
+                    menu.delete_selected();
+                    true
+                }
+                _ => false,
+            }
+        }
+    };
 
     let handle_shortcut = move |key: &str, ctrl: bool, shift: bool, alt: bool| {
         // Any plain mode or tool shortcut leaves the dock's eraser toggle.
@@ -253,7 +323,7 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
             (true, "o") | (true, "O") => {
                 ctx.main_menu.open_file_dialog();
             }
-            (true, "h") | (true, "H") if shift && tauri_bridge::is_tauri() => {
+            (true, "h") | (true, "H") if tauri_bridge::is_tauri() => {
                 if ctx.main_menu.open.get_untracked() {
                     ctx.main_menu.close_menu();
                 } else {
@@ -357,15 +427,20 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
 
         if modal_open.get_untracked() {
             if main_menu_open.get_untracked() {
-                let allow_in_menu = (ctrl
-                    && matches!(key.as_str(), "n" | "N" | "o" | "O" | "1" | "2" | "3"))
-                    || (ctrl && shift && matches!(key.as_str(), "h" | "H"))
+                let on_button = ev.target().is_some_and(|target| is_button_target(&target));
+                let allow_global_in_menu = (ctrl
+                    && matches!(
+                        key.as_str(),
+                        "n" | "N" | "o" | "O" | "1" | "2" | "3" | "h" | "H"
+                    ))
                     || (!ctrl && key == "?" && !in_input);
-                if allow_in_menu {
+                if allow_global_in_menu {
                     if is_browser_shortcut(&key, ctrl, alt) {
                         ev.prevent_default();
                     }
                     handle_shortcut(&key, ctrl, shift, alt);
+                } else if handle_menu_shortcut(&key, ctrl, in_input, on_button) {
+                    ev.prevent_default();
                 }
             }
             return;
@@ -535,31 +610,29 @@ pub fn ShortcutsModal(shortcuts_open: RwSignal<bool>) -> impl IntoView {
                                         </tbody>
                                     </table>
                                 </div>
-                                {is_tauri.then(|| view! {
-                                    <div class="min-w-0">
-                                        <h3 class="text-xs font-semibold text-subtle uppercase tracking-wider mb-2">
-                                            "Main Menu"
-                                        </h3>
-                                        <table class="text-sm">
-                                            <tbody>
-                                                {MAIN_MENU_SHORTCUTS
-                                                    .iter()
-                                                    .map(|(key, desc)| {
-                                                        view! {
-                                                            <tr>
-                                                                <td class="py-1 pr-4 font-mono text-accent whitespace-nowrap align-top">
-                                                                    {*key}
-                                                                </td>
-                                                                <td class="py-1 text-fg align-top">{*desc}</td>
-                                                            </tr>
-                                                        }
-                                                    })
-                                                    .collect::<Vec<_>>()}
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                })}
                             </div>
+                            {is_tauri.then(|| view! {
+                                <div class="mt-6 pt-5 border-t border-border/60">
+                                    <h3 class="text-xs font-semibold text-subtle uppercase tracking-wider mb-2">
+                                        "Main Menu"
+                                    </h3>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-1 text-sm">
+                                        {MAIN_MENU_SHORTCUTS
+                                            .iter()
+                                            .map(|(key, desc)| {
+                                                view! {
+                                                    <div class="flex items-baseline gap-4 py-1">
+                                                        <span class="font-mono text-accent whitespace-nowrap shrink-0">
+                                                            {*key}
+                                                        </span>
+                                                        <span class="text-fg">{*desc}</span>
+                                                    </div>
+                                                }
+                                            })
+                                            .collect::<Vec<_>>()}
+                                    </div>
+                                </div>
+                            })}
                         </div>
                     </div>
                 </>
