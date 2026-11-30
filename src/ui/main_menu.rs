@@ -1036,11 +1036,11 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                         </button>
                         <button
                             type="button"
-                            class=styles::BTN_TEXT
+                            class=format!("{} whitespace-nowrap", styles::BTN_TEXT)
                             on:click=move |_| ctx_stored.with_value(|c| c.open_file_dialog())
-                            title="Open from computer… (Ctrl+O)"
+                            title="Open from computer (Ctrl+O)"
                         >
-                            "Open…"
+                            "Open"
                         </button>
 
                         // Extended settings hidden behind gear button
