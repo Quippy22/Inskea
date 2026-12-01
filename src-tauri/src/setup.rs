@@ -66,6 +66,13 @@ pub fn catalogue_dir(handle: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Resolve the persisted Main Menu metadata file (`canvas_meta.json`) inside app-data.
+pub fn canvas_meta_file(handle: &AppHandle) -> Result<PathBuf, String> {
+    let mut dir = app_data_dir(handle)?;
+    dir.push("canvas_meta.json");
+    Ok(dir)
+}
+
 /// Resolve the bundled-fonts directory inside app-data, creating it if needed.
 pub fn fonts_dir(handle: &AppHandle) -> Result<PathBuf, String> {
     let mut dir = app_data_dir(handle)?;

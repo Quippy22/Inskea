@@ -9,6 +9,7 @@ pub(crate) mod file_ops;
 pub(crate) mod frames;
 pub(crate) mod icon;
 pub(crate) mod image_import;
+pub(crate) mod main_menu;
 pub(crate) mod notify;
 pub mod panel_zone;
 pub(crate) mod settings;
@@ -30,6 +31,7 @@ pub use chart_editor::ChartDataEditor;
 #[allow(unused_imports)]
 pub use components::{LogoAnimation, OpeningScreen};
 pub use frames::{FrameReaderOverlay, FramesContext, FramesContextMenu};
+pub use main_menu::{DeleteUndoBanner, MainMenu, MainMenuButton, MainMenuContext};
 #[allow(unused_imports)]
 pub use panel_zone::{
     align_dragged_panel, animate_snap_transition, clean_dragged_panel, detect_snap_zone,

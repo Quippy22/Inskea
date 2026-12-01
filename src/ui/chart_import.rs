@@ -67,7 +67,7 @@ impl ChartImport {
         if tauri_bridge::is_tauri() {
             let this = self.clone();
             spawn_local(async move {
-                let dir = tauri_bridge::get_documents_dir().await.ok();
+                let dir = crate::ui::settings::resolve_default_dir().await;
                 let Some(path) = tauri_bridge::pick_csv_path(dir.as_deref()).await else {
                     return;
                 };

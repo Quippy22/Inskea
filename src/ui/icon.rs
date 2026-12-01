@@ -169,6 +169,48 @@ pub fn palette() -> impl IntoView {
     svg(include_str!("icons/palette.svg"), "w-4 h-4")
 }
 
+/// Small pin icon for pinned canvas cards.
+pub fn pin_small(filled: bool) -> impl IntoView {
+    const PIN_SVG: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>"#;
+    if filled {
+        svg(PIN_SVG, "w-3.5 h-3.5 fill-current")
+    } else {
+        svg(PIN_SVG, "w-3.5 h-3.5")
+    }
+}
+
+/// Small search magnifying glass icon.
+pub fn search_small() -> impl IntoView {
+    const SEARCH_SVG: &str = r#"<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>"#;
+    svg(SEARCH_SVG, "w-3.5 h-3.5")
+}
+
+/// Small plus icon.
+pub fn plus_small() -> impl IntoView {
+    const PLUS_SVG: &str =
+        r#"<svg viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#;
+    svg(PLUS_SVG, "w-3.5 h-3.5")
+}
+
+/// Small image icon for custom card covers.
+pub fn image_small() -> impl IntoView {
+    const IMG_SVG: &str = r#"<svg viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>"#;
+    svg(IMG_SVG, "w-3.5 h-3.5")
+}
+
+/// Small horizontal ellipsis icon for card action menus.
+pub fn more_small() -> impl IntoView {
+    const MORE_SVG: &str = r#"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/><circle cx="5" cy="12" r="1" fill="currentColor"/></svg>"#;
+    svg(MORE_SVG, "w-3.5 h-3.5")
+}
+
+/// Back arrow icon used to return to the Main Menu from the canvas.
+pub fn arrow_left() -> impl IntoView {
+    const ARROW_LEFT_SVG: &str =
+        r#"<svg viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>"#;
+    svg(ARROW_LEFT_SVG, DEFAULT_CLASS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::inner;
