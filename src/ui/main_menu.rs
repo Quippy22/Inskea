@@ -270,6 +270,12 @@ impl MainMenuContext {
                 Ok(raw_entries) => {
                     let (cards, scenes) = build_cards_and_scenes(raw_entries, &meta);
                     let theme = ctx.settings.get_untracked().theme;
+                    if ctx.selected_path.with_untracked(|sel| {
+                        sel.as_ref()
+                            .is_some_and(|p| !cards.iter().any(|c| &c.path == p))
+                    }) {
+                        ctx.selected_path.set(None);
+                    }
                     ctx.entries.set(cards.clone());
                     ctx.loading.set(false);
                     ctx.populate_thumbnails(cards, scenes, theme, gen);

@@ -72,6 +72,8 @@ pub struct HotkeysContext {
     pub shortcuts_open: RwSignal<bool>,
     /// A blocking dialog is open; canvas shortcuts stay quiet.
     pub modal_open: Signal<bool>,
+    /// Whether the unsaved-changes confirmation dialog is currently open.
+    pub unsaved_open: Signal<bool>,
     pub push_snapshot: Rc<dyn Fn()>,
     pub do_undo: Rc<dyn Fn()>,
     pub do_redo: Rc<dyn Fn()>,
@@ -150,6 +152,7 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
     let main_menu = ctx.main_menu.clone();
     let shortcuts_open = ctx.shortcuts_open;
     let modal_open = ctx.modal_open;
+    let unsaved_open = ctx.unsaved_open;
     let canvas_mode = ctx.canvas_mode;
     let eraser_active = ctx.eraser_active;
     let selected_tool = ctx.selected_tool;
@@ -426,7 +429,12 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
         }
 
         if modal_open.get_untracked() {
-            if main_menu_open.get_untracked() {
+            if main_menu_open.get_untracked()
+                && !unsaved_open.get_untracked()
+                && !main_menu.theme_open.get_untracked()
+                && !main_menu.whats_new_open.get_untracked()
+                && !main_menu.has_blocking_sub_overlay()
+            {
                 let on_button = ev.target().is_some_and(|target| is_button_target(&target));
                 let allow_global_in_menu = (ctrl
                     && matches!(

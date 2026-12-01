@@ -583,17 +583,18 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_toml() {
-        let mut settings = CanvasSettings::default();
-        settings.center_style = CenterStyle::Dot;
-        settings.grid_style = GridStyle::Line;
-        settings.grid_size = GridSize::new(37.5);
-        settings.autosave = true;
-        settings.theme = Theme::Paper;
-        settings.tools_zone = PanelZone::Right;
-        settings.shapes_zone = PanelZone::Bottom;
-        settings.toolbar_zone = PanelZone::Top;
-        settings.auto_return_to_pan = true;
-        settings.open_home_on_start = false;
+        let settings = CanvasSettings {
+            center_style: CenterStyle::Dot,
+            grid_style: GridStyle::Line,
+            grid_size: GridSize::new(37.5),
+            autosave: true,
+            theme: Theme::Paper,
+            tools_zone: PanelZone::Right,
+            shapes_zone: PanelZone::Bottom,
+            toolbar_zone: PanelZone::Top,
+            auto_return_to_pan: true,
+            open_home_on_start: false,
+        };
 
         let content = settings_to_toml(&settings, Some("/tmp/my-boards"));
         assert_eq!(

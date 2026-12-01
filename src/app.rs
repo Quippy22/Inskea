@@ -951,6 +951,7 @@ pub fn App() -> impl IntoView {
         cursor_world,
         shortcuts_open,
         modal_open,
+        unsaved_open: Signal::derive(move || pending_action.get().is_some()),
         push_snapshot: push_snapshot.clone(),
         do_undo: Rc::new(do_undo),
         do_redo: Rc::new(do_redo),
