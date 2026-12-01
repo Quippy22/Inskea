@@ -1,5 +1,15 @@
 # What's New in Inskea
 
+## v3.4.0
+### Desktop Main Menu & Board Library
+- Visual board gallery: Browse `.skea` drawings from your active save directory with live 16:10 theme-aware thumbnails or custom cover images.
+- Pinning, search, and quick-open: Pin favorite boards to the top, filter by name or pinned status (`All` / `Pinned`), and quick-open the top 3 boards with `Ctrl+1 / 2 / 3`.
+- Safe file management: Inline rename (`F2` or double-click), delete confirmation with a 5-second undo bar, and synchronized pin, timestamp, and cover metadata.
+- Keyboard navigation & settings: Toggle the menu with `Ctrl+H`, focus search with `Ctrl+F` or `/`, navigate cards with arrow keys and `Enter`, configure your default save directory, and choose whether Inskea launches into the Main Menu or a blank canvas.
+
+### What's New Improvements
+- Foldable version tiles: Release notes collapse into clean version cards with a rich markdown parser for inline formatting, lists, and code blocks.
+
 ## v3.3.0
 ### Spatial Indexing & Zoomed-Out Performance
 - Zoomed-out Level-of-Detail (LOD): Automatically culls sub-pixel elements and tiny text, replaces small text with lightweight placeholders, decimates dense freehand strokes, and simplifies miniature frames and charts when zoomed out.
