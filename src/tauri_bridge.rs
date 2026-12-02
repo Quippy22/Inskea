@@ -1,3 +1,7 @@
+use std::cell::Cell;
+use std::collections::HashMap;
+
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -19,19 +23,121 @@ extern "C" {
     async fn listen(event: &str, handler: &JsValue) -> Result<JsValue, JsValue>;
 }
 
+thread_local! {
+    static IS_TAURI: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
 fn invoke_error(e: JsValue) -> String {
     e.as_string().unwrap_or_else(|| format!("{e:?}"))
 }
 
+fn to_js_args<A: Serialize>(args: &A) -> Result<JsValue, String> {
+    args.serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|e| format!("serialization error: {e}"))
+}
+
+fn empty_js_args() -> JsValue {
+    JsValue::from(js_sys::Object::new())
+}
+
+async fn invoke_raw<A: Serialize>(cmd: &str, args: &A) -> Result<JsValue, String> {
+    invoke(cmd, to_js_args(args)?).await.map_err(invoke_error)
+}
+
+async fn invoke_cmd<A: Serialize, R: DeserializeOwned>(cmd: &str, args: &A) -> Result<R, String> {
+    let result = invoke_raw(cmd, args).await?;
+    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+}
+
+async fn invoke_no_args<R: DeserializeOwned>(cmd: &str) -> Result<R, String> {
+    let result = invoke(cmd, empty_js_args()).await.map_err(invoke_error)?;
+    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+}
+
+async fn invoke_unit<A: Serialize>(cmd: &str, args: &A) -> Result<(), String> {
+    invoke_raw(cmd, args).await?;
+    Ok(())
+}
+
+async fn invoke_unit_no_args(cmd: &str) -> Result<(), String> {
+    invoke(cmd, empty_js_args()).await.map_err(invoke_error)?;
+    Ok(())
+}
+
+fn invoke_detached_no_args(cmd: &'static str) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = invoke(cmd, empty_js_args()).await;
+    });
+}
+
+fn listen_payload<P: DeserializeOwned + 'static>(
+    event: &'static str,
+    callback: impl Fn(P) + 'static,
+) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let handler = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: JsValue| {
+            let Ok(payload) = js_sys::Reflect::get(&ev, &JsValue::from_str("payload")) else {
+                return;
+            };
+            if let Ok(parsed) = serde_wasm_bindgen::from_value::<P>(payload) {
+                callback(parsed);
+            }
+        }) as Box<dyn FnMut(JsValue)>);
+        if listen(event, handler.as_ref()).await.is_ok() {
+            handler.forget();
+        }
+    });
+}
+
 /// Check whether the app is running inside a Tauri webview.
+/// Cached after the first check since `window.__TAURI__` is static for the page lifetime.
 pub fn is_tauri() -> bool {
-    let window = match web_sys::window() {
-        Some(w) => w,
-        None => return false,
-    };
-    js_sys::Reflect::get(&window, &JsValue::from_str("__TAURI__"))
-        .map(|v| !v.is_undefined() && !v.is_null())
-        .unwrap_or(false)
+    IS_TAURI.with(|cached| {
+        if let Some(val) = cached.get() {
+            return val;
+        }
+        let detected = web_sys::window()
+            .and_then(|w| js_sys::Reflect::get(&w, &JsValue::from_str("__TAURI__")).ok())
+            .is_some_and(|v| !v.is_undefined() && !v.is_null());
+        cached.set(Some(detected));
+        detected
+    })
+}
+
+// ── File Dialogs ────────────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct DialogFilter<'a> {
+    name: &'a str,
+    extensions: &'a [&'a str],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveDialogOptions<'a> {
+    default_path: String,
+    filters: [DialogFilter<'a>; 1],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenDialogOptions<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filters: Option<[DialogFilter<'a>; 1]>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    directory: bool,
+    multiple: bool,
+}
+
+fn extract_dialog_path(result: JsValue) -> Option<String> {
+    let raw = result.as_string().or_else(|| {
+        js_sys::Reflect::get(&result, &JsValue::from_str("path"))
+            .ok()
+            .and_then(|v| v.as_string())
+    })?;
+    Some(raw.strip_prefix("file://").unwrap_or(&raw).to_string())
 }
 
 async fn pick_save_path_with_filter(
@@ -40,16 +146,39 @@ async fn pick_save_path_with_filter(
     filter_name: &str,
     ext: &str,
 ) -> Option<String> {
-    let mut opts = serde_json::json!({
-        "defaultPath": default_name,
-        "filters": [{ "name": filter_name, "extensions": [ext] }],
-    });
-    if let Some(dir) = default_dir {
-        opts["defaultPath"] = serde_json::json!(format!("{dir}/{default_name}"));
-    }
-    let args = serde_wasm_bindgen::to_value(&opts).ok()?;
+    let default_path = match default_dir {
+        Some(dir) => format!("{dir}/{default_name}"),
+        None => default_name.to_string(),
+    };
+    let opts = SaveDialogOptions {
+        default_path,
+        filters: [DialogFilter {
+            name: filter_name,
+            extensions: &[ext],
+        }],
+    };
+    let args = to_js_args(&opts).ok()?;
     let result = save(args).await.ok()?;
-    result.as_string()
+    extract_dialog_path(result)
+}
+
+async fn pick_open_path_with_filter(
+    filter_name: &str,
+    extensions: &[&str],
+    default_dir: Option<&str>,
+) -> Option<String> {
+    let opts = OpenDialogOptions {
+        default_path: default_dir,
+        filters: Some([DialogFilter {
+            name: filter_name,
+            extensions,
+        }]),
+        directory: false,
+        multiple: false,
+    };
+    let args = to_js_args(&opts).ok()?;
+    let result = open(args).await.ok()?;
+    extract_dialog_path(result)
 }
 
 /// Open a native save-file dialog for an Inskea drawing (.skea).
@@ -73,7 +202,6 @@ pub async fn pick_save_path_pdf(default_name: &str, default_dir: Option<&str>) -
 }
 
 /// Open a native open-file dialog and return the chosen path, or `None` if cancelled.
-/// If `default_dir` is provided, the dialog starts in that directory.
 pub async fn pick_open_path(default_dir: Option<&str>) -> Option<String> {
     pick_open_path_with_filter("Inskea Drawing", &["skea"], default_dir).await
 }
@@ -100,93 +228,71 @@ pub async fn pick_csv_path(default_dir: Option<&str>) -> Option<String> {
     .await
 }
 
-fn extract_dialog_path(result: JsValue) -> Option<String> {
-    let raw = result.as_string().or_else(|| {
-        js_sys::Reflect::get(&result, &JsValue::from_str("path"))
-            .ok()
-            .and_then(|v| v.as_string())
-    })?;
-    Some(raw.strip_prefix("file://").unwrap_or(&raw).to_string())
-}
-
-async fn pick_open_path_with_filter(
-    filter_name: &str,
-    extensions: &[&str],
-    default_dir: Option<&str>,
-) -> Option<String> {
-    let mut opts = serde_json::json!({
-        "filters": [{ "name": filter_name, "extensions": extensions }],
-        "multiple": false,
-    });
-    if let Some(dir) = default_dir {
-        opts["defaultPath"] = serde_json::json!(dir);
-    }
-    let args = serde_wasm_bindgen::to_value(&opts).ok()?;
-    let result = open(args).await.ok()?;
-    extract_dialog_path(result)
-}
-
 /// Open a native directory picker and return the chosen folder path, or `None` if cancelled.
 pub async fn pick_directory(default_dir: Option<&str>) -> Option<String> {
-    let mut opts = serde_json::json!({
-        "directory": true,
-        "multiple": false,
-    });
-    if let Some(dir) = default_dir {
-        opts["defaultPath"] = serde_json::json!(dir);
-    }
-    let args = serde_wasm_bindgen::to_value(&opts).ok()?;
+    let opts = OpenDialogOptions {
+        default_path: default_dir,
+        filters: None,
+        directory: true,
+        multiple: false,
+    };
+    let args = to_js_args(&opts).ok()?;
     let result = open(args).await.ok()?;
     extract_dialog_path(result)
 }
+
+// ── Typed IPC Argument Payloads ─────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct PathArg<'a> {
+    path: &'a str,
+}
+
+#[derive(Serialize)]
+struct DirArg<'a> {
+    dir: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct ContentArg<'a> {
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+struct IdArg<'a> {
+    id: &'a str,
+}
+
+// ── File, Settings, Catalogue & Font Commands ───────────────────────────────
 
 /// Read an image file as a `data:` URL, including its MIME type.
 pub async fn read_image_data(path: &str) -> Result<String, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({ "path": path }))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("read_image_data", args)
-        .await
-        .map_err(invoke_error)?;
-    result
-        .as_string()
-        .ok_or_else(|| "failed to read image".into())
+    invoke_cmd("read_image_data", &PathArg { path }).await
 }
 
-/// Get the default folder for drawings, `<Documents>/Inskea` (creates it if
-/// missing).
+/// Get the default folder for drawings, `<Documents>/Inskea` (creates it if missing).
 pub async fn get_documents_dir() -> Result<String, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({}))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("get_documents_dir", args)
-        .await
-        .map_err(invoke_error)?;
-    result
-        .as_string()
-        .ok_or_else(|| "failed to get documents dir".into())
+    invoke_no_args("get_documents_dir").await
 }
 
 /// Save content to a file at the given path (no extension enforcement).
 pub async fn save_file(path: &str, content: &str) -> Result<(), String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "path": path,
-        "content": content,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    invoke("save_file", args).await.map_err(invoke_error)?;
-    Ok(())
+    #[derive(Serialize)]
+    struct Args<'a> {
+        path: &'a str,
+        content: &'a str,
+    }
+    invoke_unit("save_file", &Args { path, content }).await
 }
 
 /// Save binary data to a file at the given path.
 pub async fn save_file_binary(path: &str, data: &[u8]) -> Result<(), String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "path": path,
-        "data": data,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    invoke("save_file_binary", args)
-        .await
-        .map_err(invoke_error)?;
-    Ok(())
+    #[derive(Serialize)]
+    struct Args<'a> {
+        path: &'a str,
+        data: &'a [u8],
+    }
+    invoke_unit("save_file_binary", &Args { path, data }).await
 }
 
 /// Append the `.skea` extension unless the path already has it.
@@ -198,18 +304,19 @@ pub fn with_skea_extension(path: &str) -> String {
     }
 }
 
-/// Save scene content to a file at the given path.
-/// Auto-appends `.skea` extension if missing.
+/// Save scene content to a file at the given path. Auto-appends `.skea` if missing.
 pub async fn save_skea(path: &str, content: &str) -> Result<(), String> {
     save_file(&with_skea_extension(path), content).await
 }
 
-/// Set the native window title. Tauri windows do not follow `document.title`,
-/// so the app calls this whenever the document or dirty state changes.
+/// Set the native window title.
 pub fn set_window_title(title: &str) {
-    let args = match serde_wasm_bindgen::to_value(&serde_json::json!({ "title": title })) {
-        Ok(args) => args,
-        Err(_) => return,
+    #[derive(Serialize)]
+    struct Args<'a> {
+        title: &'a str,
+    }
+    let Ok(args) = to_js_args(&Args { title }) else {
+        return;
     };
     wasm_bindgen_futures::spawn_local(async move {
         let _ = invoke("set_window_title", args).await;
@@ -218,34 +325,17 @@ pub fn set_window_title(title: &str) {
 
 /// Save settings (TOML string) to the app data directory.
 pub async fn save_settings(content: &str) -> Result<(), String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "content": content,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    invoke("save_settings", args).await.map_err(invoke_error)?;
-    Ok(())
+    invoke_unit("save_settings", &ContentArg { content }).await
 }
 
 /// Load settings (TOML string) from the app data directory.
 pub async fn load_settings() -> Result<String, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({}))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("load_settings", args).await.map_err(invoke_error)?;
-    result
-        .as_string()
-        .ok_or_else(|| "failed to load settings".into())
+    invoke_no_args("load_settings").await
 }
 
 /// Load scene content from a file at the given path.
 pub async fn load_skea(path: &str) -> Result<String, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "path": path,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("load_skea", args).await.map_err(invoke_error)?;
-    result
-        .as_string()
-        .ok_or_else(|| "failed to load file".into())
+    invoke_cmd("load_skea", &PathArg { path }).await
 }
 
 /// Check whether a file exists at the given absolute path.
@@ -253,77 +343,44 @@ pub async fn file_exists(path: &str) -> bool {
     if !is_tauri() {
         return false;
     }
-    let Ok(args) = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "path": path,
-    })) else {
-        return false;
-    };
-    invoke("file_exists", args)
+    invoke_cmd::<_, bool>("file_exists", &PathArg { path })
         .await
-        .map(|v| v.as_bool().unwrap_or(false))
         .unwrap_or(false)
 }
 
 /// Read every global catalogue snippet file.
 pub async fn list_catalogue_snippets() -> Result<Vec<String>, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({}))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("list_catalogue_snippets", args)
-        .await
-        .map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    invoke_no_args("list_catalogue_snippets").await
 }
 
 /// Write one global catalogue snippet file.
 pub async fn save_catalogue_snippet(id: &str, content: &str) -> Result<(), String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "id": id,
-        "content": content,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    invoke("save_catalogue_snippet", args)
-        .await
-        .map_err(invoke_error)?;
-    Ok(())
+    #[derive(Serialize)]
+    struct Args<'a> {
+        id: &'a str,
+        content: &'a str,
+    }
+    invoke_unit("save_catalogue_snippet", &Args { id, content }).await
 }
 
 /// Delete one global catalogue snippet file.
 pub async fn delete_catalogue_snippet(id: &str) -> Result<(), String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({ "id": id }))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    invoke("delete_catalogue_snippet", args)
-        .await
-        .map_err(invoke_error)?;
-    Ok(())
+    invoke_unit("delete_catalogue_snippet", &IdArg { id }).await
 }
 
 /// Show the global catalogue folder in the system file manager.
 pub async fn open_catalogue_dir() -> Result<(), String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({}))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    invoke("open_catalogue_dir", args)
-        .await
-        .map_err(invoke_error)?;
-    Ok(())
+    invoke_unit_no_args("open_catalogue_dir").await
 }
 
 /// Get the paths of the installed font files (regular + italic).
-/// The fonts are downloaded into the app-data dir on first launch.
 pub async fn get_font_paths() -> Result<Vec<String>, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({}))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("get_font_paths", args).await.map_err(invoke_error)?;
-    let v: Vec<String> =
-        serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))?;
-    Ok(v)
+    invoke_no_args("get_font_paths").await
 }
 
 /// Get the installed font files as base64 strings (regular, italic).
 pub async fn get_font_data() -> Result<Vec<String>, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({}))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("get_font_data", args).await.map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    invoke_no_args("get_font_data").await
 }
 
 /// Turn an absolute file path into an `asset://` URL the webview can load.
@@ -331,16 +388,14 @@ pub fn asset_url(path: &str) -> String {
     convert_file_src(path)
 }
 
+// ── Window Lifecycle & OS Events ────────────────────────────────────────────
+
 /// Close the native window, bypassing the unsaved-changes intercept.
 pub fn close_window() {
-    wasm_bindgen_futures::spawn_local(async move {
-        let args = JsValue::from(js_sys::Object::new());
-        let _ = invoke("close_window", args).await;
-    });
+    invoke_detached_no_args("close_window");
 }
 
-/// Register a listener for the native window close request. The Rust side
-/// intercepts the OS close button and asks the frontend whether it may close.
+/// Register a listener for the native window close request.
 pub fn on_close_requested(callback: impl Fn() + 'static) {
     wasm_bindgen_futures::spawn_local(async move {
         let handler = wasm_bindgen::closure::Closure::wrap(Box::new(move |_event: JsValue| {
@@ -350,8 +405,7 @@ pub fn on_close_requested(callback: impl Fn() + 'static) {
             .await
             .is_ok()
         {
-            let args = JsValue::from(js_sys::Object::new());
-            let _ = invoke("arm_close_guard", args).await;
+            let _ = invoke("arm_close_guard", empty_js_args()).await;
             handler.forget();
         }
     });
@@ -359,62 +413,39 @@ pub fn on_close_requested(callback: impl Fn() + 'static) {
 
 /// The drawing path passed on the command line at launch, if any.
 pub async fn startup_file() -> Option<String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({})).ok()?;
-    let result = invoke("startup_file", args).await.ok()?;
-    result.as_string()
+    invoke_no_args::<Option<String>>("startup_file")
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Listen for a drawing path forwarded when a second instance is launched.
 pub fn on_open_file(callback: impl Fn(String) + 'static) {
-    wasm_bindgen_futures::spawn_local(async move {
-        let handler = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: JsValue| {
-            if let Ok(payload) = js_sys::Reflect::get(&event, &JsValue::from_str("payload")) {
-                if let Some(path) = payload.as_string() {
-                    callback(path);
-                }
-            }
-        }) as Box<dyn FnMut(JsValue)>);
-        let _ = listen("inskea-open-file", handler.as_ref()).await;
-        handler.forget();
-    });
+    listen_payload("inskea-open-file", callback);
 }
 
-/// Read a numeric field from a JS object, accepting integers and floats.
-fn number_field(object: &JsValue, key: &str) -> Option<f64> {
-    js_sys::Reflect::get(object, &JsValue::from_str(key))
-        .ok()
-        .and_then(|value| value.as_f64())
+#[derive(Deserialize)]
+struct DropPosition {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Deserialize)]
+struct DragDropPayload {
+    #[serde(default)]
+    paths: Vec<String>,
+    position: Option<DropPosition>,
 }
 
 /// Listen for OS file drag-and-drop. The callback receives the dropped paths
 /// and the drop position in physical pixels, when the platform reports one.
 pub fn on_file_drop(callback: impl Fn(Vec<String>, Option<(f64, f64)>) + 'static) {
-    wasm_bindgen_futures::spawn_local(async move {
-        let handler = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: JsValue| {
-            let Ok(payload) = js_sys::Reflect::get(&event, &JsValue::from_str("payload")) else {
-                return;
-            };
-            let paths = js_sys::Reflect::get(&payload, &JsValue::from_str("paths"))
-                .ok()
-                .map(|paths| {
-                    js_sys::Array::from(&paths)
-                        .iter()
-                        .filter_map(|value| value.as_string())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            if paths.is_empty() {
-                return;
-            }
-            let position = js_sys::Reflect::get(&payload, &JsValue::from_str("position"))
-                .ok()
-                .and_then(|position| {
-                    Some((number_field(&position, "x")?, number_field(&position, "y")?))
-                });
-            callback(paths, position);
-        }) as Box<dyn FnMut(JsValue)>);
-        let _ = listen("tauri://drag-drop", handler.as_ref()).await;
-        handler.forget();
+    listen_payload("tauri://drag-drop", move |payload: DragDropPayload| {
+        if payload.paths.is_empty() {
+            return;
+        }
+        let pos = payload.position.map(|p| (p.x, p.y));
+        callback(payload.paths, pos);
     });
 }
 
@@ -439,34 +470,32 @@ pub enum UpdateOutcome {
 
 /// Check the GitHub repository for a newer desktop release.
 pub async fn check_for_update() -> Result<UpdateCheck, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({}))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("check_for_update", args)
-        .await
-        .map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    invoke_no_args("check_for_update").await
 }
 
-/// Install the discovered update in place when supported, or open the release
-/// page in the system browser.
+/// Install the discovered update in place when supported, or open the release page.
 pub async fn install_update(check: &UpdateCheck) -> Result<UpdateOutcome, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "releaseUrl": check.release_url,
-        "assetName": check.asset_name,
-        "assetUrl": check.asset_url,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("install_update", args).await.map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args<'a> {
+        release_url: &'a str,
+        asset_name: Option<&'a str>,
+        asset_url: Option<&'a str>,
+    }
+    invoke_cmd(
+        "install_update",
+        &Args {
+            release_url: &check.release_url,
+            asset_name: check.asset_name.as_deref(),
+            asset_url: check.asset_url.as_deref(),
+        },
+    )
+    .await
 }
 
-/// Restart the desktop app into the newly installed binary, bypassing the
-/// unsaved-changes intercept after the frontend has resolved it.
+/// Restart the desktop app into the newly installed binary.
 pub fn relaunch_app() {
-    wasm_bindgen_futures::spawn_local(async move {
-        let args = JsValue::from(js_sys::Object::new());
-        let _ = invoke("relaunch_app", args).await;
-    });
+    invoke_detached_no_args("relaunch_app");
 }
 
 // ── Main Menu / Canvas Library (desktop only) ───────────────────────────────
@@ -485,52 +514,34 @@ pub struct CanvasMetadataStore {
     #[serde(default)]
     pub pinned: Vec<String>,
     #[serde(default)]
-    pub last_opened_ms: std::collections::HashMap<String, u64>,
+    pub last_opened_ms: HashMap<String, u64>,
     #[serde(default)]
-    pub custom_previews: std::collections::HashMap<String, String>,
+    pub custom_previews: HashMap<String, String>,
 }
 
 /// List all `.skea` canvases in `dir` (or the default `<Documents>/Inskea` folder).
 pub async fn list_canvases(dir: Option<&str>) -> Result<Vec<CanvasFileEntry>, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({ "dir": dir }))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("list_canvases", args).await.map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    invoke_cmd("list_canvases", &DirArg { dir }).await
 }
 
 /// Load persisted pin, last-opened, and custom-preview metadata for canvases.
 pub async fn load_canvas_meta() -> Result<CanvasMetadataStore, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({}))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("load_canvas_meta", args)
-        .await
-        .map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    invoke_no_args("load_canvas_meta").await
 }
 
 /// Toggle or set pin state for a canvas path.
 pub async fn set_canvas_pinned(path: &str, pinned: bool) -> Result<CanvasMetadataStore, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "path": path,
-        "pinned": pinned,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("set_canvas_pinned", args)
-        .await
-        .map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    #[derive(Serialize)]
+    struct Args<'a> {
+        path: &'a str,
+        pinned: bool,
+    }
+    invoke_cmd("set_canvas_pinned", &Args { path, pinned }).await
 }
 
 /// Record the current timestamp as `last_opened_ms` for a canvas path.
 pub async fn record_canvas_opened(path: &str) -> Result<CanvasMetadataStore, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "path": path,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("record_canvas_opened", args)
-        .await
-        .map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    invoke_cmd("record_canvas_opened", &PathArg { path }).await
 }
 
 /// Set or clear a custom preview image path for a canvas.
@@ -538,44 +549,41 @@ pub async fn set_canvas_custom_preview(
     canvas_path: &str,
     preview_path: Option<&str>,
 ) -> Result<CanvasMetadataStore, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "canvasPath": canvas_path,
-        "previewPath": preview_path,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("set_canvas_custom_preview", args)
-        .await
-        .map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args<'a> {
+        canvas_path: &'a str,
+        preview_path: Option<&'a str>,
+    }
+    invoke_cmd(
+        "set_canvas_custom_preview",
+        &Args {
+            canvas_path,
+            preview_path,
+        },
+    )
+    .await
 }
 
 /// Open the active save folder in the OS file manager.
 pub async fn open_directory(dir: Option<&str>) -> Result<(), String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({ "dir": dir }))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    invoke("open_directory", args).await.map_err(invoke_error)?;
-    Ok(())
+    invoke_unit("open_directory", &DirArg { dir }).await
 }
 
 /// Delete a `.skea` canvas file on disk.
 pub async fn delete_canvas(path: &str) -> Result<(), String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({ "path": path }))
-        .map_err(|e| format!("serialization error: {e}"))?;
-    invoke("delete_canvas", args).await.map_err(invoke_error)?;
-    Ok(())
+    invoke_unit("delete_canvas", &PathArg { path }).await
 }
 
 /// Rename a `.skea` canvas file on disk and return the updated path.
 pub async fn rename_canvas(old_path: &str, new_name: &str) -> Result<String, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "oldPath": old_path,
-        "newName": new_name,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("rename_canvas", args).await.map_err(invoke_error)?;
-    result
-        .as_string()
-        .ok_or_else(|| "failed to rename canvas".into())
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args<'a> {
+        old_path: &'a str,
+        new_name: &'a str,
+    }
+    invoke_cmd("rename_canvas", &Args { old_path, new_name }).await
 }
 
 /// Restore persisted pin, last-opened, and custom-preview metadata for a canvas path.
@@ -585,17 +593,24 @@ pub async fn restore_canvas_meta(
     last_opened_ms: Option<u64>,
     custom_preview_path: Option<&str>,
 ) -> Result<CanvasMetadataStore, String> {
-    let args = serde_wasm_bindgen::to_value(&serde_json::json!({
-        "path": path,
-        "pinned": pinned,
-        "lastOpenedMs": last_opened_ms,
-        "customPreviewPath": custom_preview_path,
-    }))
-    .map_err(|e| format!("serialization error: {e}"))?;
-    let result = invoke("restore_canvas_meta", args)
-        .await
-        .map_err(invoke_error)?;
-    serde_wasm_bindgen::from_value(result).map_err(|e| format!("parse error: {e}"))
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args<'a> {
+        path: &'a str,
+        pinned: bool,
+        last_opened_ms: Option<u64>,
+        custom_preview_path: Option<&'a str>,
+    }
+    invoke_cmd(
+        "restore_canvas_meta",
+        &Args {
+            path,
+            pinned,
+            last_opened_ms,
+            custom_preview_path,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
