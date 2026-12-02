@@ -122,19 +122,11 @@ pub fn register_file_drop(
             let vp = image_import.viewport;
             let cm = image_import.canvas_mode;
             let ps = push_snapshot.clone();
-            let Ok(reader) = web_sys::FileReader::new() else {
-                continue;
-            };
-            let reader_c = reader.clone();
-            let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
-                if let Ok(val) = reader_c.result() {
-                    if let Some(text) = val.as_string() {
-                        file_ops::import_drawing_from_str(&doc, vp, cm, &ps, &text, Some(at));
-                    }
+            spawn_local(async move {
+                if let Ok(text) = crate::ui::browser_io::read_file_text(&f).await {
+                    file_ops::import_drawing_from_str(&doc, vp, cm, &ps, &text, Some(at));
                 }
             });
-            reader.set_onload(Some(on_load.unchecked_ref()));
-            let _ = reader.read_as_text(&f);
         }
         if !csv_files.is_empty() {
             chart_import.import_files(csv_files, Some(at));

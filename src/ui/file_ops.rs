@@ -9,8 +9,6 @@ use crate::ui::export;
 use crate::ui::notify;
 use leptos::*;
 use std::rc::Rc;
-use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 pub type SaveCallback = Rc<dyn Fn(bool)>;
@@ -181,67 +179,25 @@ pub fn open_path(doc: DocContext, path: String) {
     });
 }
 
-/// Browser fallback for opening a drawing: a hidden file input plus FileReader.
+/// Browser fallback for opening a drawing: a hidden file input plus text read.
 pub fn browser_open(doc: DocContext) {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return;
-    };
-    let Ok(input) = document.create_element("input") else {
-        return;
-    };
-    input.set_attribute("type", "file").ok();
-    input.set_attribute("accept", ".skea").ok();
-    input.set_attribute("style", "display:none").ok();
-    let Some(body) = document.body() else {
-        return;
-    };
-    body.append_child(&input).ok();
-
-    let Ok(input_el) = input.clone().dyn_into::<web_sys::HtmlInputElement>() else {
-        input.remove();
-        return;
-    };
-    let input_for_change = input_el.clone();
-    let document_for_cleanup = document.clone();
-    let doc_for_load = doc.clone();
-
-    let on_change = Closure::wrap(Box::new(move || {
-        let input_el = input_for_change.clone();
-        if let Some(file) = input_el.files().and_then(|files| files.item(0)) {
-            let Ok(reader) = web_sys::FileReader::new() else {
-                return;
-            };
-            let reader_c = reader.clone();
-            let doc = doc_for_load.clone();
+    crate::ui::browser_io::pick_file(".skea", move |file| {
+        spawn_local(async move {
             let name = file.name();
-            let on_load = Closure::wrap(Box::new(move || {
-                if let Ok(value) = reader_c.result() {
-                    if let Some(text) = value.as_string() {
-                        match skea::load_from_str(&text) {
-                            Ok(loaded) => {
-                                let name = (!name.is_empty()).then(|| name.clone());
-                                doc.adopt(loaded, name)
-                            }
-                            Err(e) => notify::error(
-                                doc.notifications,
-                                format!("That file is not a valid Inskea drawing: {e}"),
-                            ),
-                        }
+            if let Ok(text) = crate::ui::browser_io::read_file_text(&file).await {
+                match skea::load_from_str(&text) {
+                    Ok(loaded) => {
+                        let name = (!name.is_empty()).then_some(name);
+                        doc.adopt(loaded, name);
                     }
+                    Err(e) => notify::error(
+                        doc.notifications,
+                        format!("That file is not a valid Inskea drawing: {e}"),
+                    ),
                 }
-            }) as Box<dyn FnMut()>);
-            reader.set_onload(Some(on_load.as_ref().unchecked_ref()));
-            on_load.forget();
-            let _ = reader.read_as_text(&file);
-        }
-        if let Some(body) = document_for_cleanup.body() {
-            body.remove_child(&input_el).ok();
-        }
-    }) as Box<dyn FnMut()>);
-
-    input_el.set_onchange(Some(on_change.as_ref().unchecked_ref()));
-    on_change.forget();
-    input_el.click();
+            }
+        });
+    });
 }
 
 /// Import elements from a `.skea` document into the current drawing, placing
@@ -313,62 +269,13 @@ pub fn browser_import_drawing(
     push_snapshot: Rc<dyn Fn()>,
     at: Option<Point>,
 ) {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return;
-    };
-    let Ok(input) = document.create_element("input") else {
-        return;
-    };
-    input.set_attribute("type", "file").ok();
-    input.set_attribute("accept", ".skea").ok();
-    input.set_attribute("style", "display:none").ok();
-    let Some(body) = document.body() else {
-        return;
-    };
-    body.append_child(&input).ok();
-
-    let Ok(input_el) = input.clone().dyn_into::<web_sys::HtmlInputElement>() else {
-        input.remove();
-        return;
-    };
-    let input_for_change = input_el.clone();
-    let document_for_cleanup = document.clone();
-    let doc_for_load = doc.clone();
-    let vp = viewport;
-    let cm = canvas_mode;
-    let ps = push_snapshot;
-
-    let on_change = Closure::wrap(Box::new(move || {
-        let input_el = input_for_change.clone();
-        if let Some(file) = input_el.files().and_then(|files| files.item(0)) {
-            let Ok(reader) = web_sys::FileReader::new() else {
-                return;
-            };
-            let reader_c = reader.clone();
-            let doc = doc_for_load.clone();
-            let vp = vp;
-            let cm = cm;
-            let ps = ps.clone();
-            let at = at;
-            let on_load = Closure::wrap(Box::new(move || {
-                if let Ok(value) = reader_c.result() {
-                    if let Some(text) = value.as_string() {
-                        import_drawing_from_str(&doc, vp, cm, &ps, &text, at);
-                    }
-                }
-            }) as Box<dyn FnMut()>);
-            reader.set_onload(Some(on_load.as_ref().unchecked_ref()));
-            on_load.forget();
-            let _ = reader.read_as_text(&file);
-        }
-        if let Some(body) = document_for_cleanup.body() {
-            body.remove_child(&input_el).ok();
-        }
-    }) as Box<dyn FnMut()>);
-
-    input_el.set_onchange(Some(on_change.as_ref().unchecked_ref()));
-    on_change.forget();
-    input_el.click();
+    crate::ui::browser_io::pick_file(".skea", move |file| {
+        spawn_local(async move {
+            if let Ok(text) = crate::ui::browser_io::read_file_text(&file).await {
+                import_drawing_from_str(&doc, viewport, canvas_mode, &push_snapshot, &text, at);
+            }
+        });
+    });
 }
 
 #[cfg(test)]

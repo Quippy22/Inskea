@@ -2,8 +2,6 @@ use crate::canvas::settings::Theme;
 use crate::canvas::{combined_bounds, Viewport};
 use crate::model::{Element, ElementId, Point, Rect, Scene};
 use crate::ui::notify::{self, Notifications};
-use leptos::set_timeout;
-use std::time::Duration;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -47,54 +45,11 @@ pub fn document_stem(saved_path: Option<&str>, fallback: &str) -> String {
 // ── Browser download helpers ──────────────────────────────────────────
 
 pub fn download_string(content: &str, filename: &str) {
-    let parts = js_sys::Array::new();
-    parts.push(&JsValue::from_str(content));
-    let blob = web_sys::Blob::new_with_str_sequence(&parts).expect("failed to create Blob");
-    let url = web_sys::Url::create_object_url_with_blob(&blob).expect("failed to create URL");
-    let document = web_sys::window().unwrap().document().unwrap();
-    let anchor = document.create_element("a").unwrap();
-    anchor.set_attribute("href", &url).ok();
-    anchor.set_attribute("download", filename).ok();
-    anchor.set_attribute("style", "display:none").ok();
-    document.body().unwrap().append_child(&anchor).ok();
-    let _ = anchor
-        .dyn_ref::<web_sys::HtmlElement>()
-        .map(|el| el.click());
-    document.body().unwrap().remove_child(&anchor).ok();
-    // Revoke after a beat: some browsers read the URL lazily.
-    set_timeout(
-        move || {
-            web_sys::Url::revoke_object_url(&url).ok();
-        },
-        Duration::from_secs(1),
-    );
+    crate::ui::browser_io::download_text(content, filename);
 }
 
 pub fn download_bytes(bytes: &[u8], filename: &str, mime: &str) {
-    let parts = js_sys::Array::new();
-    let uint8 = js_sys::Uint8Array::from(bytes);
-    parts.push(&uint8);
-    let opts = web_sys::BlobPropertyBag::new();
-    opts.set_type(mime);
-    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)
-        .expect("failed to create Blob");
-    let url = web_sys::Url::create_object_url_with_blob(&blob).expect("failed to create URL");
-    let document = web_sys::window().unwrap().document().unwrap();
-    let anchor = document.create_element("a").unwrap();
-    anchor.set_attribute("href", &url).ok();
-    anchor.set_attribute("download", filename).ok();
-    anchor.set_attribute("style", "display:none").ok();
-    document.body().unwrap().append_child(&anchor).ok();
-    let _ = anchor
-        .dyn_ref::<web_sys::HtmlElement>()
-        .map(|el| el.click());
-    document.body().unwrap().remove_child(&anchor).ok();
-    set_timeout(
-        move || {
-            web_sys::Url::revoke_object_url(&url).ok();
-        },
-        Duration::from_secs(1),
-    );
+    crate::ui::browser_io::download_bytes(bytes, filename, mime);
 }
 
 /// SVG export: walks elements and builds a minimal SVG string.
@@ -843,33 +798,9 @@ pub fn download_png_from_svg(svg: String, filename: String, notifications: Notif
             notify::error(notifications, "Could not render the PNG export.");
             return;
         };
-        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-            return;
-        };
-        let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
+        if !crate::ui::browser_io::download_blob(&blob, &filename) {
             notify::error(notifications, "Could not render the PNG export.");
-            return;
-        };
-        let Ok(anchor) = document.create_element("a") else {
-            return;
-        };
-        anchor.set_attribute("href", &url).ok();
-        anchor.set_attribute("download", &filename).ok();
-        anchor.set_attribute("style", "display:none").ok();
-        if let Some(body) = document.body() {
-            body.append_child(&anchor).ok();
-            let _ = anchor
-                .dyn_ref::<web_sys::HtmlElement>()
-                .map(|element| element.click());
-            body.remove_child(&anchor).ok();
         }
-        // Revoke after a beat: some browsers read the URL lazily.
-        set_timeout(
-            move || {
-                web_sys::Url::revoke_object_url(&url).ok();
-            },
-            Duration::from_secs(1),
-        );
     });
 }
 
@@ -985,46 +916,13 @@ pub fn tauri_export_png_named(svg: String, default_name: String, notifications: 
             return;
         };
         let path = with_extension(path, "png");
-        let ab_promise = js_sys::Promise::new(&mut {
-            let blob2 = blob.clone();
-            move |resolve: js_sys::Function, reject: js_sys::Function| {
-                let reader = web_sys::FileReader::new().expect("FileReader");
-                let reader_c = reader.clone();
-                let reject_err = reject.clone();
-                let reject_now = reject.clone();
-                let cb = wasm_bindgen::closure::Closure::once(move || match reader_c.result() {
-                    Ok(val) if !val.is_null() && !val.is_undefined() => {
-                        let _ = resolve.call1(&JsValue::null(), &val);
-                    }
-                    _ => {
-                        let _ = reject.call0(&JsValue::null());
-                    }
-                });
-                reader.set_onload(Some(cb.as_ref().unchecked_ref()));
-                cb.forget();
-                let err_cb = wasm_bindgen::closure::Closure::once(move || {
-                    let _ = reject_err.call0(&JsValue::null());
-                });
-                reader.set_onerror(Some(err_cb.as_ref().unchecked_ref()));
-                err_cb.forget();
-                if reader.read_as_array_buffer(&blob2).is_err() {
-                    let _ = reject_now.call0(&JsValue::null());
-                }
-            }
-        });
-        if let Ok(val) = wasm_bindgen_futures::JsFuture::from(ab_promise).await {
-            if val.is_null() || val.is_undefined() {
-                notify::error(notifications, "Could not render the PNG export.");
-                return;
-            }
-            let uint8 = js_sys::Uint8Array::new(&val);
-            let bytes = uint8.to_vec();
-            match crate::tauri_bridge::save_file_binary(&path, &bytes).await {
-                Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
-                Err(e) => notify::error(notifications, format!("Could not export the image: {e}")),
-            }
-        } else {
+        let Some(bytes) = crate::ui::browser_io::blob_to_bytes(&blob).await else {
             notify::error(notifications, "Could not render the PNG export.");
+            return;
+        };
+        match crate::tauri_bridge::save_file_binary(&path, &bytes).await {
+            Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
+            Err(e) => notify::error(notifications, format!("Could not export the image: {e}")),
         }
     });
 }

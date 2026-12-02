@@ -1,3 +1,4 @@
+pub(crate) mod browser_io;
 mod catalogue;
 mod chart_editor;
 pub(crate) mod chart_import;
