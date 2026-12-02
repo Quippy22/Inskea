@@ -48,8 +48,23 @@ impl Color {
         Some(Self::from_rgb(value))
     }
 
+    fn to_hex_bytes(self) -> [u8; 7] {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let [r, g, b] = self.0;
+        [
+            b'#',
+            HEX[(r >> 4) as usize],
+            HEX[(r & 0x0f) as usize],
+            HEX[(g >> 4) as usize],
+            HEX[(g & 0x0f) as usize],
+            HEX[(b >> 4) as usize],
+            HEX[(b & 0x0f) as usize],
+        ]
+    }
+
     pub fn to_hex(self) -> String {
-        format!("#{:02x}{:02x}{:02x}", self.0[0], self.0[1], self.0[2])
+        let buf = self.to_hex_bytes();
+        String::from(std::str::from_utf8(&buf).expect("ASCII hex"))
     }
 
     /// Convert channels to PDF RGB floats (0.0 to 1.0).
@@ -83,18 +98,31 @@ impl fmt::Display for Color {
 
 impl Serialize for Color {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_hex())
+        let buf = self.to_hex_bytes();
+        let s = std::str::from_utf8(&buf).expect("ASCII hex");
+        serializer.serialize_str(s)
     }
 }
 
 impl<'de> Deserialize<'de> for Color {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Color::try_new(&s).ok_or_else(|| {
-            de::Error::invalid_value(
-                Unexpected::Str(&s),
-                &"a hex colour string (#rrggbb or #rgb)",
-            )
-        })
+        struct ColorVisitor;
+        impl de::Visitor<'_> for ColorVisitor {
+            type Value = Color;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a hex colour string (#rrggbb or #rgb)")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Color::try_new(v).ok_or_else(|| {
+                    de::Error::invalid_value(
+                        Unexpected::Str(v),
+                        &"a hex colour string (#rrggbb or #rgb)",
+                    )
+                })
+            }
+        }
+        deserializer.deserialize_str(ColorVisitor)
     }
 }

@@ -74,64 +74,90 @@ pub(crate) fn line_endpoints(anchor: Point, current: Point, shift: bool) -> (Poi
 }
 
 pub(crate) fn scale_points(points: &mut [Point], ctx: &ResizeContext) {
-    let orig_slice: Vec<Point> = match ctx.orig {
-        Element::Line(orig) => orig.points.to_vec(),
-        Element::Freehand(orig) => orig.points.to_vec(),
-        _ => points.to_vec(),
-    };
-    super::path::scale_points(points, ctx, &orig_slice);
-}
-
-/// Write a coordinate to a string buffer with clean, efficient formatting.
-/// Integers or near-integers are written without decimals; fractional numbers
-/// are rounded to 2 decimal places with trailing zeroes stripped, avoiding
-/// IEEE-754 mantissa bloat and reducing SVG parsing overhead in the GPU rasterizer.
-#[inline]
-pub(crate) fn write_coord(d: &mut String, v: f64) {
-    use std::fmt::Write;
-    if v.fract() == 0.0 && v.abs() < 1e12 {
-        let _ = write!(d, "{}", v as i64);
-    } else {
-        let rounded = (v * 100.0).round() / 100.0;
-        let diff = (rounded - (rounded as i64 as f64)).abs();
-        if diff < 1e-6 && rounded.abs() < 1e12 {
-            let _ = write!(d, "{}", rounded as i64);
-        } else {
-            let s = format!("{:.2}", rounded);
-            let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-            d.push_str(trimmed);
+    match ctx.orig {
+        Element::Line(orig) => super::path::scale_points(points, ctx, &orig.points),
+        Element::Freehand(orig) => super::path::scale_points(points, ctx, &orig.points),
+        _ => {
+            let fallback = points.to_vec();
+            super::path::scale_points(points, ctx, &fallback);
         }
     }
 }
 
-pub(crate) fn arrowhead_polyline(tail: &Point, tip: &Point, sw: f64) -> String {
+/// Write a coordinate to a string buffer with clean, allocation-free fixed-point
+/// formatting (up to 2 decimal places, trailing zeroes stripped).
+#[inline]
+pub(crate) fn write_coord(d: &mut String, v: f64) {
+    use std::fmt::Write;
+    if !v.is_finite() {
+        d.push('0');
+        return;
+    }
+    if v.abs() < 1e12 {
+        let scaled = (v * 100.0).round() as i64;
+        if scaled == 0 {
+            d.push('0');
+            return;
+        }
+        if scaled < 0 {
+            d.push('-');
+        }
+        let abs = scaled.unsigned_abs();
+        let whole = abs / 100;
+        let frac = (abs % 100) as u8;
+        let _ = write!(d, "{whole}");
+        if frac != 0 {
+            d.push('.');
+            if frac.is_multiple_of(10) {
+                let _ = write!(d, "{}", frac / 10);
+            } else {
+                let _ = write!(d, "{frac:02}");
+            }
+        }
+    } else {
+        let _ = write!(d, "{v}");
+    }
+}
+
+/// Compute the three points `[left_wing, tip, right_wing]` for an arrowhead,
+/// or `None` if `tail` and `tip` coincide.
+pub(crate) fn arrowhead_points(tail: &Point, tip: &Point, sw: f64) -> Option<[Point; 3]> {
     let dx = tip.x - tail.x;
     let dy = tip.y - tail.y;
-    let len = (dx * dx + dy * dy).sqrt();
+    let len = dx.hypot(dy);
     if len <= 0.0 {
-        return String::new();
+        return None;
     }
     let ux = dx / len;
     let uy = dy / len;
     let head_size = (sw * 4.0).max(4.0);
-    let tip_x = tip.x;
-    let tip_y = tip.y;
-    let lx = tip_x - ux * head_size - uy * head_size * 0.4;
-    let ly = tip_y - uy * head_size + ux * head_size * 0.4;
-    let rx = tip_x - ux * head_size + uy * head_size * 0.4;
-    let ry = tip_y - uy * head_size - ux * head_size * 0.4;
+    let left = Point::new(
+        tip.x - ux * head_size - uy * head_size * 0.4,
+        tip.y - uy * head_size + ux * head_size * 0.4,
+    );
+    let right = Point::new(
+        tip.x - ux * head_size + uy * head_size * 0.4,
+        tip.y - uy * head_size - ux * head_size * 0.4,
+    );
+    Some([left, *tip, right])
+}
+
+pub(crate) fn arrowhead_polyline(tail: &Point, tip: &Point, sw: f64) -> String {
+    let Some([left, tip, right]) = arrowhead_points(tail, tip, sw) else {
+        return String::new();
+    };
     let mut out = String::with_capacity(48);
-    write_coord(&mut out, lx);
+    write_coord(&mut out, left.x);
     out.push(',');
-    write_coord(&mut out, ly);
+    write_coord(&mut out, left.y);
     out.push(' ');
-    write_coord(&mut out, tip_x);
+    write_coord(&mut out, tip.x);
     out.push(',');
-    write_coord(&mut out, tip_y);
+    write_coord(&mut out, tip.y);
     out.push(' ');
-    write_coord(&mut out, rx);
+    write_coord(&mut out, right.x);
     out.push(',');
-    write_coord(&mut out, ry);
+    write_coord(&mut out, right.y);
     out
 }
 

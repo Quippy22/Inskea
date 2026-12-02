@@ -35,6 +35,13 @@ pub struct EmbeddedTextLayout {
 
 pub fn layout_for_element(element: &Element) -> Option<EmbeddedTextLayout> {
     let data = element.data();
+    if data
+        .embedded_text
+        .as_ref()
+        .is_none_or(|label| label.wrapped.raw.is_empty())
+    {
+        return None;
+    }
     match element {
         Element::Rectangle(_) | Element::Chart(_) | Element::Frame(_) => {
             layout_box(data, SHAPE_WIDTH_RATIO, SHAPE_HEIGHT_RATIO)

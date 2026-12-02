@@ -52,58 +52,105 @@ fn fit_size(natural_width: f64, natural_height: f64) -> (f64, f64) {
 }
 
 #[cfg(target_arch = "wasm32")]
-type Fingerprint = (usize, [u8; 16], [u8; 16]);
+use std::rc::Weak;
 
 #[cfg(target_arch = "wasm32")]
-fn make_fingerprint(s: &str) -> Fingerprint {
+struct BlobCacheEntry {
+    src: Weak<str>,
+    url: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn hash_image_src(s: &str) -> u64 {
     let bytes = s.as_bytes();
     let len = bytes.len();
-    let mut head = [0u8; 16];
-    let mut tail = [0u8; 16];
-    let head_slice = &bytes[..16.min(len)];
-    head[..head_slice.len()].copy_from_slice(head_slice);
-    let tail_slice = &bytes[len.saturating_sub(16)..];
-    tail[..tail_slice.len()].copy_from_slice(tail_slice);
-    (len, head, tail)
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (len as u64);
+    let mix = |h: &mut u64, slice: &[u8]| {
+        for &b in slice {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    if len <= 1024 {
+        mix(&mut h, bytes);
+    } else {
+        // Sample 64 evenly-spaced 16-byte windows across the full payload
+        // (including header, middle image data, and tail) so PNG headers/IEND
+        // trailers cannot cause collisions while staying O(1) on huge images.
+        let step = (len - 16) / 63;
+        for i in 0..64 {
+            let start = (i * step).min(len - 16);
+            mix(&mut h, &bytes[start..start + 16]);
+        }
+    }
+    h
 }
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
-    /// Tier 1: Pointer lookup `(address, length)` -> blob URL.
-    /// Runs in O(1) integer hashing (~0.5 ns) with zero string copies and zero payload hashing.
-    static PTR_BLOB_CACHE: std::cell::RefCell<std::collections::HashMap<(usize, usize), String>> =
+    /// Content-addressed `blob:` URL cache keyed by `(len, content_hash)`.
+    /// Stores `Weak<str>` handles so dropped images cannot cause pointer-reuse
+    /// aliasing and dead `blob:` URLs are revoked automatically.
+    static BLOB_CACHE: std::cell::RefCell<std::collections::HashMap<(usize, u64), Vec<BlobCacheEntry>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+}
 
-    /// Tier 2: Structural fingerprint `(length, head_16, tail_16)` -> blob URL.
-    /// Fast O(1) content lookup without hashing multi-megabyte string payloads.
-    static FP_BLOB_CACHE: std::cell::RefCell<std::collections::HashMap<Fingerprint, String>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+#[cfg(target_arch = "wasm32")]
+fn prune_dead_entries(cache: &mut std::collections::HashMap<(usize, u64), Vec<BlobCacheEntry>>) {
+    cache.retain(|_, entries| {
+        entries.retain(|entry| {
+            if entry.src.strong_count() > 0 {
+                true
+            } else {
+                let _ = web_sys::Url::revoke_object_url(&entry.url);
+                false
+            }
+        });
+        !entries.is_empty()
+    });
 }
 
 /// Retrieve a short, browser-cached `blob:` URL for a `data:` URL on wasm32,
 /// avoiding huge string allocations and re-decoding overhead during canvas rendering.
-pub(crate) fn display_href(src: &str) -> String {
+pub(crate) fn display_href(src: &Rc<str>) -> String {
     #[cfg(target_arch = "wasm32")]
     {
         if src.starts_with("data:") {
-            let ptr_key = (src.as_ptr() as usize, src.len());
-
-            // 1. Tier 1 pointer cache (instant O(1) integer lookup)
-            if let Some(cached) = PTR_BLOB_CACHE.with(|c| c.borrow().get(&ptr_key).cloned()) {
-                return cached;
+            let key = (src.len(), hash_image_src(src));
+            let cached = BLOB_CACHE.with(|cache| {
+                let mut map = cache.borrow_mut();
+                let entries = map.get_mut(&key)?;
+                let mut found = None;
+                entries.retain(|entry| {
+                    let Some(live) = entry.src.upgrade() else {
+                        let _ = web_sys::Url::revoke_object_url(&entry.url);
+                        return false;
+                    };
+                    if found.is_none() && (Rc::ptr_eq(&live, src) || live.as_ref() == src.as_ref())
+                    {
+                        found = Some(entry.url.clone());
+                    }
+                    true
+                });
+                if entries.is_empty() {
+                    map.remove(&key);
+                }
+                found
+            });
+            if let Some(url) = cached {
+                return url;
             }
-
-            // 2. Tier 2 fingerprint cache (instant 32-byte hash)
-            let fp = make_fingerprint(src);
-            if let Some(cached) = FP_BLOB_CACHE.with(|c| c.borrow().get(&fp).cloned()) {
-                PTR_BLOB_CACHE.with(|c| c.borrow_mut().insert(ptr_key, cached.clone()));
-                return cached;
-            }
-
-            // 3. First-time conversion: build browser Blob URL
             if let Some(url) = data_url_to_blob_url(src) {
-                FP_BLOB_CACHE.with(|c| c.borrow_mut().insert(fp, url.clone()));
-                PTR_BLOB_CACHE.with(|c| c.borrow_mut().insert(ptr_key, url.clone()));
+                BLOB_CACHE.with(|cache| {
+                    let mut map = cache.borrow_mut();
+                    if map.len() > 64 {
+                        prune_dead_entries(&mut map);
+                    }
+                    map.entry(key).or_default().push(BlobCacheEntry {
+                        src: Rc::downgrade(src),
+                        url: url.clone(),
+                    });
+                });
                 return url;
             }
         }
@@ -180,24 +227,13 @@ impl Render for Image {
 
 impl HitTest for Image {
     fn hit_test(&self, point: Point, margin: f64) -> bool {
-        let cx = self.data.world_point.x + self.data.width / 2.0;
-        let cy = self.data.world_point.y + self.data.height / 2.0;
-        let pt = Point::unrotate(point, cx, cy, self.data.rotation);
-        pt.x >= self.data.world_point.x - margin
-            && pt.x <= self.data.world_point.x + self.data.width + margin
-            && pt.y >= self.data.world_point.y - margin
-            && pt.y <= self.data.world_point.y + self.data.height + margin
+        self.data.hit_test_box(point, margin)
     }
 }
 
 impl Bounds for Image {
     fn bounds(&self) -> Rect {
-        Rect::new(
-            self.data.world_point.x,
-            self.data.world_point.y,
-            self.data.width,
-            self.data.height,
-        )
+        self.data.bounds()
     }
 }
 

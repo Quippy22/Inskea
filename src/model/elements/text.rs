@@ -112,7 +112,7 @@ impl TextAlign {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WrappedText {
     /// Raw text with hard line breaks (from user Enter presses).
-    pub raw: Box<InlineText>,
+    pub raw: InlineText,
     /// Display lines: hard breaks plus soft word-wrap breaks, one per `<tspan>`.
     pub lines: Box<[String]>,
 }
@@ -156,7 +156,7 @@ impl WrappedText {
     /// Build a new `WrappedText` from raw content.
     pub fn new(raw: &str) -> Self {
         WrappedText {
-            raw: Box::new(InlineText::new(raw)),
+            raw: InlineText::new(raw),
             lines: Self::split_lines(raw).into_boxed_slice(),
         }
     }
@@ -168,7 +168,7 @@ impl WrappedText {
     /// `.skea` files). They keep `raw` only.
     pub fn raw_only(raw: &str) -> Self {
         WrappedText {
-            raw: Box::new(InlineText::new(raw)),
+            raw: InlineText::new(raw),
             lines: Box::new([]),
         }
     }

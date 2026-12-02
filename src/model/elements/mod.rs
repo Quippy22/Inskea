@@ -11,15 +11,12 @@ pub mod rect;
 pub(crate) mod text;
 pub(crate) mod utils;
 
-#[allow(unused_imports)]
 pub use chart::{Chart, ChartItem, ChartKind, ChartPalette, ChartStyle};
 pub use connector::{ConnectionEnd, Connector, ConnectorVariant};
 pub use ellipse::Ellipse;
-#[allow(unused_imports)]
 pub use frame::{Frame, FrameOrientation, FramePreset, FrameStyle};
 pub use freehand::Freehand;
 pub use image::Image;
-#[allow(unused_imports)]
 pub use line::{Line, LineStyle};
 pub use rect::Rectangle;
 pub use text::{EmbeddedText, Text, TextAlign};
@@ -63,12 +60,18 @@ impl EdgeStyle {
             EdgeStyle::Rounded => "round",
         }
     }
+
+    pub fn stroke_linecap(&self) -> &'static str {
+        match self {
+            EdgeStyle::Sharp => "butt",
+            EdgeStyle::Rounded => "round",
+        }
+    }
 }
 
 /// Shared appearance properties for every element type.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-#[repr(C)]
 pub struct ElementStyle {
     pub stroke_color: Color,
     pub fill_color: Option<Color>,
@@ -121,7 +124,6 @@ pub type ElementId = u64;
 
 /// Common data shared by every element type: position, size, and appearance.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[repr(C)]
 pub struct ElementData {
     /// Unique identifier for this element, assigned when added to a Scene.
     pub id: ElementId,
@@ -153,6 +155,36 @@ impl ElementData {
             embedded_text: None,
         }
     }
+
+    /// Axis-aligned layout box in world space (before rotation).
+    pub fn bounds(&self) -> Rect {
+        Rect::new(
+            self.world_point.x,
+            self.world_point.y,
+            self.width,
+            self.height,
+        )
+    }
+
+    /// Center of the element's layout box.
+    pub fn center(&self) -> Point {
+        Point::new(
+            self.world_point.x + self.width / 2.0,
+            self.world_point.y + self.height / 2.0,
+        )
+    }
+
+    /// Un-rotate `point` into this box's local coordinate frame.
+    pub fn unrotate_point(&self, point: Point) -> Point {
+        let c = self.center();
+        Point::unrotate(point, c.x, c.y, self.rotation)
+    }
+
+    /// True if `point` lands inside this rotated box padded by `margin`.
+    pub fn hit_test_box(&self, point: Point, margin: f64) -> bool {
+        let local = self.unrotate_point(point);
+        self.bounds().padded(margin).contains_point(local)
+    }
 }
 
 /// Every drawable shape on the canvas.
@@ -181,6 +213,22 @@ pub enum Element {
 
 // ── Element dispatch methods ───────────────────────────────────────────
 
+macro_rules! match_element {
+    ($self:expr, $e:ident => $body:expr) => {
+        match $self {
+            Element::Rectangle($e) => $body,
+            Element::Ellipse($e) => $body,
+            Element::Line($e) => $body,
+            Element::Connector($e) => $body,
+            Element::Text($e) => $body,
+            Element::Freehand($e) => $body,
+            Element::Image($e) => $body,
+            Element::Chart($e) => $body,
+            Element::Frame($e) => $body,
+        }
+    };
+}
+
 impl Element {
     /// Returns the unique identifier of this element.
     pub fn id(&self) -> ElementId {
@@ -189,32 +237,12 @@ impl Element {
 
     /// Shared reference to the element's common data.
     pub fn data(&self) -> &ElementData {
-        match self {
-            Element::Rectangle(e) => &e.data,
-            Element::Ellipse(e) => &e.data,
-            Element::Line(e) => &e.data,
-            Element::Connector(e) => &e.data,
-            Element::Text(e) => &e.data,
-            Element::Freehand(e) => &e.data,
-            Element::Image(e) => &e.data,
-            Element::Chart(e) => &e.data,
-            Element::Frame(e) => &e.data,
-        }
+        match_element!(self, e => &e.data)
     }
 
     /// Mutable reference to the element's common data.
     pub fn data_mut(&mut self) -> &mut ElementData {
-        match self {
-            Element::Rectangle(e) => &mut e.data,
-            Element::Ellipse(e) => &mut e.data,
-            Element::Line(e) => &mut e.data,
-            Element::Connector(e) => &mut e.data,
-            Element::Text(e) => &mut e.data,
-            Element::Freehand(e) => &mut e.data,
-            Element::Image(e) => &mut e.data,
-            Element::Chart(e) => &mut e.data,
-            Element::Frame(e) => &mut e.data,
-        }
+        match_element!(self, e => &mut e.data)
     }
 
     /// Translate every coordinate, including connector endpoints held by a
@@ -570,34 +598,14 @@ macro_rules! dispatch_element {
     ($trait:ident, $method:ident(&self $(, $arg:ident: $ty:ty)*) -> $ret:ty) => {
         impl $trait for Element {
             fn $method(&self, $($arg: $ty),*) -> $ret {
-                match self {
-                    Element::Rectangle(e) => e.$method($($arg),*),
-                    Element::Ellipse(e) => e.$method($($arg),*),
-                    Element::Line(e) => e.$method($($arg),*),
-                    Element::Connector(e) => e.$method($($arg),*),
-                    Element::Text(e) => e.$method($($arg),*),
-                    Element::Freehand(e) => e.$method($($arg),*),
-                    Element::Image(e) => e.$method($($arg),*),
-                    Element::Chart(e) => e.$method($($arg),*),
-                    Element::Frame(e) => e.$method($($arg),*),
-                }
+                match_element!(self, e => e.$method($($arg),*))
             }
         }
     };
     ($trait:ident, $method:ident(&mut self $(, $arg:ident: $ty:ty)*)) => {
         impl $trait for Element {
             fn $method(&mut self, $($arg: $ty),*) {
-                match self {
-                    Element::Rectangle(e) => e.$method($($arg),*),
-                    Element::Ellipse(e) => e.$method($($arg),*),
-                    Element::Line(e) => e.$method($($arg),*),
-                    Element::Connector(e) => e.$method($($arg),*),
-                    Element::Text(e) => e.$method($($arg),*),
-                    Element::Freehand(e) => e.$method($($arg),*),
-                    Element::Image(e) => e.$method($($arg),*),
-                    Element::Chart(e) => e.$method($($arg),*),
-                    Element::Frame(e) => e.$method($($arg),*),
-                }
+                match_element!(self, e => e.$method($($arg),*))
             }
         }
     };
@@ -605,17 +613,7 @@ macro_rules! dispatch_element {
 
 impl Render for Element {
     fn render(&self, zoom: f64) -> leptos::View {
-        match self {
-            Element::Rectangle(e) => e.render(zoom),
-            Element::Ellipse(e) => e.render(zoom),
-            Element::Line(e) => e.render(zoom),
-            Element::Connector(e) => e.render(zoom),
-            Element::Text(e) => e.render(zoom),
-            Element::Freehand(e) => e.render(zoom),
-            Element::Image(e) => e.render(zoom),
-            Element::Chart(e) => e.render(zoom),
-            Element::Frame(e) => e.render(zoom),
-        }
+        match_element!(self, e => e.render(zoom))
     }
 
     fn render_label_mask(&self) -> leptos::View {
@@ -654,33 +652,13 @@ impl HitTest for Element {
                 return true;
             }
         }
-        match self {
-            Element::Rectangle(e) => e.hit_test(point, margin),
-            Element::Ellipse(e) => e.hit_test(point, margin),
-            Element::Line(e) => e.hit_test(point, margin),
-            Element::Connector(e) => e.hit_test(point, margin),
-            Element::Text(e) => e.hit_test(point, margin),
-            Element::Freehand(e) => e.hit_test(point, margin),
-            Element::Image(e) => e.hit_test(point, margin),
-            Element::Chart(e) => e.hit_test(point, margin),
-            Element::Frame(e) => e.hit_test(point, margin),
-        }
+        match_element!(self, e => e.hit_test(point, margin))
     }
 }
 
 impl Bounds for Element {
     fn bounds(&self) -> Rect {
-        let base = match self {
-            Element::Rectangle(e) => e.bounds(),
-            Element::Ellipse(e) => e.bounds(),
-            Element::Line(e) => e.bounds(),
-            Element::Connector(e) => e.bounds(),
-            Element::Text(e) => e.bounds(),
-            Element::Freehand(e) => e.bounds(),
-            Element::Image(e) => e.bounds(),
-            Element::Chart(e) => e.bounds(),
-            Element::Frame(e) => e.bounds(),
-        };
+        let base = match_element!(self, e => e.bounds());
         // Only path hosts grow their bounds to fit the label; a box label is
         // laid out inside its host. Skip the wrap for boxes instead of
         // computing a layout whose only path-relevant field is `None`.

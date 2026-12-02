@@ -43,7 +43,6 @@ impl Rect {
         ]
     }
 
-    #[allow(dead_code)]
     pub fn contains_point(self, point: Point) -> bool {
         point.x >= self.x
             && point.x <= self.right()
