@@ -121,7 +121,6 @@ pub fn ChartDataEditor(
                                                 c.title = new_title.clone();
                                             }
                                         }
-                                        s.refresh_connectors_for(chart_id);
                                     });
                                 }
                             />
@@ -189,7 +188,6 @@ pub fn ChartDataEditor(
                                                                         }
                                                                     }
                                                                 }
-                                                                s.refresh_connectors_for(chart_id);
                                                             });
                                                         }
                                                     }
@@ -208,7 +206,6 @@ pub fn ChartDataEditor(
                                                                 }
                                                             }
                                                         }
-                                                        s.refresh_connectors_for(chart_id);
                                                     });
                                                 }
                                             >
@@ -240,7 +237,6 @@ pub fn ChartDataEditor(
                                                 c.items.push(ChartItem::new(format!("Item {next_n}"), avg));
                                             }
                                         }
-                                        s.refresh_connectors_for(chart_id);
                                     });
                                 }
                             >
@@ -325,7 +321,6 @@ pub fn ChartDataEditor(
                                                                     c.items = new_items;
                                                                 }
                                                             }
-                                                            s.refresh_connectors_for(chart_id);
                                                         },
                                                     );
                                                     paste_text.set(String::new());

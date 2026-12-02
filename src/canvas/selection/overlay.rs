@@ -387,6 +387,8 @@ pub fn selection_handle_overlay(
     viewport: RwSignal<Viewport>,
     editing_id: RwSignal<Option<ElementId>>,
 ) -> impl Fn() -> Option<View> {
+    // Memoize world_per_px so pure viewport pans do not rebuild handle SVG DOM.
+    let wpx_memo = create_memo(move |_| viewport.with(|vp| vp.world_per_px()));
     move || {
         if editing_id.get().is_some() {
             return None;
@@ -396,7 +398,7 @@ pub fn selection_handle_overlay(
             return None;
         }
         let theme = settings.get().theme;
-        let wpx = viewport.get().world_per_px();
+        let wpx = wpx_memo.get();
         // `with` instead of `get`: the overlay re-runs on every scene change
         // (including each drag step) and must not clone the document.
         scene.with(|s| {

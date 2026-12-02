@@ -226,7 +226,12 @@ pub fn FramesPanel(context: FramesContext) -> impl IntoView {
 
     let frames_memo = {
         let scene = context.scene;
-        create_memo(move |_| scene.with(|s| s.frames_ordered()))
+        create_memo(move |_| {
+            if !open.get() {
+                return Vec::new();
+            }
+            scene.with(|s| s.frames_ordered())
+        })
     };
 
     view! {

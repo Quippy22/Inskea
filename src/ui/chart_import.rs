@@ -137,10 +137,10 @@ impl ChartImport {
         let selected = self.doc.selected_ids.get_untracked();
         if at.is_none() && selected.len() == 1 {
             let sel_id = selected[0];
-            let is_chart = self
-                .doc
-                .scene
-                .with_untracked(|s| matches!(s.element_by_id(sel_id), Some(Element::Chart(_))));
+            let is_chart = self.doc.scene.with_untracked(|s| {
+                s.with_element(sel_id, |el, _| matches!(el, Element::Chart(_)))
+                    .unwrap_or(false)
+            });
             if is_chart {
                 edit_ops::mutate_scene(self.doc.scene, &self.push_snapshot, |scene| {
                     if let Some(mut element) = scene.element_by_id_mut(sel_id) {
@@ -151,7 +151,6 @@ impl ChartImport {
                             chart.items = items;
                         }
                     }
-                    scene.refresh_connectors_for(sel_id);
                 });
                 notify::info(
                     self.doc.notifications,

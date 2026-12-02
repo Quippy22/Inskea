@@ -520,7 +520,8 @@ fn select_and_begin_move(
     target: &[ElementId],
     shift: bool,
 ) {
-    let ids = normalize_ids(&props.scene.get_untracked(), &st.selected_ids.get());
+    let current = st.selected_ids.get();
+    let ids = props.scene.with_untracked(|s| normalize_ids(s, &current));
     let moving = if shift && target.iter().all(|id| ids.contains(id)) {
         st.drag.pending_shift_toggle.set(Some(target.to_vec()));
         ids
@@ -954,24 +955,20 @@ fn do_elbow_drag(world: Point, st: &mut CanvasState, props: &mut CanvasInputs, s
     let Some(&id) = st.selected_ids.get().first() else {
         return;
     };
-    let Some(base) = st
-        .drag
-        .drag_originals
-        .get()
-        .into_iter()
-        .find_map(|el| match el {
+    st.drag.drag_originals.with(|originals| {
+        let Some(base) = originals.iter().find_map(|el| match el {
             Element::Connector(connector) if connector.data.id == id => Some(connector),
             _ => None,
-        })
-    else {
-        return;
-    };
-    props.scene.update(|s| {
-        if let Some(mut el) = s.element_by_id_mut(id) {
-            if let Element::Connector(connector) = &mut *el {
-                connector.drag_elbow_section(&base, section, world);
+        }) else {
+            return;
+        };
+        props.scene.update(|s| {
+            if let Some(mut el) = s.element_by_id_mut(id) {
+                if let Element::Connector(connector) = &mut *el {
+                    connector.drag_elbow_section(base, section, world);
+                }
             }
-        }
+        });
     });
     st.drag.moving_anchor.set(Some(world));
     st.drag.last_world.set(Some(world));
@@ -1007,7 +1004,6 @@ fn do_chart_value_drag(
                 chart.set_value_from_world(idx, world, base_max, base_item_value, anchor);
             }
         }
-        s.refresh_connectors_for(id);
     });
     st.drag.last_world.set(Some(world));
 }
@@ -1286,12 +1282,12 @@ fn complete_marquee_selection(world: Point, st: &mut CanvasState, props: &mut Ca
             let ry = anchor.y.min(world.y);
             let rw = (world.x - anchor.x).abs();
             let rh = (world.y - anchor.y).abs();
-            let contained = props
-                .scene
-                .with(|scene| scene.elements_contained_in(Rect::new(rx, ry, rw, rh)));
-            let expanded = props.scene.with(|s| expand_ids(s, &contained));
-            st.selected_ids
-                .set(normalize_ids(&props.scene.get_untracked(), &expanded));
+            let normalized = props.scene.with(|scene| {
+                let contained = scene.elements_contained_in(Rect::new(rx, ry, rw, rh));
+                let expanded = expand_ids(scene, &contained);
+                normalize_ids(scene, &expanded)
+            });
+            st.selected_ids.set(normalized);
         }
         st.select_anchor.set(None);
     }
@@ -1432,7 +1428,8 @@ fn finish_shift_click(st: &mut CanvasState, props: &mut CanvasInputs) {
         refresh_bound_connectors(s, &originals);
     });
     if st.shift_pressed.get() {
-        let ids = normalize_ids(&props.scene.get_untracked(), &st.selected_ids.get());
+        let current = st.selected_ids.get();
+        let ids = props.scene.with_untracked(|s| normalize_ids(s, &current));
         st.selected_ids.set(toggle_ids(&ids, &target));
     }
 }
