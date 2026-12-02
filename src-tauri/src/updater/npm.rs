@@ -1,0 +1,115 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::{can_overwrite_current_exe, command_exists, UpdateOutcome};
+
+/// Check whether a file path points to an npm installation directory.
+pub(super) fn is_npm_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.contains("node_modules") || s.contains(".npm")
+}
+
+/// Check if the currently running executable lives inside an npm installation.
+pub(super) fn is_npm_installation() -> bool {
+    let Ok(exe) = env::current_exe().and_then(fs::canonicalize) else {
+        return false;
+    };
+    is_npm_path(&exe)
+}
+
+/// Locate the global `node_modules` root containing this executable so
+/// `npm install -g --prefix <prefix>` updates the exact running installation.
+fn npm_global_prefix_for_current_exe() -> Option<PathBuf> {
+    let exe = env::current_exe().and_then(fs::canonicalize).ok()?;
+    let mut current = exe.parent();
+    let mut outermost_node_modules = None;
+    while let Some(dir) = current {
+        if dir.file_name().and_then(|n| n.to_str()) == Some("node_modules") {
+            outermost_node_modules = Some(dir);
+        }
+        current = dir.parent();
+    }
+    let nm = outermost_node_modules?;
+    let parent = nm.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) == Some("lib") {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
+pub(super) fn try_npm_update() -> Result<UpdateOutcome, String> {
+    if !command_exists("npm") {
+        return Err("npm command not found in PATH".into());
+    }
+
+    let prefix_arg = npm_global_prefix_for_current_exe();
+
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args([
+            "/C",
+            "npm",
+            "install",
+            "-g",
+            "inskea@latest",
+            "--prefer-online",
+        ]);
+        if let Some(prefix) = &prefix_arg {
+            cmd.arg("--prefix").arg(prefix);
+        }
+        let status = cmd
+            .status()
+            .map_err(|e| format!("failed to run npm install: {e}"))?;
+        if status.success() {
+            return Ok(UpdateOutcome::ReadyToRelaunch);
+        }
+        return Err(format!("npm install exited with status {status}"));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if can_overwrite_current_exe() {
+            let mut cmd = Command::new("npm");
+            cmd.args(["install", "-g", "inskea@latest", "--prefer-online"]);
+            if let Some(prefix) = &prefix_arg {
+                cmd.arg("--prefix").arg(prefix);
+            }
+            let status = cmd
+                .status()
+                .map_err(|e| format!("failed to run npm install: {e}"))?;
+            if status.success() {
+                return Ok(UpdateOutcome::ReadyToRelaunch);
+            }
+            log::warn!("direct npm install failed, checking pkexec: {status}");
+        }
+
+        if command_exists("pkexec") {
+            let mut cmd = Command::new("pkexec");
+            cmd.args(["npm", "install", "-g", "inskea@latest", "--prefer-online"]);
+            if let Some(prefix) = &prefix_arg {
+                cmd.arg("--prefix").arg(prefix);
+            } else {
+                cmd.args(["--prefix", "/usr"]);
+            }
+            let status = cmd
+                .status()
+                .map_err(|e| format!("failed to run pkexec npm install: {e}"))?;
+            if status.success() {
+                return Ok(UpdateOutcome::ReadyToRelaunch);
+            }
+            return Err(format!("pkexec npm install exited with status {status}"));
+        }
+
+        Err("cannot update npm package: directory not writable and pkexec unavailable".into())
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = prefix_arg;
+        Err("npm update is not supported on this platform".into())
+    }
+}
