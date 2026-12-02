@@ -186,31 +186,13 @@ pub fn combined_bounds(ids: &[ElementId], elements: &[Element]) -> Option<Rect> 
 }
 
 /// Hit-test from front to back and return the topmost matching element.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn hit_test_topmost(point: Point, elements: &[Element], margin: f64) -> Option<ElementId> {
     elements
         .iter()
         .rev()
         .find(|el| el.hit_test(point, margin))
         .map(|el| el.id())
-}
-
-/// Return whether a point is inside any element's padded interaction bounds.
-#[allow(dead_code)]
-pub fn point_inside_any_element(point: Point, elements: &[Element], margin: f64) -> bool {
-    elements.iter().any(|el| {
-        let b = el.bounds();
-        point.x >= b.x - margin
-            && point.x <= b.x + b.w + margin
-            && point.y >= b.y - margin
-            && point.y <= b.y + b.h + margin
-    })
-}
-
-/// Return whether the rectangle fully contains an element's bounds.
-#[allow(dead_code)]
-pub fn rect_fully_contains_element(rect: Rect, element: &Element) -> bool {
-    rect.contains_rect(&layout_bounds(element))
 }
 
 #[cfg(test)]

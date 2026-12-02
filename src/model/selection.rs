@@ -4,7 +4,7 @@ use super::{ElementId, Scene};
 pub fn normalize_ids(scene: &Scene, ids: &[ElementId]) -> Vec<ElementId> {
     ids.iter()
         .copied()
-        .filter(|id| scene.element_by_id(*id).is_some())
+        .filter(|id| scene.contains_element(*id))
         .fold(Vec::new(), |mut out, id| {
             if !out.contains(&id) {
                 out.push(id);

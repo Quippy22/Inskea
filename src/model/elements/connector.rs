@@ -905,6 +905,7 @@ pub fn binding_point(element: &Element, binding: ConnectionEnd) -> Option<Point>
 }
 
 /// Nearest connection point within `threshold` world units.
+#[cfg(test)]
 pub fn nearest_connection_point(
     elements: &[Element],
     point: Point,
@@ -934,39 +935,6 @@ pub fn nearest_connection_point(
         }
     }
     best.map(|(_, point, end)| (point, end))
-}
-
-/// Find the shape whose connection grid is nearest to `point`, for the hover
-/// overlay. Returns the shape's points and the candidate within `threshold`.
-pub fn connection_guide(
-    elements: &[Element],
-    point: Point,
-    threshold: f64,
-) -> Option<(ElementId, Vec<Point>, Option<usize>)> {
-    let mut best: Option<(f64, ElementId, usize)> = None;
-    for element in elements {
-        let Some(points) = all_connection_points(element) else {
-            continue;
-        };
-        for (index, candidate) in points.iter().enumerate() {
-            let distance = (candidate.x - point.x).hypot(candidate.y - point.y);
-            if distance > threshold {
-                continue;
-            }
-            let closer = best
-                .as_ref()
-                .is_none_or(|(best_distance, _, _)| distance < *best_distance);
-            if closer {
-                best = Some((distance, element.id(), index));
-            }
-        }
-    }
-    let (_, id, index) = best?;
-    let element = elements.iter().find(|element| element.id() == id)?;
-    let points = all_connection_points(element)?;
-    let highlight = ((points[index].x - point.x).hypot(points[index].y - point.y) <= threshold)
-        .then_some(index);
-    Some((id, points, highlight))
 }
 
 #[cfg(test)]

@@ -7,10 +7,9 @@ pub mod rect;
 pub mod resize;
 pub mod selection;
 
-#[allow(unused_imports)]
 pub use alignment::{
-    align_selection, can_align_selection, distribute_selection, find_enclosing_frame,
-    selection_item_count, Alignment, Distribution,
+    align_selection, can_align_selection, distribute_selection, selection_item_count, Alignment,
+    Distribution,
 };
 pub use color::Color;
 pub use elements::*;
@@ -19,7 +18,7 @@ pub use rect::Rect;
 
 use crate::catalogue::Snippet;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -45,7 +44,8 @@ fn default_next_group_id() -> GroupId {
 #[derive(Debug)]
 pub struct Scene {
     chunks: HashMap<(i32, i32), SceneChunk>,
-    locations: HashMap<ElementId, (i32, i32)>,
+    /// Element id -> `(chunk_key, index_in_chunk.elements)` for O(1) lookup.
+    locations: HashMap<ElementId, ((i32, i32), usize)>,
     oversized: Vec<ElementId>,
     /// Shape id → connectors bound to it. Kept in sync with the stored element
     /// payloads so refreshing a moved shape touches only its own connectors
@@ -170,27 +170,6 @@ fn bounds_intersect(a: Rect, b: Rect) -> bool {
     a.x <= b.right() && a.right() >= b.x && a.y <= b.bottom() && a.bottom() >= b.y
 }
 
-fn collect_visible_chunk<'a>(
-    key: (i32, i32),
-    chunk: &'a SceneChunk,
-    visible: &mut Vec<VisibleElement<'a>>,
-    view: Rect,
-) {
-    if !bounds_intersect(chunk.bounds, view) {
-        return;
-    }
-    let origin = chunk_origin(key);
-    for stored in &chunk.elements {
-        if bounds_intersect(stored.bounds, view) {
-            visible.push(VisibleElement {
-                element: &stored.element,
-                origin,
-                order: stored.order,
-            });
-        }
-    }
-}
-
 /// Drop element payloads when only the z-order changed, so reorders keep a
 /// compact undo entry.
 fn normalize_snapshots(
@@ -241,8 +220,16 @@ fn normalize_snapshots(
 }
 
 fn element_bounds(element: &Element) -> Rect {
-    crate::model::interaction::visual_envelope(element)
-        .padded(element.data().style.stroke_width.max(0.0))
+    let base = crate::model::interaction::visual_envelope(element)
+        .padded(element.data().style.stroke_width.max(0.0));
+    // Frame header badges sit up to 24 world units above the frame rect (and
+    // rotate with the frame), so include that extent in spatial culling and hit
+    // testing while keeping `bounds.center()` unchanged.
+    if matches!(element, Element::Frame(_)) {
+        base.padded(24.0)
+    } else {
+        base
+    }
 }
 
 /// Squared distance from `point` to the nearest point of `bounds`.
@@ -317,16 +304,25 @@ impl PartialEq for Scene {
             return false;
         }
 
-        // Compare the z-ordered payloads without cloning either document.
-        // Element equality includes the id, so this also rejects scenes that
-        // hold the same geometry under different identities.
+        // Compare z-ordered payloads without cloning when both elements live in
+        // the same chunk; fall back to world-space comparison only if a boundary
+        // rounding difference placed them in adjacent chunks.
         let ours = self.ordered_stored();
         let theirs = other.ordered_stored();
         ours.len() == theirs.len()
-            && ours
-                .iter()
-                .zip(theirs.iter())
-                .all(|(left, right)| left.element == right.element)
+            && ours.iter().zip(theirs.iter()).all(|((lk, l), (rk, r))| {
+                if lk == rk {
+                    l.element == r.element
+                } else {
+                    let lo = chunk_origin(*lk);
+                    let ro = chunk_origin(*rk);
+                    let mut le = l.element.clone();
+                    let mut re = r.element.clone();
+                    le.translate_storage(lo.x, lo.y);
+                    re.translate_storage(ro.x, ro.y);
+                    le == re
+                }
+            })
     }
 }
 
@@ -530,6 +526,10 @@ impl Scene {
         self.locations.is_empty()
     }
 
+    pub fn contains_element(&self, id: ElementId) -> bool {
+        self.locations.contains_key(&id)
+    }
+
     /// Borrow just the elements intersecting the view from their spatial
     /// chunks; element geometry stays relative to each chunk origin, so the
     /// canvas can render it under a per-chunk translation without cloning.
@@ -543,54 +543,16 @@ impl Scene {
     /// allocation across pan/zoom frames without intermediate `HashSet`s.
     pub fn visible_elements_into<'a>(&'a self, view: Rect, out: &mut Vec<VisibleElement<'a>>) {
         out.clear();
-        // Elements no larger than one chunk are stored by their center. Search
-        // one neighboring chunk in each direction to catch shapes crossing a
-        // chunk edge; larger paths are kept in the small `oversized` list.
-        let (x0, y0, x1, y1) = chunk_range(view);
-        let (x0, y0, x1, y1) = (
-            x0.saturating_sub(1),
-            y0.saturating_sub(1),
-            x1.saturating_add(1),
-            y1.saturating_add(1),
-        );
-
-        if chunk_count(x0, y0, x1, y1) > 4096 {
-            // Zoomed far out: walk the chunks that exist instead of every
-            // coordinate in the visible range.
-            for (&key, chunk) in &self.chunks {
-                collect_visible_chunk(key, chunk, out, view);
+        let _ = self.find_stored_in_view(view, |stored, origin| {
+            if bounds_intersect(stored.bounds, view) {
+                out.push(VisibleElement {
+                    element: &stored.element,
+                    origin,
+                    order: stored.order,
+                });
             }
-        } else {
-            for x in x0..=x1 {
-                for y in y0..=y1 {
-                    if let Some(chunk) = self.chunks.get(&(x, y)) {
-                        collect_visible_chunk((x, y), chunk, out, view);
-                    }
-                }
-            }
-            // A large shape can live in a chunk outside the search range;
-            // skip any whose chunk was already visited above.
-            for id in &self.oversized {
-                let Some(&key) = self.locations.get(id) else {
-                    continue;
-                };
-                if (x0..=x1).contains(&key.0) && (y0..=y1).contains(&key.1) {
-                    continue;
-                }
-                if let Some(chunk) = self.chunks.get(&key) {
-                    if let Some(stored) = chunk.elements.iter().find(|s| s.element.id() == *id) {
-                        if bounds_intersect(stored.bounds, view) {
-                            out.push(VisibleElement {
-                                element: &stored.element,
-                                origin: chunk_origin(key),
-                                order: stored.order,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
+            None::<()>
+        });
         out.sort_by_key(|element| element.order);
     }
 
@@ -706,17 +668,15 @@ impl Scene {
         }
 
         for id in &self.oversized {
-            let Some(&key) = self.locations.get(id) else {
+            let Some(&(key, idx)) = self.locations.get(id) else {
                 continue;
             };
             if (x0..=x1).contains(&key.0) && (y0..=y1).contains(&key.1) {
                 continue;
             }
-            if let Some(chunk) = self.chunks.get(&key) {
-                if let Some(stored) = chunk.elements.iter().find(|s| s.element.id() == *id) {
-                    if let Some(hit) = f(stored, chunk_origin(key)) {
-                        return Some(hit);
-                    }
+            if let Some(stored) = self.chunks.get(&key).and_then(|c| c.elements.get(idx)) {
+                if let Some(hit) = f(stored, chunk_origin(key)) {
+                    return Some(hit);
                 }
             }
         }
@@ -748,22 +708,14 @@ impl Scene {
             margin * 2.0,
             margin * 2.0,
         );
-        // Frame header badges sit up to 24 world units above the frame rect
-        // (and rotate with the frame), so expand the chunk search by 24 units.
-        let search = query.padded(24.0);
         let mut candidates: Vec<(&StoredElement, Point)> = Vec::new();
-        let _ = self.find_stored_in_view(search, |stored, origin| {
-            let candidate_rect = if matches!(stored.element, Element::Frame(_)) {
-                search
-            } else {
-                query
-            };
-            if bounds_intersect(stored.bounds, candidate_rect) {
+        let _ = self.find_stored_in_view(query, |stored, origin| {
+            if bounds_intersect(stored.bounds, query) {
                 candidates.push((stored, origin));
             }
             None::<()>
         });
-        candidates.sort_by(|a, b| b.0.order.cmp(&a.0.order));
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0.order));
         candidates.into_iter().find_map(|(stored, origin)| {
             let local = Point::new(point.x - origin.x, point.y - origin.y);
             stored
@@ -787,12 +739,12 @@ impl Scene {
                 return None;
             }
             let local = Point::new(point.x - origin.x, point.y - origin.y);
-            let b = stored.element.bounds();
-            let inside = local.x >= b.x - margin
-                && local.x <= b.x + b.w + margin
-                && local.y >= b.y - margin
-                && local.y <= b.y + b.h + margin;
-            inside.then_some(())
+            stored
+                .element
+                .bounds()
+                .padded(margin)
+                .contains_point(local)
+                .then_some(())
         })
         .is_some()
     }
@@ -849,14 +801,8 @@ impl Scene {
     }
 
     pub fn element_by_id(&self, id: ElementId) -> Option<Element> {
-        let key = *self.locations.get(&id)?;
-        let chunk = self.chunks.get(&key)?;
-        let mut element = chunk
-            .elements
-            .iter()
-            .find(|stored| stored.element.id() == id)?
-            .element
-            .clone();
+        let &(key, idx) = self.locations.get(&id)?;
+        let mut element = self.chunks.get(&key)?.elements.get(idx)?.element.clone();
         let origin = chunk_origin(key);
         element.translate_storage(origin.x, origin.y);
         Some(element)
@@ -870,8 +816,8 @@ impl Scene {
         id: ElementId,
         f: impl FnOnce(&Element, Point) -> R,
     ) -> Option<R> {
-        let key = *self.locations.get(&id)?;
-        let stored = self.stored_element(id)?;
+        let &(key, idx) = self.locations.get(&id)?;
+        let stored = self.chunks.get(&key)?.elements.get(idx)?;
         Some(f(&stored.element, chunk_origin(key)))
     }
 
@@ -912,10 +858,10 @@ impl Scene {
         if dx == 0.0 && dy == 0.0 {
             return;
         }
-        let Some(&key) = self.locations.get(&id) else {
+        let Some(&(key, idx)) = self.locations.get(&id) else {
             return;
         };
-        let Some(stored) = self.stored_element(id) else {
+        let Some(stored) = self.chunks.get(&key).and_then(|c| c.elements.get(idx)) else {
             return;
         };
         // A connector's bound end stays pinned, so its box does not simply
@@ -925,9 +871,7 @@ impl Scene {
         let rehome = matches!(stored.element, Element::Connector(_))
             || chunk_of(center) != chunk_of(Point::new(center.x + dx, center.y + dy));
         if rehome {
-            let Some(order) = self.element_order(id) else {
-                return;
-            };
+            let order = stored.order;
             if let Some(mut element) = self.take_element(id) {
                 element.offset(dx, dy);
                 self.put_element_raw(element, order);
@@ -940,12 +884,7 @@ impl Scene {
         self.next_revision = self.next_revision.wrapping_add(1);
         self.mutation_version = self.mutation_version.wrapping_add(1);
         if let Some(chunk) = self.chunks.get_mut(&key) {
-            let mut updated_bounds = None;
-            if let Some(stored) = chunk
-                .elements
-                .iter_mut()
-                .find(|stored| stored.element.id() == id)
-            {
+            if let Some(stored) = chunk.elements.get_mut(idx) {
                 let old_bounds = stored.bounds;
                 stored.element.offset(dx, dy);
                 let new_bounds = Rect::new(
@@ -956,9 +895,6 @@ impl Scene {
                 );
                 stored.bounds = new_bounds;
                 stored.revision = revision;
-                updated_bounds = Some((old_bounds, new_bounds));
-            }
-            if let Some((old_bounds, new_bounds)) = updated_bounds {
                 if chunk.elements.len() == 1 {
                     chunk.bounds = new_bounds;
                 } else if touches_chunk_edge(chunk.bounds, old_bounds) {
@@ -975,12 +911,8 @@ impl Scene {
     }
 
     fn stored_element(&self, id: ElementId) -> Option<&StoredElement> {
-        let key = self.locations.get(&id)?;
-        self.chunks
-            .get(key)?
-            .elements
-            .iter()
-            .find(|stored| stored.element.id() == id)
+        let &(key, idx) = self.locations.get(&id)?;
+        self.chunks.get(&key)?.elements.get(idx)
     }
 
     /// Element ids in canvas z-order, without cloning element geometry.
@@ -999,19 +931,15 @@ impl Scene {
         ordered
     }
 
-    /// Stored elements in canvas z-order, without cloning geometry.
-    fn ordered_stored(&self) -> Vec<&StoredElement> {
+    /// Stored elements with their chunk keys in canvas z-order, without cloning geometry.
+    fn ordered_stored(&self) -> Vec<((i32, i32), &StoredElement)> {
         let mut ordered: Vec<_> = self
             .chunks
-            .values()
-            .flat_map(|chunk| chunk.elements.iter())
+            .iter()
+            .flat_map(|(&key, chunk)| chunk.elements.iter().map(move |stored| (key, stored)))
             .collect();
-        ordered.sort_by_key(|stored| stored.order);
+        ordered.sort_by_key(|(_, stored)| stored.order);
         ordered
-    }
-
-    fn ordered_ids(&self) -> Vec<ElementId> {
-        self.ordered().into_iter().map(|(_, id)| id).collect()
     }
 
     /// Capture the state of `id` before its first mutation in this
@@ -1252,20 +1180,20 @@ impl Scene {
     }
 
     fn take_element_raw(&mut self, id: ElementId) -> Option<Element> {
-        let key = self.locations.remove(&id)?;
-        let (stored, empty) = {
+        let (key, index) = self.locations.remove(&id)?;
+        let (stored, empty, moved_id) = {
             let chunk = self.chunks.get_mut(&key)?;
-            let index = chunk
-                .elements
-                .iter()
-                .position(|stored| stored.element.id() == id)?;
-            let stored = chunk.elements.remove(index);
+            let stored = chunk.elements.swap_remove(index);
+            let moved_id = chunk.elements.get(index).map(|s| s.element.id());
             let empty = chunk.elements.is_empty();
             if !empty && touches_chunk_edge(chunk.bounds, stored.bounds) {
                 chunk.bounds = recompute_chunk_bounds(&chunk.elements);
             }
-            (stored, empty)
+            (stored, empty, moved_id)
         };
+        if let Some(moved_id) = moved_id {
+            self.locations.insert(moved_id, (key, index));
+        }
         if empty {
             self.chunks.remove(&key);
         }
@@ -1306,13 +1234,14 @@ impl Scene {
         if !chunk.elements.is_empty() {
             chunk.bounds = chunk.bounds.union(&bounds);
         }
+        let idx = chunk.elements.len();
         chunk.elements.push(StoredElement {
             order,
             bounds,
             revision,
             element,
         });
-        self.locations.insert(id, home);
+        self.locations.insert(id, (home, idx));
         self.next_order = self.next_order.max(order.saturating_add(1));
 
         if is_oversized(bounds) {
@@ -1326,19 +1255,17 @@ impl Scene {
     }
 
     fn set_element_order_raw(&mut self, id: ElementId, order: u64) {
-        let Some(key) = self.locations.get(&id).copied() else {
+        let Some(&(key, idx)) = self.locations.get(&id) else {
             return;
         };
         let mut found = false;
-        if let Some(chunk) = self.chunks.get_mut(&key) {
-            if let Some(stored) = chunk
-                .elements
-                .iter_mut()
-                .find(|stored| stored.element.id() == id)
-            {
-                stored.order = order;
-                found = true;
-            }
+        if let Some(stored) = self
+            .chunks
+            .get_mut(&key)
+            .and_then(|c| c.elements.get_mut(idx))
+        {
+            stored.order = order;
+            found = true;
         }
         if found {
             self.next_order = self.next_order.max(order.saturating_add(1));
@@ -1408,20 +1335,16 @@ impl Scene {
     /// after normalization, making serialized scenes deterministic.
     pub fn normalize_groups(&mut self) {
         self.ensure_group_ids();
-        let element_ids = self.ordered_ids();
-        let mut claimed = Vec::new();
+        let mut claimed = HashSet::new();
         let mut groups = Vec::with_capacity(self.groups.len());
 
         for mut group in std::mem::take(&mut self.groups) {
             group
                 .members
-                .retain(|id| element_ids.contains(id) && !claimed.contains(id));
-            group.members.sort_by_key(|id| {
-                element_ids
-                    .iter()
-                    .position(|element_id| element_id == id)
-                    .unwrap_or(usize::MAX)
-            });
+                .retain(|id| self.locations.contains_key(id) && !claimed.contains(id));
+            group
+                .members
+                .sort_by_key(|id| self.element_order(*id).unwrap_or(u64::MAX));
             group.members.dedup();
             if group.members.len() >= 2 {
                 claimed.extend(group.members.iter().copied());
@@ -1709,8 +1632,11 @@ impl Scene {
                 continue;
             };
             let point = self
-                .element_by_id(binding.element)
-                .and_then(|element| connector::binding_point(&element, binding));
+                .with_element(binding.element, |element, origin| {
+                    connector::binding_point(element, binding)
+                        .map(|p| Point::new(p.x + origin.x, p.y + origin.y))
+                })
+                .flatten();
             match point {
                 Some(point) => {
                     let slot = if start {
@@ -1756,17 +1682,19 @@ impl Scene {
     /// Resolve every connector binding without journaling. Used after undo,
     /// redo, and loading, where snapshots already carry the intended geometry.
     pub fn sync_all_connectors(&mut self) {
-        let connector_ids: Vec<ElementId> = self
-            .ordered()
-            .into_iter()
-            .filter_map(|(_, id)| {
-                self.element_by_id(id)
-                    .filter(|element| matches!(element, Element::Connector(_)))
-                    .map(|_| id)
+        let mut connector_ids: Vec<(u64, ElementId)> = self
+            .chunks
+            .values()
+            .flat_map(|chunk| {
+                chunk.elements.iter().filter_map(|stored| {
+                    matches!(stored.element, Element::Connector(_))
+                        .then_some((stored.order, stored.element.id()))
+                })
             })
             .collect();
+        connector_ids.sort_by_key(|(order, _)| *order);
 
-        for id in connector_ids {
+        for (_, id) in connector_ids {
             let Some(Element::Connector(current)) = self.element_by_id(id) else {
                 continue;
             };
@@ -1781,7 +1709,7 @@ impl Scene {
     }
 
     /// The nearest connection point to `point`, if one lies within
-    /// `threshold` world units. Only nearby chunks are searched.
+    /// `threshold` world units. Only nearby chunks are searched without cloning.
     pub fn snap_connection(
         &self,
         point: Point,
@@ -1794,8 +1722,27 @@ impl Scene {
             threshold * 2.0,
             threshold * 2.0,
         );
-        let nearby = self.elements_in_view(view);
-        connector::nearest_connection_point(&nearby, point, threshold, exclude)
+        let mut best: Option<(f64, u64, Point, ConnectionEnd)> = None;
+        let _ = self.find_stored_in_view(view, |stored, origin| {
+            let id = stored.element.id();
+            if exclude == Some(id) || !bounds_intersect(stored.bounds, view) {
+                return None;
+            }
+            let local_pts = connector::all_connection_points(&stored.element)?;
+            for (index, pt) in local_pts.into_iter().enumerate() {
+                let world = Point::new(pt.x + origin.x, pt.y + origin.y);
+                let dist = (world.x - point.x).hypot(world.y - point.y);
+                if dist <= threshold
+                    && best.is_none_or(|(best_d, best_ord, _, _)| {
+                        dist < best_d || (dist == best_d && stored.order > best_ord)
+                    })
+                {
+                    best = Some((dist, stored.order, world, ConnectionEnd::new(id, index)));
+                }
+            }
+            None::<()>
+        });
+        best.map(|(_, _, pt, end)| (pt, end))
     }
 
     /// Bind an endpoint to the nearest connection point. The tight snap radius
@@ -1811,34 +1758,48 @@ impl Scene {
         if let Some(snap) = self.snap_connection(point, threshold, exclude) {
             return Some(snap);
         }
-        let shape = self.connection_shape_at(point, exclude)?;
-        let points = connector::all_connection_points(&shape)?;
+        let (shape_id, points) = self.connection_shape_points_at(point, exclude)?;
         let (index, target) = nearest_connection(&points, point)?;
-        Some((target, ConnectionEnd::new(shape.id(), index)))
+        Some((target, ConnectionEnd::new(shape_id, index)))
     }
 
-    /// The topmost shape (an element with connection points) under `point`.
-    ///
-    /// Uses the shape's bounds rather than its stroke hit test so dropping an
-    /// arrow inside a hollow shape still attaches to it.
-    fn connection_shape_at(&self, point: Point, exclude: Option<ElementId>) -> Option<Element> {
+    /// The topmost shape (an element with connection points) under `point`,
+    /// returning its id and world-space connection points without cloning the element.
+    fn connection_shape_points_at(
+        &self,
+        point: Point,
+        exclude: Option<ElementId>,
+    ) -> Option<(ElementId, Vec<Point>)> {
         let margin = interaction::HIT_MARGIN;
-        let nearby = self.elements_in_view(Rect::new(
+        let view = Rect::new(
             point.x - margin,
             point.y - margin,
             margin * 2.0,
             margin * 2.0,
-        ));
-        nearby.into_iter().rev().find(|element| {
-            if exclude == Some(element.id()) || connector::connection_points(element).is_none() {
-                return false;
+        );
+        let mut best: Option<(u64, &StoredElement, Point)> = None;
+        let _ = self.find_stored_in_view(view, |stored, origin| {
+            let id = stored.element.id();
+            if exclude == Some(id)
+                || !bounds_intersect(stored.bounds, view)
+                || connector::connection_points(&stored.element).is_none()
+            {
+                return None;
             }
-            let bounds = element.bounds();
-            point.x >= bounds.x - margin
-                && point.x <= bounds.x + bounds.w + margin
-                && point.y >= bounds.y - margin
-                && point.y <= bounds.y + bounds.h + margin
-        })
+            let local = Point::new(point.x - origin.x, point.y - origin.y);
+            if stored.element.bounds().padded(margin).contains_point(local)
+                && best.is_none_or(|(best_ord, _, _)| stored.order > best_ord)
+            {
+                best = Some((stored.order, stored, origin));
+            }
+            None::<()>
+        });
+        let (_, stored, origin) = best?;
+        let points = connector::all_connection_points(&stored.element)?
+            .into_iter()
+            .map(|p| Point::new(p.x + origin.x, p.y + origin.y))
+            .collect();
+        Some((stored.element.id(), points))
     }
 
     /// The connection grid of the shape nearest to `point`, for the hover
@@ -1855,35 +1816,61 @@ impl Scene {
             threshold * 2.0,
             threshold * 2.0,
         );
-        let nearby = self.elements_in_view(view);
-        if let Some(guide) = connector::connection_guide(&nearby, point, threshold) {
-            return Some(guide);
+        let mut best: Option<(f64, u64, ElementId, Vec<Point>, usize)> = None;
+        let _ = self.find_stored_in_view(view, |stored, origin| {
+            if !bounds_intersect(stored.bounds, view) {
+                return None;
+            }
+            let local_pts = connector::all_connection_points(&stored.element)?;
+            let mut closest_idx = None;
+            let mut closest_dist = threshold;
+            for (index, pt) in local_pts.iter().enumerate() {
+                let dist = (pt.x + origin.x - point.x).hypot(pt.y + origin.y - point.y);
+                if dist <= closest_dist {
+                    closest_dist = dist;
+                    closest_idx = Some(index);
+                }
+            }
+            if let Some(index) = closest_idx {
+                if best.as_ref().is_none_or(|(best_d, best_ord, _, _, _)| {
+                    closest_dist < *best_d || (closest_dist == *best_d && stored.order > *best_ord)
+                }) {
+                    let world_pts = local_pts
+                        .into_iter()
+                        .map(|p| Point::new(p.x + origin.x, p.y + origin.y))
+                        .collect();
+                    best = Some((
+                        closest_dist,
+                        stored.order,
+                        stored.element.id(),
+                        world_pts,
+                        index,
+                    ));
+                }
+            }
+            None::<()>
+        });
+        if let Some((_, _, id, points, index)) = best {
+            return Some((id, points, Some(index)));
         }
-        let shape = self.connection_shape_at(point, None)?;
-        let points = connector::all_connection_points(&shape)?;
+        let (shape_id, points) = self.connection_shape_points_at(point, None)?;
         let (index, _) = nearest_connection(&points, point)?;
-        Some((shape.id(), points, Some(index)))
+        Some((shape_id, points, Some(index)))
     }
 
-    /// Drop bindings that point at elements that are about to disappear.
+    /// Drop bindings that point at elements that are about to disappear, using
+    /// the O(1) `bindings` index instead of scanning every element in the scene.
     fn detach_connectors_from(&mut self, removed: &[ElementId]) {
-        let connector_ids: Vec<ElementId> = self
-            .ordered()
-            .into_iter()
-            .filter_map(|(_, id)| {
-                let element = self.element_by_id(id)?;
-                let Element::Connector(connector) = element else {
-                    return None;
-                };
-                let touched = connector
-                    .start_binding
-                    .is_some_and(|binding| removed.contains(&binding.element))
-                    || connector
-                        .end_binding
-                        .is_some_and(|binding| removed.contains(&binding.element));
-                touched.then_some(id)
-            })
-            .collect();
+        let mut connector_ids = Vec::new();
+        for shape_id in removed {
+            if let Some(bound) = self.bindings.get(shape_id) {
+                for &cid in bound {
+                    if !connector_ids.contains(&cid) {
+                        connector_ids.push(cid);
+                    }
+                }
+            }
+        }
 
         for id in connector_ids {
             let Some(Element::Connector(mut connector)) = self.element_by_id(id) else {
@@ -2262,7 +2249,7 @@ mod tests {
     /// Cached bounds of a stored element, recomputed from its payload and
     /// expressed in world space (the payload itself is chunk-relative).
     fn measured_world_bounds(s: &Scene, id: ElementId) -> Rect {
-        let key = *s.locations.get(&id).unwrap();
+        let (key, _) = *s.locations.get(&id).unwrap();
         let origin = chunk_origin(key);
         let stored = s.stored_element(id).unwrap();
         let mut bounds = element_bounds(&stored.element);
@@ -2297,7 +2284,7 @@ mod tests {
         s.translate_element(1, 5000.0, 3000.0);
         let stored = s.stored_element(1).unwrap();
         assert_eq!(
-            s.locations.get(&1).copied(),
+            s.locations.get(&1).map(|&(key, _)| key),
             Some(chunk_of(stored.bounds.center()))
         );
         assert_eq!(
