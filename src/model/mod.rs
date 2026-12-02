@@ -265,7 +265,17 @@ struct StoredElement {
     element: Element,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
+struct SceneFileRef<'a> {
+    elements: Vec<Element>,
+    next_id: u64,
+    groups: &'a [Group],
+    next_group_id: GroupId,
+    #[serde(skip_serializing_if = "<[Snippet]>::is_empty")]
+    catalogue: &'a [Snippet],
+}
+
+#[derive(Deserialize)]
 struct SceneFile {
     elements: Vec<Element>,
     next_id: u64,
@@ -273,18 +283,18 @@ struct SceneFile {
     groups: Vec<Group>,
     #[serde(default = "default_next_group_id")]
     next_group_id: GroupId,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     catalogue: Vec<Snippet>,
 }
 
 impl Serialize for Scene {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        SceneFile {
+        SceneFileRef {
             elements: self.elements(),
             next_id: self.next_id,
-            groups: self.groups.clone(),
+            groups: &self.groups,
             next_group_id: self.next_group_id,
-            catalogue: self.catalogue.clone(),
+            catalogue: &self.catalogue,
         }
         .serialize(serializer)
     }
