@@ -20,15 +20,13 @@ use crate::ui::image_import::ImageImport;
 use crate::ui::notify::Toasts;
 use crate::ui::styles;
 use crate::ui::{
-    align_dragged_panel, animate_snap_transition, clean_dragged_panel, detect_snap_zone, file_ops,
-    grip_line_horizontal, grip_line_vertical, shapes_container_class, CanvasStatus,
+    file_ops, grip_line_horizontal, grip_line_vertical, shapes_container_class, CanvasStatus,
     CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor, DeleteUndoBanner,
     DraggedPanel, FrameReaderOverlay, FramesContext, FramesContextMenu, MainMenu, MainMenuButton,
-    MainMenuContext, OpeningScreen, PanelSnapHighlight, PanelZone, SaveSnippetDialog,
+    MainMenuContext, OpeningScreen, PanelDrag, PanelSnapHighlight, PanelZone, SaveSnippetDialog,
     SelectionContextMenu, SettingsPanel, ShortcutsModal, ThemePicker, ToolBar,
     UnsavedChangesDialog, WelcomeOverlay, WhatsNewModal,
 };
-use crate::util::window_size;
 use leptos::*;
 
 #[component]
@@ -105,116 +103,14 @@ pub fn App() -> impl IntoView {
         }
     });
 
-    let is_shapes_dragging = create_rw_signal(false);
-    let shapes_grab_ratio = create_rw_signal((0.5f64, 0.5f64));
-    let shapes_panel_ref = create_node_ref::<html::Div>();
-    let shapes_grip_ref = create_node_ref::<html::Div>();
-
-    let shapes_effective_zone = Signal::derive(move || {
-        if let Some((DraggedPanel::Shapes, Some(target))) = active_drag.get() {
-            target
-        } else {
-            shapes_zone.get()
-        }
-    });
-
-    let on_shapes_grip_pointerdown = move |ev: web_sys::PointerEvent| {
-        if ev.button() != 0 {
-            return;
-        }
-        ev.prevent_default();
-        ev.stop_propagation();
-
-        let cx = ev.client_x() as f64;
-        let cy = ev.client_y() as f64;
-
-        if let (Some(panel_div), Some(grip_div)) = (shapes_panel_ref.get(), shapes_grip_ref.get()) {
-            let grip_raw: &web_sys::HtmlElement = &grip_div;
-            let panel_raw: &web_sys::HtmlElement = &panel_div;
-            let grip_rect = grip_raw.get_bounding_client_rect();
-            let rx = if grip_rect.width() > 0.0 {
-                ((cx - grip_rect.left()) / grip_rect.width()).clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            let ry = if grip_rect.height() > 0.0 {
-                ((cy - grip_rect.top()) / grip_rect.height()).clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            shapes_grab_ratio.set((rx, ry));
-            align_dragged_panel(panel_raw, grip_raw, cx, cy, rx, ry);
-        }
-
-        is_shapes_dragging.set(true);
-        active_drag.set(Some((DraggedPanel::Shapes, None)));
-    };
-
-    let _ = window_event_listener(leptos::ev::pointermove, move |ev: web_sys::PointerEvent| {
-        if !is_shapes_dragging.get_untracked() {
-            return;
-        }
-        let cx = ev.client_x() as f64;
-        let cy = ev.client_y() as f64;
-        let (rx, ry) = shapes_grab_ratio.get_untracked();
-
-        let win_size = window_size();
-        let snap = detect_snap_zone(cx, cy, win_size.x, win_size.y);
-        let prev_snap = match active_drag.get_untracked() {
-            Some((DraggedPanel::Shapes, s)) => s,
-            _ => None,
-        };
-        let snap_changed = snap != prev_snap;
-
-        if let (Some(panel_div), Some(grip_div)) = (shapes_panel_ref.get(), shapes_grip_ref.get()) {
-            let panel_raw: &web_sys::HtmlElement = &panel_div;
-            let grip_raw: &web_sys::HtmlElement = &grip_div;
-            align_dragged_panel(panel_raw, grip_raw, cx, cy, rx, ry);
-
-            if snap_changed {
-                active_drag.set(Some((DraggedPanel::Shapes, snap)));
-                let panel_clone = panel_raw.clone();
-                let grip_clone = grip_raw.clone();
-                leptos::leptos_dom::helpers::request_animation_frame(move || {
-                    align_dragged_panel(&panel_clone, &grip_clone, cx, cy, rx, ry);
-                });
-            }
-        } else if snap_changed {
-            active_drag.set(Some((DraggedPanel::Shapes, snap)));
-        }
-    });
-
-    {
-        let on_panel_zone_changed = on_panel_zone_changed.clone();
-        let _ = window_event_listener(leptos::ev::pointerup, move |_ev: web_sys::PointerEvent| {
-            if !is_shapes_dragging.get_untracked() {
-                return;
-            }
-            is_shapes_dragging.set(false);
-
-            let target_zone = match active_drag.get_untracked() {
-                Some((DraggedPanel::Shapes, Some(target))) => Some(target),
-                _ => None,
-            };
-
-            if let Some(div) = shapes_panel_ref.get() {
-                let raw: &web_sys::HtmlElement = &div;
-                let from_rect = clean_dragged_panel(raw);
-
-                if let Some(new_zone) = target_zone {
-                    if new_zone != shapes_zone.get_untracked() {
-                        shapes_zone.set(new_zone);
-                        on_panel_zone_changed();
-                    }
-                }
-                active_drag.set(None);
-
-                animate_snap_transition(raw, &from_rect);
-            } else {
-                active_drag.set(None);
-            }
-        });
-    }
+    let shapes_drag = PanelDrag::new(
+        DraggedPanel::Shapes,
+        shapes_zone,
+        active_drag,
+        Some(on_panel_zone_changed.clone()),
+    );
+    let shapes_panel_ref = shapes_drag.panel_ref;
+    let shapes_grip_ref = shapes_drag.grip_ref;
 
     // ── Undo / Redo History ──────────────────────────────────────────────
     let history = History::new(scene);
@@ -659,45 +555,45 @@ pub fn App() -> impl IntoView {
                 class:hidden=move || !show_panel.get()
             >
                 <div class=move || {
-                    let is_h = shapes_effective_zone.get().is_horizontal();
+                    let is_h = shapes_drag.effective_zone.get().is_horizontal();
                     let layout = if is_h {
                         "flex flex-row items-center gap-2 p-1.5"
                     } else {
                         "flex flex-col p-2"
                     };
-                    let anim = if is_shapes_dragging.get() {
+                    let anim = if shapes_drag.is_dragging.get() {
                         ""
                     } else {
-                        match shapes_effective_zone.get() {
+                        match shapes_drag.effective_zone.get() {
                             PanelZone::Top | PanelZone::Bottom => "animate-panel-expand-y",
                             PanelZone::Left => "animate-panel-slide-left",
                             PanelZone::Right => "animate-panel-slide-right",
                         }
                     };
-                    let transition = if is_shapes_dragging.get() { "" } else { "transition-all duration-200" };
+                    let transition = if shapes_drag.is_dragging.get() { "" } else { "transition-all duration-200" };
                     format!("{} {} {} {}", styles::PANEL, layout, anim, transition)
                 }>
                     <div
                         node_ref=shapes_grip_ref
                         class=move || {
-                            if shapes_effective_zone.get().is_horizontal() {
+                            if shapes_drag.effective_zone.get().is_horizontal() {
                                 "cursor-grab active:cursor-grabbing p-1.5 text-subtle/60 hover:text-fg select-none rounded flex items-center justify-center transition-colors group shrink-0"
                             } else {
                                 "cursor-grab active:cursor-grabbing px-3 pt-2 pb-1 text-subtle/60 hover:text-fg select-none rounded-t-lg flex items-center justify-center transition-colors group shrink-0"
                             }
                         }
-                        on:pointerdown=on_shapes_grip_pointerdown
+                        on:pointerdown=move |ev| shapes_drag.on_grip_pointerdown(ev)
                         title="Drag to move panel"
                     >
                         {move || {
-                            if shapes_effective_zone.get().is_horizontal() {
+                            if shapes_drag.effective_zone.get().is_horizontal() {
                                 grip_line_vertical().into_view()
                             } else {
                                 grip_line_horizontal().into_view()
                             }
                         }}
                     </div>
-                    <div class=move || if shapes_effective_zone.get().is_horizontal() { "px-1 flex items-center min-w-0" } else { "pb-2 px-3" }>
+                    <div class=move || if shapes_drag.effective_zone.get().is_horizontal() { "px-1 flex items-center min-w-0" } else { "pb-2 px-3" }>
                         <StylingPanel context=StylingPanelContext {
                             scene,
                             selected_ids,
@@ -716,7 +612,7 @@ pub fn App() -> impl IntoView {
                             settings,
                             on_save_snippet,
                             notifications: doc.notifications,
-                            zone: shapes_effective_zone,
+                            zone: shapes_drag.effective_zone,
                         } />
                     </div>
                 </div>

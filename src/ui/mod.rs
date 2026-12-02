@@ -35,9 +35,8 @@ pub use frames::{FrameReaderOverlay, FramesContext, FramesContextMenu};
 pub use main_menu::{DeleteUndoBanner, MainMenu, MainMenuButton, MainMenuContext};
 #[allow(unused_imports)]
 pub use panel_zone::{
-    align_dragged_panel, animate_snap_transition, clean_dragged_panel, detect_snap_zone,
     grip_line_horizontal, grip_line_vertical, shapes_container_class, toolbar_container_class,
-    tools_container_class, DraggedPanel, PanelSnapHighlight, PanelZone,
+    tools_container_class, DraggedPanel, PanelDrag, PanelSnapHighlight, PanelZone,
 };
 pub use settings::SettingsPanel;
 pub use shortcuts_modal::ShortcutsModal;

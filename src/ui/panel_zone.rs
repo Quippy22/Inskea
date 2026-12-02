@@ -1,5 +1,6 @@
 use leptos::*;
 use serde::{Deserialize, Serialize};
+use std::rc::Rc;
 
 /// The four designated snap zones around the canvas edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +286,148 @@ pub fn ghost_highlight_class(
                 }
             }
         },
+    }
+}
+
+/// Reusable pointer drag-and-snap controller shared by the floating Toolbar,
+/// Tools dock, and Shapes/Styling panel.
+#[derive(Clone, Copy)]
+pub struct PanelDrag {
+    pub is_dragging: RwSignal<bool>,
+    pub panel_ref: NodeRef<html::Div>,
+    pub grip_ref: NodeRef<html::Div>,
+    pub effective_zone: Signal<PanelZone>,
+    panel: DraggedPanel,
+    grab_ratio: RwSignal<(f64, f64)>,
+    active_drag: RwSignal<Option<(DraggedPanel, Option<PanelZone>)>>,
+}
+
+impl PanelDrag {
+    pub fn new(
+        panel: DraggedPanel,
+        zone: RwSignal<PanelZone>,
+        active_drag: RwSignal<Option<(DraggedPanel, Option<PanelZone>)>>,
+        on_drop_snap: Option<Rc<dyn Fn()>>,
+    ) -> Self {
+        let is_dragging = create_rw_signal(false);
+        let grab_ratio = create_rw_signal((0.5_f64, 0.5_f64));
+        let panel_ref = create_node_ref::<html::Div>();
+        let grip_ref = create_node_ref::<html::Div>();
+
+        let effective_zone = Signal::derive(move || {
+            if let Some((active_panel, Some(target))) = active_drag.get() {
+                if active_panel == panel {
+                    return target;
+                }
+            }
+            zone.get()
+        });
+
+        let _ = window_event_listener(leptos::ev::pointermove, move |ev: web_sys::PointerEvent| {
+            if !is_dragging.get_untracked() {
+                return;
+            }
+            let cx = ev.client_x() as f64;
+            let cy = ev.client_y() as f64;
+            let (rx, ry) = grab_ratio.get_untracked();
+
+            let win_size = crate::util::window_size();
+            let snap = detect_snap_zone(cx, cy, win_size.x, win_size.y);
+            let prev_snap = match active_drag.get_untracked() {
+                Some((active_panel, s)) if active_panel == panel => s,
+                _ => None,
+            };
+            let snap_changed = snap != prev_snap;
+
+            if let (Some(panel_div), Some(grip_div)) = (panel_ref.get(), grip_ref.get()) {
+                let panel_raw: &web_sys::HtmlElement = &panel_div;
+                let grip_raw: &web_sys::HtmlElement = &grip_div;
+                align_dragged_panel(panel_raw, grip_raw, cx, cy, rx, ry);
+
+                if snap_changed {
+                    active_drag.set(Some((panel, snap)));
+                    let panel_clone = panel_raw.clone();
+                    let grip_clone = grip_raw.clone();
+                    leptos::leptos_dom::helpers::request_animation_frame(move || {
+                        align_dragged_panel(&panel_clone, &grip_clone, cx, cy, rx, ry);
+                    });
+                }
+            } else if snap_changed {
+                active_drag.set(Some((panel, snap)));
+            }
+        });
+
+        let _ = window_event_listener(leptos::ev::pointerup, move |_ev: web_sys::PointerEvent| {
+            if !is_dragging.get_untracked() {
+                return;
+            }
+            is_dragging.set(false);
+
+            let target_zone = match active_drag.get_untracked() {
+                Some((active_panel, Some(target))) if active_panel == panel => Some(target),
+                _ => None,
+            };
+
+            if let Some(div) = panel_ref.get() {
+                let raw: &web_sys::HtmlElement = &div;
+                let from_rect = clean_dragged_panel(raw);
+
+                if let Some(new_zone) = target_zone {
+                    if new_zone != zone.get_untracked() {
+                        zone.set(new_zone);
+                        if let Some(ref cb) = on_drop_snap {
+                            cb();
+                        }
+                    }
+                }
+                active_drag.set(None);
+                animate_snap_transition(raw, &from_rect);
+            } else {
+                active_drag.set(None);
+            }
+        });
+
+        Self {
+            is_dragging,
+            panel_ref,
+            grip_ref,
+            effective_zone,
+            panel,
+            grab_ratio,
+            active_drag,
+        }
+    }
+
+    pub fn on_grip_pointerdown(&self, ev: web_sys::PointerEvent) {
+        if ev.button() != 0 {
+            return;
+        }
+        ev.prevent_default();
+        ev.stop_propagation();
+
+        let cx = ev.client_x() as f64;
+        let cy = ev.client_y() as f64;
+
+        if let (Some(panel_div), Some(grip_div)) = (self.panel_ref.get(), self.grip_ref.get()) {
+            let grip_raw: &web_sys::HtmlElement = &grip_div;
+            let panel_raw: &web_sys::HtmlElement = &panel_div;
+            let grip_rect = grip_raw.get_bounding_client_rect();
+            let rx = if grip_rect.width() > 0.0 {
+                ((cx - grip_rect.left()) / grip_rect.width()).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let ry = if grip_rect.height() > 0.0 {
+                ((cy - grip_rect.top()) / grip_rect.height()).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            self.grab_ratio.set((rx, ry));
+            align_dragged_panel(panel_raw, grip_raw, cx, cy, rx, ry);
+        }
+
+        self.is_dragging.set(true);
+        self.active_drag.set(Some((self.panel, None)));
     }
 }
 
