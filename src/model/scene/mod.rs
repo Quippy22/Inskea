@@ -6,9 +6,11 @@ mod history;
 #[cfg(test)]
 mod tests;
 
-pub use chunks::{VisibleElement, VisibleKey};
+pub use chunks::VisibleKey;
 pub use groups::{Group, GroupId};
-pub use history::{ChangeSet, ElementChange, ElementSnapshot, GroupChange, NextIdChange};
+pub use history::ChangeSet;
+#[cfg(test)]
+pub(crate) use history::ElementSnapshot;
 
 use crate::catalogue::Snippet;
 use crate::model::{

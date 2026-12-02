@@ -1,0 +1,377 @@
+mod attachment;
+mod routing;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+pub use attachment::nearest_connection_point;
+pub use attachment::{all_connection_points, binding_point, connection_points};
+
+use crate::model::elements::path::{
+    bounds_of_points, eval_cubic_bezier, hit_test_path, path_d, scale_points, segment_cubic_bezier,
+    CurveMode,
+};
+use crate::model::elements::utils::{arrowhead_polyline, line_endpoints, write_coord};
+use crate::model::resize::ResizeContext;
+use crate::model::*;
+use leptos::IntoView;
+
+/// How far (in screen pixels) an endpoint is attracted to a connection point.
+pub const SNAP_SCREEN_PX: f64 = 14.0;
+
+/// How many connection points a shape exposes: a 3×3 grid of corners, edge
+/// midpoints, and the centre.
+pub const CONNECTION_POINT_COUNT: usize = 9;
+
+/// How close (in world units) a dragged elbow run must come to another run
+/// before it snaps onto it. Aligned runs then collapse into one.
+pub const ELBOW_MERGE_MARGIN: f64 = 8.0;
+
+/// A point on a shape an endpoint can be attached to.
+///
+/// The index is stable for the shape's lifetime: it always addresses the same
+/// position in the 3×3 grid, even when the shape is moved or resized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ConnectionEnd {
+    pub element: ElementId,
+    pub point: u8,
+}
+
+impl ConnectionEnd {
+    pub fn new(element: ElementId, point: usize) -> Self {
+        Self {
+            element,
+            point: point as u8,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        self.point as usize
+    }
+}
+
+/// Routing style for a connector.
+///
+/// The names read backwards on purpose: files and the panel call the plain
+/// line "Direct" and the elbow "Straight". Keep the serde names pinned so old
+/// `.skea` files still resolve to the route they were drawn with.
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum ConnectorVariant {
+    /// A direct line between the two endpoints; shown as "Direct".
+    #[default]
+    #[serde(rename = "Straight")]
+    Direct,
+    /// A smoothly bowed curve between the two endpoints.
+    Curved,
+    /// An orthogonal elbow that runs around the shapes; shown as "Straight".
+    #[serde(rename = "Direct")]
+    Straight,
+}
+
+/// A line or arrow that can stay attached to connection points on two shapes.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Connector {
+    pub data: ElementData,
+    /// Endpoints (and optional interior bends) in world space.
+    pub points: Box<[Point]>,
+    /// Stroke/arrowhead appearance, shared with lines.
+    pub line_style: LineStyle,
+    /// Routing style.
+    #[serde(default)]
+    pub variant: ConnectorVariant,
+    /// Shape point held by the first endpoint.
+    #[serde(default)]
+    pub start_binding: Option<ConnectionEnd>,
+    /// Shape point held by the last endpoint.
+    #[serde(default)]
+    pub end_binding: Option<ConnectionEnd>,
+    /// Manual curvature, as a signed fraction of the chord. Positive bows to
+    /// the left of the start → end direction. `None` uses the route's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve_bend: Option<f64>,
+    /// Where the elbow's middle section sits between the endpoints, as a
+    /// fraction of the dominant axis. `None` centres it. Only used while no
+    /// hand-shaped bends are stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elbow_split: Option<f64>,
+    /// Interior vertices of a hand-shaped elbow route, stored as fractions of
+    /// the endpoint span. Empty keeps the default two-bend route.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elbow_bends: Vec<Point>,
+}
+
+/// Which route handle the pointer grabbed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteHandle {
+    /// The point that changes a curved connector's bow.
+    Curve,
+    /// A section midpoint that reshapes an elbow connector, by section index.
+    Elbow(usize),
+}
+
+impl Connector {
+    pub fn new(a: Point, b: Point, color: Color, variant: ConnectorVariant) -> Self {
+        Self {
+            data: ElementData {
+                style: super::ElementStyle {
+                    stroke_color: color,
+                    ..Default::default()
+                },
+                ..ElementData::new(0)
+            },
+            points: vec![a, b].into_boxed_slice(),
+            line_style: LineStyle::default(),
+            variant,
+            start_binding: None,
+            end_binding: None,
+            curve_bend: None,
+            elbow_split: None,
+            elbow_bends: Vec::new(),
+        }
+    }
+
+    pub fn from_line(
+        line: Line,
+        variant: ConnectorVariant,
+        start_binding: Option<ConnectionEnd>,
+        end_binding: Option<ConnectionEnd>,
+    ) -> Self {
+        Self {
+            data: line.data,
+            points: line.points,
+            line_style: line.line_style,
+            variant,
+            start_binding,
+            end_binding,
+            curve_bend: None,
+            elbow_split: None,
+            elbow_bends: Vec::new(),
+        }
+    }
+
+    /// The point an endpoint is attached to, if it is still bound.
+    pub fn binding(&self, start: bool) -> Option<ConnectionEnd> {
+        if start {
+            self.start_binding
+        } else {
+            self.end_binding
+        }
+    }
+
+    pub fn set_binding(&mut self, start: bool, binding: Option<ConnectionEnd>) {
+        if start {
+            self.start_binding = binding;
+        } else {
+            self.end_binding = binding;
+        }
+    }
+
+    /// Update the endpoint at `index`, detaching it unless a binding is given.
+    pub fn set_endpoint(&mut self, index: usize, point: Point, binding: Option<ConnectionEnd>) {
+        if index < self.points.len() {
+            self.points[index] = point;
+        }
+        if index == 0 {
+            self.start_binding = binding;
+        } else if index + 1 == self.points.len() {
+            self.end_binding = binding;
+        }
+    }
+
+    fn first(&self) -> Option<Point> {
+        self.points.first().copied()
+    }
+
+    fn last(&self) -> Option<Point> {
+        self.points.last().copied()
+    }
+
+    /// Outward direction of a connection point, derived from its 3×3 grid
+
+    /// Move every point, bound or not. Only used for chunk storage; see
+    /// [`Element::translate_storage`].
+    pub fn translate_all(&mut self, dx: f64, dy: f64) {
+        self.data.world_point.offset(dx, dy);
+        for point in self.points.iter_mut() {
+            point.offset(dx, dy);
+        }
+    }
+}
+
+impl FromDrag for Connector {
+    fn from_drag(anchor: Point, current: Point, color: Color, shift: bool) -> Self {
+        let (a, b) = line_endpoints(anchor, current, shift);
+        Connector::new(a, b, color, ConnectorVariant::default())
+    }
+}
+
+impl UpdateDrag for Connector {
+    fn update_drag(&mut self, current: Point, anchor: Point, shift: bool, _zoom: f64) {
+        let (a, b) = line_endpoints(anchor, current, shift);
+        if self.points.len() >= 2 {
+            self.points[0] = a;
+            self.points[1] = b;
+        }
+    }
+}
+
+impl Render for Connector {
+    fn render(&self, zoom: f64) -> leptos::View {
+        self.render_inner(true, zoom)
+    }
+
+    fn render_label_mask(&self) -> leptos::View {
+        self.render_inner(false, 1.0)
+    }
+
+    fn render_with_label_layout(
+        &self,
+        layout: &super::embedded_text::EmbeddedTextLayout,
+    ) -> leptos::View {
+        self.render_masked(layout, None)
+    }
+}
+
+impl Connector {
+    fn render_inner(&self, show_label: bool, zoom: f64) -> leptos::View {
+        let Some(label) = self.data.embedded_text.as_ref() else {
+            return self.shape();
+        };
+        if label.wrapped.raw.is_empty()
+            || !super::embedded_text::should_render_label(label.font_size, zoom)
+        {
+            return self.shape();
+        }
+        let route = self.route_points();
+        let Some(layout) = super::embedded_text::layout_path(&self.data, &route) else {
+            return self.shape();
+        };
+        if !super::embedded_text::should_render_label(layout.font_size, zoom) {
+            return self.shape();
+        }
+        self.render_masked(&layout, show_label.then_some(label))
+    }
+
+    /// The bare route and arrowheads, with no label gap.
+    fn shape(&self) -> leptos::View {
+        let sw = self.data.style.stroke_width;
+        let stroke = self.data.style.stroke_color.to_hex();
+        let dash = self.data.style.stroke_style.stroke_dasharray();
+        let linejoin = self.data.style.edge_style.stroke_linejoin();
+        let linecap = self.data.style.edge_style.stroke_linecap();
+        let d = self.path_d();
+        let opacity = self.data.style.opacity;
+        let (start_arrow, end_arrow) = self.arrowheads(sw);
+
+        leptos::view! {
+            <g
+                stroke=stroke
+                stroke-width=sw
+                fill="none"
+                stroke-linejoin=linejoin
+                stroke-linecap=linecap
+                stroke-dasharray=dash
+                opacity=opacity
+                shape-rendering="geometricPrecision"
+            >
+                <path d=d />
+                {start_arrow.map(|p| leptos::view! { <polyline points=p /> })}
+                {end_arrow.map(|p| leptos::view! { <polyline points=p /> })}
+            </g>
+        }
+        .into_view()
+    }
+
+    /// The route with `layout`'s gap cut out, plus the glyphs when `label` is
+    /// given.
+    fn render_masked(
+        &self,
+        layout: &super::embedded_text::EmbeddedTextLayout,
+        label: Option<&super::text::EmbeddedText>,
+    ) -> leptos::View {
+        let mask_id = super::embedded_text::mask_id(&self.data);
+        let masked = super::embedded_text::mask_path(self.shape(), layout, mask_id);
+        let text = label.map(|label| {
+            super::embedded_text::render_label(label, layout, self.data.style.opacity)
+        });
+        leptos::view! { <g>{masked}{text}</g> }.into_view()
+    }
+}
+
+impl HitTest for Connector {
+    fn hit_test(&self, point: Point, margin: f64) -> bool {
+        let route = self.route_points();
+        hit_test_path(
+            &route,
+            CurveMode::Straight,
+            (point.x, point.y),
+            margin + self.data.style.stroke_width,
+        )
+    }
+}
+
+impl Bounds for Connector {
+    fn bounds(&self) -> Rect {
+        bounds_of_points(&self.route_points())
+    }
+}
+
+impl Offset for Connector {
+    fn offset(&mut self, dx: f64, dy: f64) {
+        self.data.world_point.offset(dx, dy);
+        let last = self.points.len().saturating_sub(1);
+        for (index, point) in self.points.iter_mut().enumerate() {
+            let bound = (index == 0 && self.start_binding.is_some())
+                || (index == last && self.end_binding.is_some());
+            if !bound {
+                point.offset(dx, dy);
+            }
+        }
+    }
+}
+
+impl Rotate for Connector {
+    fn rotate_around(&mut self, pivot: Point, delta: f64) {
+        let last = self.points.len().saturating_sub(1);
+        for (index, point) in self.points.iter_mut().enumerate() {
+            let bound = (index == 0 && self.start_binding.is_some())
+                || (index == last && self.end_binding.is_some());
+            if !bound {
+                point.rotate_around(pivot, delta);
+            }
+        }
+    }
+}
+
+impl Resize for Connector {
+    fn resize(&mut self, ctx: &ResizeContext) {
+        let orig = match ctx.orig {
+            Element::Connector(connector) => connector.points.to_vec(),
+            _ => self.points.to_vec(),
+        };
+        scale_points(&mut self.points, ctx, &orig);
+        let last = self.points.len().saturating_sub(1);
+        if self.start_binding.is_some() && !orig.is_empty() {
+            self.points[0] = orig[0];
+        }
+        if self.end_binding.is_some() && last < orig.len() {
+            self.points[last] = orig[last];
+        }
+    }
+}
+
+impl PathPoints for Connector {
+    fn path_points(&self) -> Option<&[Point]> {
+        Some(self.points.as_ref())
+    }
+    fn path_points_mut(&mut self) -> Option<&mut dyn EditablePathPoints> {
+        Some(&mut self.points)
+    }
+    fn curve_mode(&self) -> CurveMode {
+        CurveMode::Straight
+    }
+    fn editable_midpoints(&self) -> bool {
+        false
+    }
+}
