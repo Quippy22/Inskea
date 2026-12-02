@@ -1,0 +1,164 @@
+mod pdf;
+mod raster;
+mod svg;
+#[cfg(test)]
+mod tests;
+
+pub use pdf::{export_all_frames_pdf, export_canvas_pdf_named, export_crop_pdf, export_frame_pdf};
+pub(crate) use raster::image_load_promise;
+pub use raster::render_scene_thumbnail_data_url;
+pub use svg::{scene_to_svg, scene_to_svg_crop};
+
+use crate::canvas::settings::Theme;
+use crate::document::DocContext;
+use crate::model::{Element, ElementId, Scene};
+use crate::skea;
+use crate::tauri_bridge;
+use crate::ui::browser_io;
+use crate::ui::notify::{self, Notifications};
+use leptos::{SignalGetUntracked, SignalWithUntracked};
+use wasm_bindgen_futures::spawn_local;
+
+pub(super) fn with_extension(path: String, extension: &str) -> String {
+    if path
+        .to_ascii_lowercase()
+        .ends_with(&format!(".{extension}"))
+    {
+        path
+    } else {
+        format!("{path}.{extension}")
+    }
+}
+
+pub(super) fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Extract a clean document stem from a saved file path, or use `fallback`.
+/// E.g. `"/home/user/diagram.skea"` -> `"diagram"`.
+pub fn document_stem(saved_path: Option<&str>, fallback: &str) -> String {
+    let Some(path) = saved_path else {
+        return fallback.to_string();
+    };
+    let name = file_name(path);
+    let stem = name
+        .strip_suffix(".skea")
+        .or_else(|| name.strip_suffix(".SKEA"))
+        .unwrap_or(name);
+    if stem.is_empty() {
+        fallback.to_string()
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Sanitize a frame display name into a clean filename stem (e.g. `"Frame 1"` -> `"frame-1"`).
+pub fn frame_filename_stem(raw: &str, fallback_index: u32) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if (ch == ' ' || ch == '-' || ch == '_') && !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        format!("frame-{}", fallback_index.max(1))
+    } else {
+        out
+    }
+}
+
+pub fn download_string(content: &str, filename: &str) {
+    browser_io::download_text(content, filename);
+}
+
+/// Export the current document as a `.skea` file via native save dialog (desktop)
+/// or browser download.
+pub fn export_skea(doc: &DocContext) {
+    let notifications = doc.notifications;
+    let content = match doc.scene.with_untracked(|s| skea::save_to_string(s)) {
+        Ok(content) => content,
+        Err(e) => {
+            notify::error(notifications, format!("Could not export the drawing: {e}"));
+            return;
+        }
+    };
+    let stem = document_stem(doc.saved_path.get_untracked().as_deref(), "untitled");
+    let default_name = format!("{stem}.skea");
+    if tauri_bridge::is_tauri() {
+        spawn_local(async move {
+            let dir = crate::ui::settings::resolve_default_dir().await;
+            if let Some(path) = tauri_bridge::pick_save_path(&default_name, dir.as_deref()).await {
+                match tauri_bridge::save_skea(&path, &content).await {
+                    Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
+                    Err(e) => {
+                        notify::error(notifications, format!("Could not export the drawing: {e}"))
+                    }
+                }
+            }
+        });
+    } else {
+        browser_io::download_text(&content, &default_name);
+    }
+}
+
+/// Deliver an SVG export to disk (Tauri save dialog) or browser download.
+pub fn deliver_svg(svg: String, filename: String, notifications: Notifications) {
+    if tauri_bridge::is_tauri() {
+        spawn_local(async move {
+            let dir = crate::ui::settings::resolve_default_dir().await;
+            let Some(path) = tauri_bridge::pick_save_path_svg(&filename, dir.as_deref()).await
+            else {
+                return;
+            };
+            let path = with_extension(path, "svg");
+            match tauri_bridge::save_file(&path, &svg).await {
+                Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
+                Err(e) => notify::error(notifications, format!("Could not export the image: {e}")),
+            }
+        });
+    } else {
+        browser_io::download_text(&svg, &filename);
+    }
+}
+
+/// Deliver a rasterized PNG export to disk (Tauri save dialog) or browser download.
+pub fn deliver_png(svg: String, filename: String, notifications: Notifications) {
+    if tauri_bridge::is_tauri() {
+        raster::tauri_export_png(svg, filename, notifications);
+    } else {
+        raster::download_png_from_svg(svg, filename, notifications);
+    }
+}
+
+/// Export a single [`Element::Frame`] (and all canvas elements intersecting its bounds)
+/// as either a PNG (`as_png = true`) or SVG (`as_png = false`).
+pub fn export_frame(
+    scene: &Scene,
+    frame_id: ElementId,
+    as_png: bool,
+    bg: Theme,
+    notifications: Notifications,
+) {
+    use crate::model::Bounds;
+
+    let Some(Element::Frame(frame)) = scene.element_by_id(frame_id) else {
+        notify::error(notifications, "Select a frame to export.");
+        return;
+    };
+    let bounds = frame.bounds();
+    let stem = frame_filename_stem(&frame.name, frame.frame_order);
+    let svg = scene_to_svg_crop(scene, bounds, bg);
+    if as_png {
+        deliver_png(svg, format!("{stem}.png"), notifications);
+    } else {
+        deliver_svg(svg, format!("{stem}.svg"), notifications);
+    }
+}

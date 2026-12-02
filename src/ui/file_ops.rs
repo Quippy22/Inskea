@@ -261,6 +261,38 @@ pub fn import_drawing_from_str(
     );
 }
 
+/// Pick and import a `.skea` drawing into the active scene via native dialog (desktop)
+/// or hidden file input (browser).
+pub fn import_drawing(
+    doc: DocContext,
+    viewport: RwSignal<Viewport>,
+    canvas_mode: RwSignal<CanvasMode>,
+    push_snapshot: Rc<dyn Fn()>,
+) {
+    if tauri_bridge::is_tauri() {
+        spawn_local(async move {
+            let dir = crate::ui::settings::resolve_default_dir().await;
+            if let Some(path) = tauri_bridge::pick_open_path(dir.as_deref()).await {
+                match tauri_bridge::load_skea(&path).await {
+                    Ok(c) => import_drawing_from_str(
+                        &doc,
+                        viewport,
+                        canvas_mode,
+                        &push_snapshot,
+                        &c,
+                        None,
+                    ),
+                    Err(e) => {
+                        notify::error(doc.notifications, format!("Could not open the file: {e}"))
+                    }
+                }
+            }
+        });
+    } else {
+        browser_import_drawing(doc, viewport, canvas_mode, push_snapshot, None);
+    }
+}
+
 /// Browser fallback for importing a drawing: hidden file input -> import_drawing_from_str.
 pub fn browser_import_drawing(
     doc: DocContext,

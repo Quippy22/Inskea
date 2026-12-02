@@ -1,17 +1,14 @@
-#![allow(clippy::redundant_locals)]
 use crate::canvas::settings::CanvasSettings;
 use crate::canvas::{CanvasMode, CropExportCallback, Viewport};
 use crate::document::{DocContext, PendingAction, RequestAction};
-use crate::model::{ChartKind, Rect};
-use crate::skea;
-use crate::tauri_bridge;
+use crate::model::{ChartKind, Element, ElementId, Rect, Scene};
 use crate::ui::chart_import::ChartImport;
 use crate::ui::components::{Dropdown, DropdownItem, IconButton};
 use crate::ui::export;
 use crate::ui::file_ops;
 use crate::ui::icon;
 use crate::ui::image_import::ImageImport;
-use crate::ui::notify;
+use crate::ui::notify::{self, Notifications};
 use crate::ui::panel_zone::{
     grip_line_horizontal, grip_line_vertical, toolbar_container_class, DraggedPanel, PanelDrag,
     PanelZone,
@@ -20,7 +17,112 @@ use crate::ui::styles;
 use crate::util::window_size;
 use leptos::*;
 use std::rc::Rc;
-use wasm_bindgen_futures::spawn_local;
+
+#[derive(Clone, Copy)]
+enum ExportFormat {
+    Svg,
+    Png,
+}
+
+#[derive(Clone, Copy)]
+enum ExportScope {
+    Canvas,
+    Selection,
+    Crop,
+}
+
+/// Tracks hover state across a menu trigger item and its fly-out submenu panel.
+#[derive(Clone, Copy)]
+struct SubmenuHover {
+    trigger: RwSignal<bool>,
+    panel: RwSignal<bool>,
+    show: Signal<bool>,
+}
+
+impl SubmenuHover {
+    fn new() -> Self {
+        let trigger = create_rw_signal(false);
+        let panel = create_rw_signal(false);
+        let show = Signal::derive(move || trigger.get() || panel.get());
+        Self {
+            trigger,
+            panel,
+            show,
+        }
+    }
+
+    fn reset(&self) {
+        self.trigger.set(false);
+        self.panel.set(false);
+    }
+
+    fn render(&self, label: &'static str, items: Vec<DropdownItem>) -> View {
+        let trigger = self.trigger;
+        let panel = self.panel;
+        let show = self.show;
+        view! {
+            <div
+                class="relative"
+                on:mouseenter=move |_| trigger.set(true)
+                on:mouseleave=move |_| trigger.set(false)
+            >
+                <button class=styles::MENU_ITEM>
+                    <span>{label}</span>
+                    {icon::chevron_right()}
+                </button>
+                <Dropdown
+                    show=show
+                    on_mouseenter=Rc::new(move || panel.set(true))
+                    on_mouseleave=Rc::new(move || panel.set(false))
+                    items=items
+                />
+            </div>
+        }
+        .into_view()
+    }
+}
+
+fn deliver_image(
+    fmt: ExportFormat,
+    svg: String,
+    filename_stem: &str,
+    notifications: Notifications,
+) {
+    match fmt {
+        ExportFormat::Svg => {
+            export::deliver_svg(svg, format!("{filename_stem}.svg"), notifications)
+        }
+        ExportFormat::Png => {
+            export::deliver_png(svg, format!("{filename_stem}.png"), notifications)
+        }
+    }
+}
+
+fn arm_crop_export(
+    export_crop_active: RwSignal<bool>,
+    on_crop_export: RwSignal<Option<CropExportCallback>>,
+    notifications: Notifications,
+    cb: impl Fn(Rect) + 'static,
+) {
+    on_crop_export.set(Some(Rc::new(cb)));
+    export_crop_active.set(true);
+    notify::info(
+        notifications,
+        "Drag on the canvas to choose the export area. Esc cancels.",
+    );
+}
+
+fn target_frame_id(scene: &Scene, selected: &[ElementId]) -> Option<ElementId> {
+    selected
+        .iter()
+        .copied()
+        .find(|&id| {
+            scene
+                .with_element(id, |el, _| matches!(el, Element::Frame(_)))
+                .unwrap_or(false)
+        })
+        .or_else(|| scene.frames_ordered().first().map(|f| f.data.id))
+}
 
 // ── ToolBar component ─────────────────────────────────────────────────
 
@@ -52,43 +154,25 @@ where
     F2: Fn() + 'static,
 {
     let menu_open = create_rw_signal(false);
-    let tauri = tauri_bridge::is_tauri();
 
-    // Submenu hover tracking — one pair per fly-out panel
-    let file_hover = create_rw_signal(false);
-    let file_sub_hover = create_rw_signal(false);
-    let show_file = Signal::derive(move || file_hover.get() || file_sub_hover.get());
-
-    let tools_hover = create_rw_signal(false);
-    let tools_sub_hover = create_rw_signal(false);
-    let show_tools = Signal::derive(move || tools_hover.get() || tools_sub_hover.get());
-
-    let import_hover = create_rw_signal(false);
-    let import_sub_hover = create_rw_signal(false);
-    let show_import = Signal::derive(move || import_hover.get() || import_sub_hover.get());
-
-    let export_hover = create_rw_signal(false);
-    let export_sub_hover = create_rw_signal(false);
-    let show_export = Signal::derive(move || export_hover.get() || export_sub_hover.get());
+    let file_sub = SubmenuHover::new();
+    let tools_sub = SubmenuHover::new();
+    let import_sub = SubmenuHover::new();
+    let export_sub = SubmenuHover::new();
 
     let on_home = move || viewport.set(Viewport::default());
 
     let close_menu = move || {
         menu_open.set(false);
-        file_hover.set(false);
-        file_sub_hover.set(false);
-        tools_hover.set(false);
-        tools_sub_hover.set(false);
-        import_hover.set(false);
-        import_sub_hover.set(false);
-        export_hover.set(false);
-        export_sub_hover.set(false);
+        file_sub.reset();
+        tools_sub.reset();
+        import_sub.reset();
+        export_sub.reset();
     };
 
-    // ── File actions ───────────────────────────────────────────────────
+    // ── File & import actions ──────────────────────────────────────────
 
     let on_new = {
-        let close_menu = close_menu;
         let doc = doc.clone();
         let request_action = request_action.clone();
         move || {
@@ -101,7 +185,6 @@ where
         }
     };
     let on_save_as = {
-        let close_menu = close_menu;
         let doc = doc.clone();
         move || {
             close_menu();
@@ -109,7 +192,6 @@ where
         }
     };
     let on_save = {
-        let close_menu = close_menu;
         let doc = doc.clone();
         move || {
             close_menu();
@@ -117,9 +199,7 @@ where
         }
     };
     let on_open = {
-        let close_menu = close_menu;
         let doc = doc.clone();
-        let request_action = request_action.clone();
         move || {
             close_menu();
             let doc = doc.clone();
@@ -130,335 +210,137 @@ where
         }
     };
     let on_import = {
-        let close_menu = close_menu;
         let doc = doc.clone();
-        let viewport = viewport;
-        let canvas_mode = canvas_mode;
         let push_snapshot = image_import.push_snapshot.clone();
         move || {
             close_menu();
-            if tauri {
-                let doc = doc.clone();
-                let push_snapshot = push_snapshot.clone();
-                spawn_local(async move {
-                    let dir = crate::ui::settings::resolve_default_dir().await;
-                    let path = tauri_bridge::pick_open_path(dir.as_deref()).await;
-                    if let Some(path) = path {
-                        match tauri_bridge::load_skea(&path).await {
-                            Ok(c) => file_ops::import_drawing_from_str(
-                                &doc,
-                                viewport,
-                                canvas_mode,
-                                &push_snapshot,
-                                &c,
-                                None,
-                            ),
-                            Err(e) => crate::ui::notify::error(
-                                doc.notifications,
-                                format!("Could not open the file: {e}"),
-                            ),
-                        }
-                    }
-                });
-            } else {
-                file_ops::browser_import_drawing(
-                    doc.clone(),
-                    viewport,
-                    canvas_mode,
-                    push_snapshot.clone(),
-                    None,
-                );
-            }
+            file_ops::import_drawing(doc.clone(), viewport, canvas_mode, push_snapshot.clone());
         }
     };
-    let on_import_image = {
-        let close_menu = close_menu;
-        let image_import = image_import.clone();
-        move || {
-            close_menu();
-            image_import.pick();
-        }
+    let on_import_image = move || {
+        close_menu();
+        image_import.pick();
     };
 
     // ── Export actions ─────────────────────────────────────────────────
 
     let on_export_skea = {
-        let close_menu = close_menu;
         let doc = doc.clone();
         move || {
             close_menu();
-            let s = doc.scene.get_untracked();
-            let notifications = doc.notifications;
-            let content = match skea::save_to_string(&s) {
-                Ok(content) => content,
-                Err(e) => {
-                    crate::ui::notify::error(
-                        notifications,
-                        format!("Could not export the drawing: {e}"),
-                    );
-                    return;
-                }
-            };
-            let stem = export::document_stem(doc.saved_path.get_untracked().as_deref(), "untitled");
-            let default_name = format!("{stem}.skea");
-            if tauri {
-                spawn_local(async move {
-                    let dir = crate::ui::settings::resolve_default_dir().await;
-                    let path = tauri_bridge::pick_save_path(&default_name, dir.as_deref()).await;
-                    if let Some(path) = path {
-                        match tauri_bridge::save_skea(&path, &content).await {
-                            Ok(()) => crate::ui::notify::info(
-                                notifications,
-                                format!(
-                                    "Exported {}",
-                                    path.rsplit(['/', '\\']).next().unwrap_or(&path)
-                                ),
-                            ),
-                            Err(e) => crate::ui::notify::error(
-                                notifications,
-                                format!("Could not export the drawing: {e}"),
-                            ),
-                        }
-                    }
-                });
-            } else {
-                export::download_string(&content, &default_name);
-            }
+            export::export_skea(&doc);
         }
     };
 
-    #[derive(Clone, Copy)]
-    enum ExportFormat {
-        Svg,
-        Png,
-    }
-
-    #[derive(Clone, Copy)]
-    enum ExportScope {
-        Canvas,
-        Selection,
-        Crop,
-    }
-
-    let on_export = {
-        let _close_menu = close_menu;
-        let _export_crop_active = export_crop_active;
-        let _on_crop_export = on_crop_export;
-        let _doc = doc.clone();
+    let on_export = Rc::new({
+        let doc = doc.clone();
         move |fmt: ExportFormat, scope: ExportScope| {
-            _close_menu();
-            let notifications = _doc.notifications;
+            close_menu();
+            let notifications = doc.notifications;
             let bg = settings.get_untracked().theme;
-            let stem = export::document_stem(_doc.saved_path.get_untracked().as_deref(), "canvas");
+            let stem = export::document_stem(doc.saved_path.get_untracked().as_deref(), "canvas");
 
-            if matches!(scope, ExportScope::Crop) {
-                let scene = _doc.scene;
-                let on_crop_export = _on_crop_export;
-                let export_crop_active = _export_crop_active;
-                let close_menu = _close_menu;
-                let filename_stem = format!("{stem}-area");
-                on_crop_export.set(Some(Rc::new(move |rect: Rect| {
-                    close_menu();
-                    let svg = scene.with(|s| export::scene_to_svg_crop(s, rect, bg));
-                    match fmt {
-                        ExportFormat::Svg => {
-                            let filename = format!("{filename_stem}.svg");
-                            if tauri {
-                                export::tauri_export_svg_named(svg, filename, notifications);
-                            } else {
-                                export::download_string(&svg, &filename);
-                            }
-                        }
-                        ExportFormat::Png => {
-                            let filename = format!("{filename_stem}.png");
-                            if tauri {
-                                export::tauri_export_png_named(svg, filename, notifications);
-                            } else {
-                                export::download_png_from_svg(svg, filename, notifications);
-                            }
-                        }
-                    }
-                })));
-                export_crop_active.set(true);
-                notify::info(
-                    notifications,
-                    "Drag on the canvas to choose the export area. Esc cancels.",
-                );
-                return;
-            }
-
-            if matches!(scope, ExportScope::Selection) {
-                let selected = _doc.selected_ids.get_untracked();
-                if selected.is_empty() {
-                    notify::info(
+            match scope {
+                ExportScope::Crop => {
+                    let scene = doc.scene;
+                    let filename_stem = format!("{stem}-area");
+                    arm_crop_export(
+                        export_crop_active,
+                        on_crop_export,
                         notifications,
-                        "Drag on the canvas to choose the export area. Esc cancels.",
+                        move |rect| {
+                            close_menu();
+                            let svg = scene.with(|s| export::scene_to_svg_crop(s, rect, bg));
+                            deliver_image(fmt, svg, &filename_stem, notifications);
+                        },
                     );
-                    let scene = _doc.scene;
-                    let on_crop_export = _on_crop_export;
-                    let export_crop_active = _export_crop_active;
-                    let close_menu = _close_menu;
+                }
+                ExportScope::Selection => {
+                    let selected = doc.selected_ids.get_untracked();
                     let filename_stem = format!("{stem}-selection");
-                    on_crop_export.set(Some(Rc::new(move |rect: Rect| {
-                        close_menu();
-                        let svg = scene.with(|s| export::scene_to_svg_crop(s, rect, bg));
-                        match fmt {
-                            ExportFormat::Svg => {
-                                let filename = format!("{filename_stem}.svg");
-                                if tauri {
-                                    export::tauri_export_svg_named(svg, filename, notifications);
-                                } else {
-                                    export::download_string(&svg, &filename);
-                                }
-                            }
-                            ExportFormat::Png => {
-                                let filename = format!("{filename_stem}.png");
-                                if tauri {
-                                    export::tauri_export_png_named(svg, filename, notifications);
-                                } else {
-                                    export::download_png_from_svg(svg, filename, notifications);
-                                }
-                            }
-                        }
-                    })));
-                    export_crop_active.set(true);
-                    return;
-                }
-
-                let vp = viewport.get();
-                let size = window_size();
-                let svg = _doc
-                    .scene
-                    .with(|s| export::scene_to_svg(s, &vp, size, Some(&selected), bg));
-                if svg.is_empty() {
-                    notify::error(notifications, "Nothing to export.");
-                    return;
-                }
-                let filename_stem = format!("{stem}-selection");
-                match fmt {
-                    ExportFormat::Svg => {
-                        let filename = format!("{filename_stem}.svg");
-                        if tauri {
-                            export::tauri_export_svg_named(svg, filename, notifications);
-                        } else {
-                            export::download_string(&svg, &filename);
-                        }
+                    if selected.is_empty() {
+                        let scene = doc.scene;
+                        arm_crop_export(
+                            export_crop_active,
+                            on_crop_export,
+                            notifications,
+                            move |rect| {
+                                close_menu();
+                                let svg = scene.with(|s| export::scene_to_svg_crop(s, rect, bg));
+                                deliver_image(fmt, svg, &filename_stem, notifications);
+                            },
+                        );
+                        return;
                     }
-                    ExportFormat::Png => {
-                        let filename = format!("{filename_stem}.png");
-                        if tauri {
-                            export::tauri_export_png_named(svg, filename, notifications);
-                        } else {
-                            export::download_png_from_svg(svg, filename, notifications);
-                        }
+                    let vp = viewport.get();
+                    let svg = doc
+                        .scene
+                        .with(|s| export::scene_to_svg(s, &vp, window_size(), Some(&selected), bg));
+                    if svg.is_empty() {
+                        notify::error(notifications, "Nothing to export.");
+                        return;
                     }
+                    deliver_image(fmt, svg, &filename_stem, notifications);
                 }
-                return;
-            }
-
-            let vp = viewport.get();
-            let size = window_size();
-            let svg = _doc
-                .scene
-                .with(|s| export::scene_to_svg(s, &vp, size, None, bg));
-            match fmt {
-                ExportFormat::Svg => {
-                    let filename = format!("{stem}.svg");
-                    if tauri {
-                        export::tauri_export_svg_named(svg, filename, notifications);
-                    } else {
-                        export::download_string(&svg, &filename);
-                    }
-                }
-                ExportFormat::Png => {
-                    let filename = format!("{stem}.png");
-                    if tauri {
-                        export::tauri_export_png_named(svg, filename, notifications);
-                    } else {
-                        export::download_png_from_svg(svg, filename, notifications);
-                    }
+                ExportScope::Canvas => {
+                    let vp = viewport.get();
+                    let svg = doc
+                        .scene
+                        .with(|s| export::scene_to_svg(s, &vp, window_size(), None, bg));
+                    deliver_image(fmt, svg, &stem, notifications);
                 }
             }
         }
-    };
+    });
 
-    let on_export_frame = {
-        let close_menu = close_menu;
+    let on_export_frame = Rc::new({
         let doc = doc.clone();
         move |fmt: ExportFormat| {
             close_menu();
             let bg = settings.get_untracked().theme;
             let notifications = doc.notifications;
             let selected = doc.selected_ids.get_untracked();
-            doc.scene.with_untracked(|s| {
-                let target_id = selected
-                    .iter()
-                    .copied()
-                    .find(|&id| {
-                        matches!(s.element_by_id(id), Some(crate::model::Element::Frame(_)))
-                    })
-                    .or_else(|| s.frames_ordered().first().map(|f| f.data.id));
-                match target_id {
-                    Some(fid) => {
-                        let as_png = matches!(fmt, ExportFormat::Png);
-                        export::export_frame(s, fid, as_png, bg, notifications);
-                    }
-                    None => {
-                        notify::error(notifications, "No frames in the drawing to export.");
-                    }
-                }
-            });
+            doc.scene
+                .with_untracked(|s| match target_frame_id(s, &selected) {
+                    Some(fid) => export::export_frame(
+                        s,
+                        fid,
+                        matches!(fmt, ExportFormat::Png),
+                        bg,
+                        notifications,
+                    ),
+                    None => notify::error(notifications, "No frames in the drawing to export."),
+                });
         }
-    };
+    });
 
     let on_export_all_frames_pdf = {
-        let close_menu = close_menu;
         let doc = doc.clone();
         move || {
             close_menu();
             let bg = settings.get_untracked().theme;
-            let notifications = doc.notifications;
-            doc.scene.with_untracked(|s| {
-                export::export_all_frames_pdf(s, bg, notifications);
-            });
+            doc.scene
+                .with_untracked(|s| export::export_all_frames_pdf(s, bg, doc.notifications));
         }
     };
 
     let on_export_frame_pdf = {
-        let close_menu = close_menu;
         let doc = doc.clone();
         move || {
             close_menu();
             let bg = settings.get_untracked().theme;
             let notifications = doc.notifications;
             let selected = doc.selected_ids.get_untracked();
-            doc.scene.with_untracked(|s| {
-                let target_id = selected
-                    .iter()
-                    .copied()
-                    .find(|&id| {
-                        matches!(s.element_by_id(id), Some(crate::model::Element::Frame(_)))
-                    })
-                    .or_else(|| s.frames_ordered().first().map(|f| f.data.id));
-                match target_id {
-                    Some(fid) => {
-                        export::export_frame_pdf(s, fid, bg, notifications);
-                    }
-                    None => {
-                        notify::error(notifications, "No frames in the drawing to export.");
-                    }
-                }
-            });
+            doc.scene
+                .with_untracked(|s| match target_frame_id(s, &selected) {
+                    Some(fid) => export::export_frame_pdf(s, fid, bg, notifications),
+                    None => notify::error(notifications, "No frames in the drawing to export."),
+                });
         }
     };
 
-    let on_export = Rc::new(on_export);
-
-    let on_export_canvas_pdf = {
-        let close_menu = close_menu;
+    let on_export_canvas_pdf = Rc::new({
         let doc = doc.clone();
-        let _export_crop_active = export_crop_active;
-        let _on_crop_export = on_crop_export;
         move |scope: ExportScope| {
             close_menu();
             let stem = export::document_stem(doc.saved_path.get_untracked().as_deref(), "canvas");
@@ -467,18 +349,22 @@ where
 
             if matches!(scope, ExportScope::Crop) {
                 let scene = doc.scene;
-                let on_crop_export = _on_crop_export;
-                let export_crop_active = _export_crop_active;
                 let default_name = format!("{stem}-area.pdf");
-                on_crop_export.set(Some(Rc::new(move |rect: Rect| {
-                    scene.with(|s| {
-                        export::export_crop_pdf(s, rect, bg, default_name.clone(), notifications);
-                    });
-                })));
-                export_crop_active.set(true);
-                notify::info(
+                arm_crop_export(
+                    export_crop_active,
+                    on_crop_export,
                     notifications,
-                    "Drag on the canvas to choose the export area. Esc cancels.",
+                    move |rect| {
+                        scene.with(|s| {
+                            export::export_crop_pdf(
+                                s,
+                                rect,
+                                bg,
+                                default_name.clone(),
+                                notifications,
+                            );
+                        });
+                    },
                 );
                 return;
             }
@@ -508,7 +394,7 @@ where
                 );
             });
         }
-    };
+    });
 
     // ── Dropdown item lists ────────────────────────────────────────────
 
@@ -536,22 +422,18 @@ where
             label: "Chart",
             on_click: Rc::new({
                 let ci = chart_import.clone();
-                let close = close_menu;
                 move || {
-                    close();
+                    close_menu();
                     ci.start_draw_chart(ChartKind::Bar);
                 }
             }),
         },
         DropdownItem::Action {
             label: "Frame",
-            on_click: Rc::new({
-                let close = close_menu;
-                move || {
-                    close();
-                    selected_tool.set(crate::ui::dock::Tool::Frame);
-                    canvas_mode.set(CanvasMode::Draw);
-                }
+            on_click: Rc::new(move || {
+                close_menu();
+                selected_tool.set(crate::ui::dock::Tool::Frame);
+                canvas_mode.set(CanvasMode::Draw);
             }),
         },
     ];
@@ -567,120 +449,88 @@ where
         },
         DropdownItem::Action {
             label: "CSV / Data (Chart)",
-            on_click: Rc::new({
-                let ci = chart_import.clone();
-                let close = close_menu;
-                move || {
-                    close();
-                    ci.pick_csv();
-                }
+            on_click: Rc::new(move || {
+                close_menu();
+                chart_import.pick_csv();
             }),
         },
     ];
 
-    let export_items: Vec<DropdownItem> = vec![
+    let image_export_items = |fmt: ExportFormat| -> Vec<DropdownItem> {
+        vec![
+            DropdownItem::Action {
+                label: "Full canvas",
+                on_click: Rc::new({
+                    let f = on_export.clone();
+                    move || f(fmt, ExportScope::Canvas)
+                }),
+            },
+            DropdownItem::Action {
+                label: "Selection",
+                on_click: Rc::new({
+                    let f = on_export.clone();
+                    move || f(fmt, ExportScope::Selection)
+                }),
+            },
+            DropdownItem::Action {
+                label: "Selected area",
+                on_click: Rc::new({
+                    let f = on_export.clone();
+                    move || f(fmt, ExportScope::Crop)
+                }),
+            },
+            DropdownItem::Action {
+                label: "Frame",
+                on_click: Rc::new({
+                    let f = on_export_frame.clone();
+                    move || f(fmt)
+                }),
+            },
+        ]
+    };
+
+    let mut export_items: Vec<DropdownItem> = vec![
         DropdownItem::Action {
             label: "Export .skea",
             on_click: Rc::new(on_export_skea),
         },
         DropdownItem::Separator,
         DropdownItem::Header { label: "PNG" },
-        DropdownItem::Action {
-            label: "Full canvas",
-            on_click: Rc::new({
-                let f = on_export.clone();
-                move || f(ExportFormat::Png, ExportScope::Canvas)
-            }),
-        },
-        DropdownItem::Action {
-            label: "Selection",
-            on_click: Rc::new({
-                let f = on_export.clone();
-                move || f(ExportFormat::Png, ExportScope::Selection)
-            }),
-        },
-        DropdownItem::Action {
-            label: "Selected area",
-            on_click: Rc::new({
-                let f = on_export.clone();
-                move || f(ExportFormat::Png, ExportScope::Crop)
-            }),
-        },
-        DropdownItem::Action {
-            label: "Frame",
-            on_click: Rc::new({
-                let f = on_export_frame;
-                move || f(ExportFormat::Png)
-            }),
-        },
-        DropdownItem::Separator,
-        DropdownItem::Header { label: "SVG" },
-        DropdownItem::Action {
-            label: "Full canvas",
-            on_click: Rc::new({
-                let f = on_export.clone();
-                move || f(ExportFormat::Svg, ExportScope::Canvas)
-            }),
-        },
-        DropdownItem::Action {
-            label: "Selection",
-            on_click: Rc::new({
-                let f = on_export.clone();
-                move || f(ExportFormat::Svg, ExportScope::Selection)
-            }),
-        },
-        DropdownItem::Action {
-            label: "Selected area",
-            on_click: Rc::new({
-                let f = on_export.clone();
-                move || f(ExportFormat::Svg, ExportScope::Crop)
-            }),
-        },
-        DropdownItem::Action {
-            label: "Frame",
-            on_click: Rc::new({
-                let f = on_export_frame;
-                move || f(ExportFormat::Svg)
-            }),
-        },
+    ];
+    export_items.extend(image_export_items(ExportFormat::Png));
+    export_items.push(DropdownItem::Separator);
+    export_items.push(DropdownItem::Header { label: "SVG" });
+    export_items.extend(image_export_items(ExportFormat::Svg));
+    export_items.extend([
         DropdownItem::Separator,
         DropdownItem::Header { label: "PDF" },
         DropdownItem::Action {
             label: "All Frames (Gallery)",
-            on_click: Rc::new({
-                let f = on_export_all_frames_pdf;
-                move || f()
-            }),
+            on_click: Rc::new(on_export_all_frames_pdf),
         },
         DropdownItem::Action {
             label: "Frame",
-            on_click: Rc::new({
-                let f = on_export_frame_pdf;
-                move || f()
-            }),
+            on_click: Rc::new(on_export_frame_pdf),
         },
         DropdownItem::Action {
             label: "Full canvas",
             on_click: Rc::new({
-                let f = on_export_canvas_pdf;
+                let f = on_export_canvas_pdf.clone();
                 move || f(ExportScope::Canvas)
             }),
         },
         DropdownItem::Action {
             label: "Selection",
             on_click: Rc::new({
-                let f = on_export_canvas_pdf;
+                let f = on_export_canvas_pdf.clone();
                 move || f(ExportScope::Selection)
             }),
         },
         DropdownItem::Action {
             label: "Selected area",
-            on_click: Rc::new({
-                let f = on_export_canvas_pdf;
-                move || f(ExportScope::Crop)
-            }),
+            on_click: Rc::new(move || on_export_canvas_pdf(ExportScope::Crop)),
         },
-    ];
+    ]);
 
     let drag = PanelDrag::new(DraggedPanel::Toolbar, zone, active_drag, on_drop_snap);
     let toolbar_ref = drag.panel_ref;
@@ -689,14 +539,12 @@ where
 
     let menu_dropdown_class = move || {
         match effective_zone.get() {
-            PanelZone::Top => styles::MENU_DROPDOWN,
-            PanelZone::Bottom => "absolute bottom-full right-0 mb-1 z-50 min-w-40 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-1 pointer-events-auto",
-            PanelZone::Left => "absolute top-0 left-full ml-1 z-50 min-w-40 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-1 pointer-events-auto",
-            PanelZone::Right => "absolute top-0 right-full mr-1 z-50 min-w-40 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-1 pointer-events-auto",
-        }
+        PanelZone::Top => styles::MENU_DROPDOWN,
+        PanelZone::Bottom => "absolute bottom-full right-0 mb-1 z-50 min-w-40 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-1 pointer-events-auto",
+        PanelZone::Left => "absolute top-0 left-full ml-1 z-50 min-w-40 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-1 pointer-events-auto",
+        PanelZone::Right => "absolute top-0 right-full mr-1 z-50 min-w-40 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-1 pointer-events-auto",
+    }
     };
-
-    // ── Mode button helper ─────────────────────────────────────────────
 
     let btn = move |mode: CanvasMode| -> &'static str {
         if canvas_mode.get() == mode {
@@ -787,135 +635,47 @@ where
                     {icon::redo()}
                 </button>
                 <div class="relative">
-                    <IconButton
-                        on_click=move || menu_open.update(|v| *v = !*v)
-                        title="Menu"
+                    <button
                         class=styles::BTN_GHOST
+                        on:click=move |_| {
+                            if menu_open.get() {
+                                close_menu();
+                            } else {
+                                menu_open.set(true);
+                            }
+                        }
+                        title="Menu"
                     >
                         {icon::menu()}
-                    </IconButton>
+                    </button>
                     {move || {
-                        if menu_open.get() {
-                            view! {
-                                <>
-                                    <div
-                                        class="fixed inset-0 z-40"
-                                        on:click=move |_| close_menu()
-                                    ></div>
-                                    <div class=menu_dropdown_class>
-                                        // ── File ─────────────────────────────
-                                        <div
-                                            class="relative"
-                                            on:mouseenter=move |_| file_hover.set(true)
-                                            on:mouseleave=move |_| file_hover.set(false)
-                                        >
-                                            <button class=styles::MENU_ITEM>
-                                                <span>"File"</span>
-                                                {icon::chevron_right()}
-                                            </button>
-                                            <Dropdown
-                                                show=show_file
-                                                on_mouseenter=Rc::new({
-                                                    let s = file_sub_hover;
-                                                    move || s.set(true)
-                                                })
-                                                on_mouseleave=Rc::new({
-                                                    let s = file_sub_hover;
-                                                    move || s.set(false)
-                                                })
-                                                items=file_items.clone()
-                                            />
-                                        </div>
-
-                                        // ── Tools ────────────────────────────
-                                        <div
-                                            class="relative"
-                                            on:mouseenter=move |_| tools_hover.set(true)
-                                            on:mouseleave=move |_| tools_hover.set(false)
-                                        >
-                                            <button class=styles::MENU_ITEM>
-                                                <span>"Tools"</span>
-                                                {icon::chevron_right()}
-                                            </button>
-                                            <Dropdown
-                                                show=show_tools
-                                                on_mouseenter=Rc::new({
-                                                    let s = tools_sub_hover;
-                                                    move || s.set(true)
-                                                })
-                                                on_mouseleave=Rc::new({
-                                                    let s = tools_sub_hover;
-                                                    move || s.set(false)
-                                                })
-                                                items=tools_items.clone()
-                                            />
-                                        </div>
-
-                                        // ── Import ───────────────────────────
-                                        <div
-                                            class="relative"
-                                            on:mouseenter=move |_| import_hover.set(true)
-                                            on:mouseleave=move |_| import_hover.set(false)
-                                        >
-                                            <button class=styles::MENU_ITEM>
-                                                <span>"Import"</span>
-                                                {icon::chevron_right()}
-                                            </button>
-                                            <Dropdown
-                                                show=show_import
-                                                on_mouseenter=Rc::new({
-                                                    let s = import_sub_hover;
-                                                    move || s.set(true)
-                                                })
-                                                on_mouseleave=Rc::new({
-                                                    let s = import_sub_hover;
-                                                    move || s.set(false)
-                                                })
-                                                items=import_items.clone()
-                                            />
-                                        </div>
-
-                                        // ── Export ───────────────────────────
-                                        <div
-                                            class="relative"
-                                            on:mouseenter=move |_| export_hover.set(true)
-                                            on:mouseleave=move |_| export_hover.set(false)
-                                        >
-                                            <button class=styles::MENU_ITEM>
-                                                <span>"Export"</span>
-                                                {icon::chevron_right()}
-                                            </button>
-                                            <Dropdown
-                                                show=show_export
-                                                on_mouseenter=Rc::new({
-                                                    let s = export_sub_hover;
-                                                    move || s.set(true)
-                                                })
-                                                on_mouseleave=Rc::new({
-                                                    let s = export_sub_hover;
-                                                    move || s.set(false)
-                                                })
-                                                items=export_items.clone()
-                                            />
-                                        </div>
-
-                                        // ── Help ─────────────────────────────
-                                        <button
-                                            class=styles::MENU_ITEM
-                                            on:click=move |_| {
-                                                close_menu();
-                                                shortcuts_open.set(true);
-                                            }
-                                        >
-                                            <span>"Help"</span>
-                                        </button>
-                                    </div>
-                                </>
-                            }
-                                .into_view()
-                        } else {
-                            view! {}.into_view()
+                        if !menu_open.get() {
+                            return view! {}.into_view();
                         }
+                        view! {
+                            <>
+                                <div
+                                    class="fixed inset-0 z-40"
+                                    on:click=move |_| close_menu()
+                                ></div>
+                                <div class=menu_dropdown_class>
+                                    {file_sub.render("File", file_items.clone())}
+                                    {tools_sub.render("Tools", tools_items.clone())}
+                                    {import_sub.render("Import", import_items.clone())}
+                                    {export_sub.render("Export", export_items.clone())}
+                                    <button
+                                        class=styles::MENU_ITEM
+                                        on:click=move |_| {
+                                            close_menu();
+                                            shortcuts_open.set(true);
+                                        }
+                                    >
+                                        <span>"Help"</span>
+                                    </button>
+                                </div>
+                            </>
+                        }
+                        .into_view()
                     }}
                 </div>
             </div>
