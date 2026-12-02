@@ -1,0 +1,345 @@
+use crate::canvas::settings::CanvasSettings;
+use crate::document::{DocContext, PendingAction, RequestAction};
+use crate::skea;
+use crate::tauri_bridge;
+use crate::ui::settings::{set_active_save_dir, settings_from_toml, settings_to_toml};
+use crate::ui::{file_ops, notify, PanelZone};
+use leptos::*;
+use std::rc::Rc;
+use std::time::Duration;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
+
+/// Update the window title on both targets: `document.title` for the browser,
+/// and the native window through Tauri (which does not track document.title).
+fn update_window_title(title: &str) {
+    if let Some(document) = web_sys::window().and_then(|window| window.document()) {
+        document.set_title(title);
+    }
+    if tauri_bridge::is_tauri() {
+        tauri_bridge::set_window_title(title);
+    }
+}
+
+/// Apply parsed settings TOML to reactive state and panel zones.
+fn apply_loaded_settings(
+    content: &str,
+    settings: RwSignal<CanvasSettings>,
+    save_dir: RwSignal<Option<String>>,
+    tools_zone: RwSignal<PanelZone>,
+    shapes_zone: RwSignal<PanelZone>,
+    toolbar_zone: RwSignal<PanelZone>,
+) {
+    if let Some((loaded_settings, loaded_dir)) = settings_from_toml(content) {
+        settings.set(loaded_settings);
+        save_dir.set(loaded_dir.clone());
+        set_active_save_dir(loaded_dir);
+        tools_zone.set(loaded_settings.tools_zone);
+        shapes_zone.set(loaded_settings.shapes_zone);
+        toolbar_zone.set(loaded_settings.toolbar_zone);
+    }
+}
+
+/// Wire Tauri close-requested / single-instance open-file listeners, or browser `beforeunload`.
+pub fn register_close_and_open_guards(
+    is_tauri: bool,
+    doc: DocContext,
+    request_action: RequestAction,
+    on_text_commit: RwSignal<Option<Rc<dyn Fn()>>>,
+    main_menu_open: RwSignal<bool>,
+) {
+    if is_tauri {
+        let request = request_action.clone();
+        tauri_bridge::on_close_requested(move || {
+            if let Some(commit) = on_text_commit.get_untracked() {
+                commit();
+            }
+            request(PendingAction {
+                label: "close Inskea",
+                run: Rc::new(tauri_bridge::close_window),
+            });
+        });
+
+        let open_file: Rc<dyn Fn(String)> = {
+            let doc = doc.clone();
+            let request = request_action.clone();
+            Rc::new(move |path: String| {
+                let doc = doc.clone();
+                request(PendingAction {
+                    label: "open another drawing",
+                    run: Rc::new(move || {
+                        main_menu_open.set(false);
+                        file_ops::open_path(doc.clone(), path.clone());
+                    }),
+                });
+            })
+        };
+        tauri_bridge::on_open_file(move |path| open_file(path));
+    } else if let Some(window) = web_sys::window() {
+        let handler = wasm_bindgen::closure::Closure::wrap(Box::new(
+            move |event: web_sys::BeforeUnloadEvent| {
+                if let Some(commit) = on_text_commit.get_untracked() {
+                    commit();
+                }
+                if doc.is_dirty_now() {
+                    event.prevent_default();
+                    event.set_return_value("You have unsaved changes.");
+                }
+            },
+        ) as Box<dyn FnMut(_)>);
+        let _ = window
+            .add_event_listener_with_callback("beforeunload", handler.as_ref().unchecked_ref());
+        handler.forget();
+    }
+}
+
+/// Keep the window title synchronized with the active filename and dirty state,
+/// and debounce dirty-flag recomputation after scene edits.
+pub fn register_window_title_and_dirty_check(doc: DocContext) {
+    let saved_path = doc.saved_path;
+    let dirty = doc.dirty;
+    let scene = doc.scene;
+
+    create_effect(move |_| {
+        let is_dirty = dirty.get();
+        let name = saved_path
+            .get()
+            .as_deref()
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        let title = format!("{name}{} - Inskea", if is_dirty { " *" } else { "" });
+        update_window_title(&title);
+    });
+
+    let dirty_generation = create_rw_signal(0_u64);
+    create_effect(move |_| {
+        scene.with(|_| ());
+        let generation = dirty_generation.get_untracked().wrapping_add(1);
+        dirty_generation.set(generation);
+        let doc = doc.clone();
+        set_timeout(
+            move || {
+                if dirty_generation.get_untracked() == generation {
+                    dirty.set(doc.is_dirty_now());
+                }
+            },
+            Duration::from_millis(250),
+        );
+    });
+}
+
+/// Load settings on startup, install desktop fonts / open CLI file or home menu,
+/// recover browser autosave, and persist settings + theme changes.
+#[allow(clippy::too_many_arguments)]
+pub fn register_settings_and_startup(
+    is_tauri: bool,
+    doc: DocContext,
+    request_action: RequestAction,
+    settings: RwSignal<CanvasSettings>,
+    save_dir: RwSignal<Option<String>>,
+    tools_zone: RwSignal<PanelZone>,
+    shapes_zone: RwSignal<PanelZone>,
+    toolbar_zone: RwSignal<PanelZone>,
+    main_menu_open: RwSignal<bool>,
+) -> RwSignal<bool> {
+    let initialized = create_rw_signal(false);
+
+    if is_tauri {
+        crate::fonts::ensure_fonts_installed();
+        let doc_start = doc.clone();
+        spawn_local(async move {
+            if let Ok(content) = tauri_bridge::load_settings().await {
+                apply_loaded_settings(
+                    &content,
+                    settings,
+                    save_dir,
+                    tools_zone,
+                    shapes_zone,
+                    toolbar_zone,
+                );
+            }
+            if let Some(path) = tauri_bridge::startup_file().await {
+                request_action(PendingAction {
+                    label: "open another drawing",
+                    run: Rc::new(move || {
+                        main_menu_open.set(false);
+                        file_ops::open_path(doc_start.clone(), path.clone());
+                    }),
+                });
+            } else if settings.get_untracked().open_home_on_start {
+                main_menu_open.set(true);
+            }
+            initialized.set(true);
+        });
+    } else {
+        if let Some(content) = crate::storage::load_settings() {
+            apply_loaded_settings(
+                &content,
+                settings,
+                save_dir,
+                tools_zone,
+                shapes_zone,
+                toolbar_zone,
+            );
+        }
+        initialized.set(true);
+    }
+
+    // Recover the browser autosave, if one exists and autosave is enabled.
+    if !is_tauri && settings.get_untracked().autosave {
+        if let Some(content) = crate::storage::load_autosave() {
+            if let Ok(restored) = skea::load_from_str(&content) {
+                if !restored.is_empty() {
+                    doc.restore(restored);
+                    notify::info(doc.notifications, "Restored the autosaved drawing.");
+                }
+            }
+        }
+    }
+
+    // Persist settings whenever they change after startup.
+    create_effect(move |_| {
+        let s = settings.get();
+        let dir = save_dir.get();
+        set_active_save_dir(dir.clone());
+        if initialized.get() {
+            let content = settings_to_toml(&s, dir.as_deref());
+            if is_tauri {
+                spawn_local(async move {
+                    let _ = tauri_bridge::save_settings(&content).await;
+                });
+            } else {
+                crate::storage::save_settings(&content);
+            }
+        }
+    });
+
+    // Keep `data-theme` synced on `<html>` so body and fixed overlays inherit it.
+    create_effect(move |_| {
+        let theme = settings.with(|s| s.theme);
+        if let Some(root) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.document_element())
+        {
+            let _ = root.set_attribute("data-theme", theme.attr());
+        }
+    });
+
+    initialized
+}
+
+/// Debounced autosave effect: writes to the active `.skea` path on desktop
+/// (prompting once if untitled) or to browser `localStorage`.
+pub fn register_autosave(is_tauri: bool, doc: DocContext, settings: RwSignal<CanvasSettings>) {
+    let scene = doc.scene;
+    let saved_path = doc.saved_path;
+    let autosave_generation = create_rw_signal(0_u64);
+    let autosave_prompted = create_rw_signal(false);
+    let autosave_was_on = create_rw_signal(false);
+
+    create_effect(move |_| {
+        scene.with(|_| ());
+        saved_path.with(|_| ());
+        if saved_path.get_untracked().is_some() {
+            autosave_prompted.set(false);
+        }
+        let autosave_on = settings.get().autosave;
+        if autosave_on && !autosave_was_on.get_untracked() {
+            autosave_prompted.set(false);
+            if is_tauri {
+                let path_opt = saved_path.get_untracked();
+                let doc = doc.clone();
+                let notifications = doc.notifications;
+                spawn_local(async move {
+                    let file_exists = match path_opt.as_deref() {
+                        Some(p) => tauri_bridge::file_exists(p).await,
+                        None => false,
+                    };
+                    if !file_exists {
+                        file_ops::file_save_with(
+                            doc.clone(),
+                            Rc::new(move |saved| {
+                                if !saved {
+                                    settings.update(|s| s.autosave = false);
+                                    notify::error(
+                                        notifications,
+                                        "Autosave could not save this drawing.",
+                                    );
+                                }
+                            }),
+                        );
+                    }
+                });
+            }
+        }
+        autosave_was_on.set(autosave_on);
+        if !autosave_on {
+            return;
+        }
+        let generation = autosave_generation.get_untracked().wrapping_add(1);
+        autosave_generation.set(generation);
+        let doc = doc.clone();
+        set_timeout(
+            move || {
+                if autosave_generation.get_untracked() != generation || !doc.is_dirty_now() {
+                    return;
+                }
+                let saved = doc.scene.get_untracked();
+                let content = match skea::save_to_string(&saved) {
+                    Ok(content) => content,
+                    Err(e) => {
+                        notify::error(doc.notifications, format!("Could not autosave: {e}"));
+                        return;
+                    }
+                };
+                if !is_tauri {
+                    if crate::storage::save_autosave(&content) {
+                        doc.mark_saved(None, saved);
+                        notify::info(doc.notifications, "Autosaved");
+                    } else {
+                        notify::error(doc.notifications, "Could not autosave to browser storage.");
+                    }
+                    return;
+                }
+                let Some(path) = saved_path.get_untracked() else {
+                    if !autosave_prompted.get_untracked() {
+                        autosave_prompted.set(true);
+                        let notifications = doc.notifications;
+                        file_ops::file_save_with(
+                            doc.clone(),
+                            Rc::new(move |saved| {
+                                if !saved {
+                                    settings.update(|s| s.autosave = false);
+                                    notify::error(
+                                        notifications,
+                                        "Autosave could not save this drawing.",
+                                    );
+                                }
+                            }),
+                        );
+                    }
+                    return;
+                };
+                let notifications = doc.notifications;
+                let generation = doc.generation_now();
+                let path_before = doc.path_now();
+                spawn_local(async move {
+                    match tauri_bridge::save_skea(&path, &content).await {
+                        Ok(()) => {
+                            doc.mark_saved_for(generation, path_before, Some(path), saved);
+                            notify::info(notifications, "Autosaved");
+                        }
+                        Err(e) => {
+                            if doc.generation_now() == generation && doc.path_now() == path_before {
+                                notify::error(notifications, format!("Could not autosave: {e}"));
+                            }
+                        }
+                    }
+                });
+            },
+            Duration::from_millis(800),
+        );
+    });
+}
