@@ -21,7 +21,30 @@ pub struct CanvasFileEntry {
     pub name: String,
     pub size_bytes: u64,
     pub modified_ms: u64,
-    pub content: String,
+    pub element_count: usize,
+}
+
+#[derive(Deserialize)]
+struct SkeaSceneCount {
+    #[serde(default)]
+    elements: Vec<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct SkeaCountProbe {
+    scene: SkeaSceneCount,
+}
+
+/// Stream-count elements in a `.skea` file without allocating element payloads
+/// (such as embedded base64 images or freehand point arrays).
+fn count_skea_elements(path: &Path) -> usize {
+    let Ok(file) = fs::File::open(path) else {
+        return 0;
+    };
+    let reader = std::io::BufReader::new(file);
+    serde_json::from_reader::<_, SkeaCountProbe>(reader)
+        .map(|probe| probe.scene.elements.len())
+        .unwrap_or(0)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,9 +205,7 @@ pub async fn list_canvases(
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            let Ok(content) = fs::read_to_string(&path) else {
-                continue;
-            };
+            let element_count = count_skea_elements(&path);
             let modified_ms = meta
                 .modified()
                 .ok()
@@ -201,7 +222,7 @@ pub async fn list_canvases(
                 name,
                 size_bytes: meta.len(),
                 modified_ms,
-                content,
+                element_count,
             });
         }
         items.sort_by(|a, b| {
@@ -440,5 +461,20 @@ mod tests {
             store.custom_previews.get("/tmp/b.skea").map(String::as_str),
             Some("/tmp/cover.png")
         );
+    }
+
+    #[test]
+    fn counts_elements_from_skea_without_full_decode() {
+        let dir = std::env::temp_dir().join(format!("inskea-count-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.skea");
+        std::fs::write(
+            &path,
+            r#"{"format_version":12,"scene":{"elements":[{"type":"Rectangle"},{"type":"Text"}]}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(count_skea_elements(&path), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

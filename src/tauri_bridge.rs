@@ -285,14 +285,19 @@ pub async fn save_file(path: &str, content: &str) -> Result<(), String> {
     invoke_unit("save_file", &Args { path, content }).await
 }
 
-/// Save binary data to a file at the given path.
+/// Save binary data to a file at the given path (base64-encoded to avoid
+/// per-byte JSON number array expansion over IPC).
 pub async fn save_file_binary(path: &str, data: &[u8]) -> Result<(), String> {
+    use base64::Engine;
+
     #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
     struct Args<'a> {
         path: &'a str,
-        data: &'a [u8],
+        data_base64: String,
     }
-    invoke_unit("save_file_binary", &Args { path, data }).await
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(data);
+    invoke_unit("save_file_binary", &Args { path, data_base64 }).await
 }
 
 /// Append the `.skea` extension unless the path already has it.
@@ -506,7 +511,7 @@ pub struct CanvasFileEntry {
     pub name: String,
     pub size_bytes: u64,
     pub modified_ms: u64,
-    pub content: String,
+    pub element_count: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]

@@ -138,10 +138,15 @@ pub async fn save_file(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn save_file_binary(path: String, data: Vec<u8>) -> Result<(), String> {
+pub async fn save_file_binary(path: String, data_base64: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine;
+
         let path = validate_file_path(&path)?;
-        write_atomic(&path, &data)
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data_base64.as_bytes())
+            .map_err(|e| format!("invalid binary payload: {e}"))?;
+        write_atomic(&path, &bytes)
     })
     .await
     .map_err(|e| format!("save task failed: {e}"))?

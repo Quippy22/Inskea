@@ -4,7 +4,6 @@
 
 use crate::canvas::settings::{CanvasSettings, Theme};
 use crate::document::{DocContext, PendingAction, RequestAction};
-use crate::model::Scene;
 use crate::skea;
 use crate::tauri_bridge::{self, CanvasFileEntry, CanvasMetadataStore};
 use crate::ui::components::{IconButton, LogoAnimation, SegmentedControl};
@@ -268,7 +267,7 @@ impl MainMenuContext {
 
             match files_res {
                 Ok(raw_entries) => {
-                    let (cards, scenes) = build_cards_and_scenes(raw_entries, &meta);
+                    let cards = build_sorted_cards(raw_entries, &meta);
                     let theme = ctx.settings.get_untracked().theme;
                     if ctx.selected_path.with_untracked(|sel| {
                         sel.as_ref()
@@ -278,7 +277,7 @@ impl MainMenuContext {
                     }
                     ctx.entries.set(cards.clone());
                     ctx.loading.set(false);
-                    ctx.populate_thumbnails(cards, scenes, theme, gen);
+                    ctx.populate_thumbnails(cards, theme, gen);
                 }
                 Err(err) => {
                     ctx.loading.set(false);
@@ -291,13 +290,7 @@ impl MainMenuContext {
         });
     }
 
-    fn populate_thumbnails(
-        &self,
-        cards: Vec<CanvasCardData>,
-        mut scenes: HashMap<String, Scene>,
-        theme: Theme,
-        gen: u64,
-    ) {
+    fn populate_thumbnails(&self, cards: Vec<CanvasCardData>, theme: Theme, gen: u64) {
         let thumbnails = self.thumbnails;
         let failed_thumbs = self.failed_thumbs;
         let refresh_gen = self.refresh_gen;
@@ -361,7 +354,16 @@ impl MainMenuContext {
                 if !is_current() {
                     return;
                 }
-                let Some(scene) = scenes.remove(&card.path) else {
+                let Ok(raw_content) = tauri_bridge::load_skea(&card.path).await else {
+                    failed_thumbs.update(|set| {
+                        set.insert(card.path.clone());
+                    });
+                    continue;
+                };
+                if !is_current() {
+                    return;
+                }
+                let Ok(scene) = skea::load_from_str(&raw_content) else {
                     failed_thumbs.update(|set| {
                         set.insert(card.path.clone());
                     });
@@ -707,25 +709,15 @@ impl MainMenuContext {
 
 // ── Pure Metadata, Sorting & Formatting Helpers ────────────────────────────
 
-fn build_cards_and_scenes(
+pub fn build_sorted_cards(
     entries: Vec<CanvasFileEntry>,
     meta: &CanvasMetadataStore,
-) -> (Vec<CanvasCardData>, HashMap<String, Scene>) {
-    let mut scenes = HashMap::new();
+) -> Vec<CanvasCardData> {
+    let pinned_set: HashSet<&str> = meta.pinned.iter().map(String::as_str).collect();
     let mut cards: Vec<CanvasCardData> = entries
         .into_iter()
         .map(|entry| {
-            let element_count = match skea::load_from_str(&entry.content) {
-                Ok(scene) => {
-                    let count = scene.element_count();
-                    if count > 0 {
-                        scenes.insert(entry.path.clone(), scene);
-                    }
-                    count
-                }
-                Err(_) => 0,
-            };
-            let pinned = meta.pinned.iter().any(|p| p == &entry.path);
+            let pinned = pinned_set.contains(entry.path.as_str());
             let last_opened_ms = meta.last_opened_ms.get(&entry.path).copied();
             let custom_preview_path = meta.custom_previews.get(&entry.path).cloned();
             CanvasCardData {
@@ -734,21 +726,14 @@ fn build_cards_and_scenes(
                 size_bytes: entry.size_bytes,
                 modified_ms: entry.modified_ms,
                 last_opened_ms,
-                element_count,
+                element_count: entry.element_count,
                 pinned,
                 custom_preview_path,
             }
         })
         .collect();
     sort_cards(&mut cards);
-    (cards, scenes)
-}
-
-pub fn build_sorted_cards(
-    entries: Vec<CanvasFileEntry>,
-    meta: &CanvasMetadataStore,
-) -> Vec<CanvasCardData> {
-    build_cards_and_scenes(entries, meta).0
+    cards
 }
 
 pub fn sort_cards(cards: &mut [CanvasCardData]) {
@@ -1680,21 +1665,21 @@ mod tests {
                 name: "older-pinned".into(),
                 size_bytes: 100,
                 modified_ms: 1000,
-                content: String::new(),
+                element_count: 3,
             },
             CanvasFileEntry {
                 path: "/dir/modified-mid.skea".into(),
                 name: "modified-mid".into(),
                 size_bytes: 200,
                 modified_ms: 3000,
-                content: String::new(),
+                element_count: 1,
             },
             CanvasFileEntry {
                 path: "/dir/opened-latest.skea".into(),
                 name: "opened-latest".into(),
                 size_bytes: 300,
                 modified_ms: 2000,
-                content: String::new(),
+                element_count: 0,
             },
         ];
 
