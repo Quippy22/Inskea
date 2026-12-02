@@ -28,7 +28,6 @@ pub struct FramesContext {
     pub viewport: RwSignal<Viewport>,
     pub canvas_mode: RwSignal<CanvasMode>,
     pub selected_tool: RwSignal<Tool>,
-    pub eraser_active: RwSignal<bool>,
     pub push_snapshot: Rc<dyn Fn()>,
     pub notifications: Notifications,
     pub settings: RwSignal<CanvasSettings>,
@@ -198,7 +197,6 @@ impl FramesContext {
         self.menu.set(None);
         self.selected_tool.set(Tool::Frame);
         self.canvas_mode.set(CanvasMode::Draw);
-        self.eraser_active.set(false);
     }
 }
 

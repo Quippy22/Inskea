@@ -21,7 +21,6 @@ use std::rc::Rc;
 pub fn Dock(
     selected_tool: RwSignal<Tool>,
     canvas_mode: RwSignal<CanvasMode>,
-    eraser_active: RwSignal<bool>,
     #[prop(default = create_rw_signal(PanelZone::Left))] zone: RwSignal<PanelZone>,
     #[prop(default = Signal::derive(|| PanelZone::Left))] shapes_zone: Signal<PanelZone>,
     #[prop(default = Signal::derive(|| PanelZone::Top))] toolbar_zone: Signal<PanelZone>,
@@ -33,16 +32,16 @@ pub fn Dock(
     let select_tool = move |tool: Tool| {
         selected_tool.set(tool);
         canvas_mode.set(CanvasMode::Draw);
-        eraser_active.set(false);
     };
 
-    let eraser_on =
-        Signal::derive(move || eraser_active.get() || canvas_mode.get() == CanvasMode::Erase);
+    let eraser_on = Signal::derive(move || canvas_mode.get() == CanvasMode::Erase);
 
     let toggle_eraser = move |_| {
-        let on = eraser_on.get_untracked();
-        eraser_active.set(!on);
-        canvas_mode.set(CanvasMode::Draw);
+        if canvas_mode.get_untracked() == CanvasMode::Erase {
+            canvas_mode.set(CanvasMode::Draw);
+        } else {
+            canvas_mode.set(CanvasMode::Erase);
+        }
     };
 
     let tool_class = move |tool: Tool| -> &'static str {

@@ -2,7 +2,6 @@ use crate::canvas::settings::CanvasSettings;
 use crate::canvas::smart_guides::{GuideBox, SmartGuideState};
 use crate::model::interaction::GuideFrame;
 use crate::model::resize::ResizeHandle;
-use crate::model::Color;
 use crate::model::{
     ChartStyle, ConnectionEnd, ConnectorVariant, Element, ElementId, ElementStyle, FrameStyle,
     GroupId, LineStyle, Point, Rect, Scene,
@@ -124,6 +123,14 @@ impl TextEditState {
             textarea_ref: create_node_ref(),
         }
     }
+
+    /// Open the inline text editor for `id` with its initial `text`.
+    pub fn begin(&self, id: ElementId, embedded: bool, is_new: bool, text: String) {
+        self.editing_embedded.set(embedded);
+        self.editing_new.set(is_new);
+        self.edit_text.set(text);
+        self.editing_id.set(Some(id));
+    }
 }
 
 pub type CropExportCallback = Rc<dyn Fn(Rect)>;
@@ -135,8 +142,6 @@ pub struct DrawingState {
     pub anchor: (f64, f64),
     /// Which tool is being used.
     pub tool: Tool,
-    /// Colour to apply to the new element.
-    pub color: Color,
     /// The element already placed in the scene by this draw, if any
     /// (only Freehand creates its element on pointer-down).
     pub element_id: Option<ElementId>,
@@ -176,7 +181,10 @@ pub struct CanvasState {
 }
 
 impl CanvasState {
-    pub fn new() -> Self {
+    pub fn new(
+        selected_ids: RwSignal<Vec<ElementId>>,
+        chart_editing_id: RwSignal<Option<ElementId>>,
+    ) -> Self {
         Self {
             screen_size: create_rw_signal(Point::new(0.0, 0.0)),
             svg_ref: create_node_ref(),
@@ -187,12 +195,12 @@ impl CanvasState {
             temporary_pan: create_rw_signal(false),
             select_anchor: create_rw_signal(None),
             erasing: create_rw_signal(false),
-            selected_ids: create_rw_signal(Vec::new()),
+            selected_ids,
             group_editing: create_rw_signal(None),
             cursor_style: create_rw_signal("default".to_string()),
             drag: DragState::new(),
             text_edit: TextEditState::new(),
-            chart_editing_id: create_rw_signal(None),
+            chart_editing_id,
             active_touches: create_rw_signal(Vec::new()),
             touch_pinching: create_rw_signal(false),
             last_touch_pinch: create_rw_signal(None),
@@ -210,10 +218,8 @@ pub struct CanvasInputs {
     pub cursor_world: RwSignal<Point>,
     pub viewport: RwSignal<super::viewport::Viewport>,
     pub selected_tool: RwSignal<Tool>,
-    pub selected_color: RwSignal<Color>,
     pub canvas_mode: RwSignal<CanvasMode>,
     pub scene: RwSignal<Scene>,
-    pub eraser_active: RwSignal<bool>,
     pub settings: RwSignal<CanvasSettings>,
     /// Suppresses the canvas centre marker while the opening screen is shown.
     pub hide_center: RwSignal<bool>,

@@ -31,7 +31,6 @@ pub fn ToolBar<F1, F2>(
     viewport: RwSignal<Viewport>,
     canvas_mode: RwSignal<CanvasMode>,
     selected_tool: RwSignal<crate::ui::dock::Tool>,
-    eraser_active: RwSignal<bool>,
     on_undo: F1,
     on_redo: F2,
     can_undo: Signal<bool>,
@@ -552,7 +551,6 @@ where
                     close();
                     selected_tool.set(crate::ui::dock::Tool::Frame);
                     canvas_mode.set(CanvasMode::Draw);
-                    eraser_active.set(false);
                 }
             }),
         },

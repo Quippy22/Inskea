@@ -63,12 +63,10 @@ pub fn App() -> impl IntoView {
     let viewport = create_rw_signal(Viewport::default());
 
     let selected_tool = create_rw_signal(Tool::Rectangle);
-    let selected_color = create_rw_signal(Color::new(Color::WHITE));
     let canvas_mode = create_rw_signal(CanvasMode::Select);
 
     let scene = create_rw_signal(Scene::new());
     let selected_ids = create_rw_signal(Vec::<ElementId>::new());
-    let eraser_active = create_rw_signal(false);
     let shortcuts_open = create_rw_signal(false);
     let theme_open = create_rw_signal(false);
     let whats_new_open = create_rw_signal(false);
@@ -392,7 +390,6 @@ pub fn App() -> impl IntoView {
         viewport,
         canvas_mode,
         selected_tool,
-        eraser_active,
         push_snapshot: push_snapshot.clone(),
         notifications,
         settings,
@@ -434,7 +431,7 @@ pub fn App() -> impl IntoView {
 
     // ── Default style for new shapes (draw-mode panel changes) ────────────
     let default_style = create_rw_signal(ElementStyle {
-        stroke_color: selected_color.get_untracked(),
+        stroke_color: Color::new(Color::WHITE),
         ..Default::default()
     });
     let default_line_style = create_rw_signal(LineStyle::default());
@@ -944,7 +941,6 @@ pub fn App() -> impl IntoView {
     let ctx = HotkeysContext {
         canvas_mode,
         selected_tool,
-        eraser_active,
         doc: doc.clone(),
         main_menu: main_menu.clone(),
         clipboard,
@@ -1205,7 +1201,7 @@ pub fn App() -> impl IntoView {
         if mode == CanvasMode::Select && !selected_ids.get().is_empty() {
             return true;
         }
-        if mode == CanvasMode::Draw && !eraser_active.get() {
+        if mode == CanvasMode::Draw {
             return true;
         }
         false
@@ -1220,10 +1216,8 @@ pub fn App() -> impl IntoView {
                     cursor_world,
                     viewport,
                     selected_tool,
-                    selected_color,
                     canvas_mode,
                     scene,
-                    eraser_active,
                     settings,
                     hide_center: doc.show_welcome,
                     push_snapshot: push_snapshot.clone(),
@@ -1251,7 +1245,6 @@ pub fn App() -> impl IntoView {
                 viewport=viewport
                 canvas_mode=canvas_mode
                 selected_tool=selected_tool
-                eraser_active=eraser_active
                 on_undo=do_undo
                 on_redo=do_redo
                 can_undo=can_undo
@@ -1275,7 +1268,6 @@ pub fn App() -> impl IntoView {
             <Dock
                 selected_tool=selected_tool
                 canvas_mode=canvas_mode
-                eraser_active=eraser_active
                 zone=tools_zone
                 shapes_zone=shapes_zone.into()
                 toolbar_zone=toolbar_zone.into()

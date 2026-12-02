@@ -9,7 +9,7 @@ use crate::canvas::state::{CanvasInputs, CanvasState, DragOperation};
 use crate::model::elements::connector::{self, ConnectionEnd, RouteHandle, SNAP_SCREEN_PX};
 use crate::model::elements::path::segment_midpoint;
 use crate::model::elements::{
-    Bounds, Connector, ConnectorVariant, CurveMode, HitTest, Offset, PathPoints, Resize, Rotate,
+    Bounds, Connector, ConnectorVariant, CurveMode, HitTest, PathPoints, Resize, Rotate,
 };
 use crate::model::interaction::{
     guide_bounds, guide_frame, guide_union_bounds, guide_union_frame, visual_bounds, GuideFrame,
@@ -21,6 +21,77 @@ use crate::model::selection::{expand_ids, normalize_ids, toggle_ids};
 use crate::model::{Element, ElementId, Point, Rect, Scene};
 use crate::util::snap_value;
 use leptos::{ev, SignalGet, SignalSet, SignalUpdate, *};
+
+fn point_hits_embedded_label(element: &Element, world: Point) -> bool {
+    let Some(layout) = crate::model::elements::embedded_text::layout_for_element(element) else {
+        return false;
+    };
+    let local = Point::unrotate(world, layout.center.x, layout.center.y, layout.rotation);
+    (local.x - layout.center.x).abs() <= layout.width / 2.0 + CLICK_MARGIN
+        && (local.y - layout.center.y).abs() <= layout.height / 2.0 + CLICK_MARGIN
+}
+
+/// Try opening the text or chart editor on `element`. When `already_selected` is true,
+/// any double-click on a shape supporting embedded text creates/opens its label;
+/// otherwise, an existing embedded label must be clicked directly.
+fn try_open_element_editor(
+    element: &Element,
+    world: Point,
+    already_selected: bool,
+    st: &mut CanvasState,
+) -> bool {
+    let id = element.id();
+    match element {
+        Element::Text(text_elem) => {
+            st.text_edit
+                .begin(id, false, false, text_elem.wrapped.raw.to_string());
+            if !already_selected {
+                st.selected_ids.set(vec![id]);
+            }
+            true
+        }
+        Element::Chart(_) => {
+            if let Some(label) = element.data().embedded_text.as_ref() {
+                if point_hits_embedded_label(element, world) {
+                    st.text_edit
+                        .begin(id, true, false, label.wrapped.raw.to_string());
+                    if !already_selected {
+                        st.selected_ids.set(vec![id]);
+                    }
+                    return true;
+                }
+            }
+            st.selected_ids.set(vec![id]);
+            st.chart_editing_id.set(Some(id));
+            true
+        }
+        element if element.supports_embedded_text() => {
+            if already_selected {
+                let text = element
+                    .data()
+                    .embedded_text
+                    .as_ref()
+                    .map(|l| l.wrapped.raw.to_string())
+                    .unwrap_or_default();
+                let is_new = element.data().embedded_text.is_none();
+                st.text_edit.begin(id, true, is_new, text);
+                true
+            } else {
+                let Some(label) = element.data().embedded_text.as_ref() else {
+                    return false;
+                };
+                if !point_hits_embedded_label(element, world) {
+                    return false;
+                }
+                st.text_edit
+                    .begin(id, true, false, label.wrapped.raw.to_string());
+                st.selected_ids.set(vec![id]);
+                true
+            }
+        }
+        _ => false,
+    }
+}
 
 /// Enter text-edit mode on double-click of a Text element or embedded text on a shape.
 #[inline]
@@ -36,65 +107,12 @@ pub(crate) fn handle_text_double_click(
 
     // If an element is already selected (e.g. from the first click), check if double-click hits it.
     let selected_ids = st.selected_ids.get_untracked();
-    if selected_ids.len() == 1 {
-        let single_id = selected_ids[0];
-        let single_el = props.scene.with(|s| s.element_by_id(single_id));
-        if let Some(element) = single_el {
-            if element.hit_test(world, CLICK_MARGIN) {
-                match &element {
-                    Element::Text(text_elem) => {
-                        st.text_edit.editing_embedded.set(false);
-                        st.text_edit.editing_new.set(false);
-                        st.text_edit
-                            .edit_text
-                            .set(text_elem.wrapped.raw.to_string());
-                        st.text_edit.editing_id.set(Some(single_id));
-                        return true;
-                    }
-                    Element::Chart(_) => {
-                        if let Some(label) = element.data().embedded_text.as_ref() {
-                            if let Some(layout) =
-                                crate::model::elements::embedded_text::layout_for_element(&element)
-                            {
-                                let local = Point::unrotate(
-                                    world,
-                                    layout.center.x,
-                                    layout.center.y,
-                                    layout.rotation,
-                                );
-                                if (local.x - layout.center.x).abs()
-                                    <= layout.width / 2.0 + CLICK_MARGIN
-                                    && (local.y - layout.center.y).abs()
-                                        <= layout.height / 2.0 + CLICK_MARGIN
-                                {
-                                    st.text_edit.editing_embedded.set(true);
-                                    st.text_edit.editing_new.set(false);
-                                    st.text_edit.edit_text.set(label.wrapped.raw.to_string());
-                                    st.text_edit.editing_id.set(Some(single_id));
-                                    return true;
-                                }
-                            }
-                        }
-                        st.selected_ids.set(vec![single_id]);
-                        st.chart_editing_id.set(Some(single_id));
-                        return true;
-                    }
-                    element if element.supports_embedded_text() => {
-                        let text = element
-                            .data()
-                            .embedded_text
-                            .as_ref()
-                            .map(|l| l.wrapped.raw.to_string())
-                            .unwrap_or_default();
-                        let already_has = element.data().embedded_text.is_some();
-                        st.text_edit.editing_embedded.set(true);
-                        st.text_edit.editing_new.set(!already_has);
-                        st.text_edit.edit_text.set(text);
-                        st.text_edit.editing_id.set(Some(single_id));
-                        return true;
-                    }
-                    _ => {}
-                }
+    if let [single_id] = selected_ids[..] {
+        if let Some(element) = props.scene.with(|s| s.element_by_id(single_id)) {
+            if element.hit_test(world, CLICK_MARGIN)
+                && try_open_element_editor(&element, world, true, st)
+            {
+                return true;
             }
         }
     }
@@ -105,64 +123,7 @@ pub(crate) fn handle_text_double_click(
     }) else {
         return false;
     };
-    let id = element.id();
-    match &element {
-        Element::Text(text_elem) => {
-            st.text_edit.editing_embedded.set(false);
-            st.text_edit.editing_new.set(false);
-            st.text_edit
-                .edit_text
-                .set(text_elem.wrapped.raw.to_string());
-            st.text_edit.editing_id.set(Some(id));
-            st.selected_ids.set(vec![id]);
-            true
-        }
-        Element::Chart(_) => {
-            if let Some(label) = element.data().embedded_text.as_ref() {
-                if let Some(layout) =
-                    crate::model::elements::embedded_text::layout_for_element(&element)
-                {
-                    let local =
-                        Point::unrotate(world, layout.center.x, layout.center.y, layout.rotation);
-                    if (local.x - layout.center.x).abs() <= layout.width / 2.0 + CLICK_MARGIN
-                        && (local.y - layout.center.y).abs() <= layout.height / 2.0 + CLICK_MARGIN
-                    {
-                        st.text_edit.editing_embedded.set(true);
-                        st.text_edit.editing_new.set(false);
-                        st.text_edit.edit_text.set(label.wrapped.raw.to_string());
-                        st.text_edit.editing_id.set(Some(id));
-                        st.selected_ids.set(vec![id]);
-                        return true;
-                    }
-                }
-            }
-            st.selected_ids.set(vec![id]);
-            st.chart_editing_id.set(Some(id));
-            true
-        }
-        element if element.supports_embedded_text() => {
-            let Some(label) = element.data().embedded_text.as_ref() else {
-                return false;
-            };
-            let Some(layout) = crate::model::elements::embedded_text::layout_for_element(element)
-            else {
-                return false;
-            };
-            let local = Point::unrotate(world, layout.center.x, layout.center.y, layout.rotation);
-            if (local.x - layout.center.x).abs() > layout.width / 2.0 + CLICK_MARGIN
-                || (local.y - layout.center.y).abs() > layout.height / 2.0 + CLICK_MARGIN
-            {
-                return false;
-            }
-            st.text_edit.editing_embedded.set(true);
-            st.text_edit.editing_new.set(false);
-            st.text_edit.edit_text.set(label.wrapped.raw.to_string());
-            st.text_edit.editing_id.set(Some(id));
-            st.selected_ids.set(vec![id]);
-            true
-        }
-        _ => false,
-    }
+    try_open_element_editor(&element, world, false, st)
 }
 
 /// World units covered by one screen pixel at the current zoom.
@@ -1196,11 +1157,6 @@ pub(crate) fn translate_moving_shape_and_camera(
             ));
         }
     });
-    st.drag.drag_originals.update(|originals| {
-        for el in originals {
-            el.offset(scroll_dx, scroll_dy);
-        }
-    });
     if let Some(last) = st.drag.last_world.get_untracked() {
         st.drag
             .last_world
@@ -1350,10 +1306,6 @@ pub fn select_pointer_down(
     st.drag.overlay_freeze.set(None);
     st.drag.rotation_delta.set(0.0);
     st.drag.smart_guides.set(SmartGuideState::default());
-
-    if handle_text_double_click(detail, world, st, props) {
-        return;
-    }
 
     if handle_group_member_double_click(detail, world, st, props) {
         return;
@@ -1569,7 +1521,9 @@ mod tests {
     #[test]
     fn double_click_text_enters_text_edit_mode() {
         let runtime = leptos::create_runtime();
-        let mut st = CanvasState::new();
+        let selected_ids = create_rw_signal(Vec::new());
+        let chart_editing_id = create_rw_signal(None);
+        let mut st = CanvasState::new(selected_ids, chart_editing_id);
         let scene_sig = create_rw_signal(Scene::new());
         let mut text = crate::model::Text {
             data: crate::model::ElementData::new(1),
@@ -1581,15 +1535,13 @@ mod tests {
         scene_sig.update(|s| s.add_element(Element::Text(text)));
 
         let props = CanvasInputs {
-            selected_ids: create_rw_signal(Vec::new()),
+            selected_ids,
             cursor_screen: create_rw_signal((0.0, 0.0)),
             cursor_world: create_rw_signal(Point::new(0.0, 0.0)),
             viewport: create_rw_signal(crate::canvas::Viewport::default()),
             selected_tool: create_rw_signal(crate::ui::dock::Tool::Rectangle),
-            selected_color: create_rw_signal(crate::model::Color::new(crate::model::Color::WHITE)),
             canvas_mode: create_rw_signal(crate::canvas::CanvasMode::Select),
             scene: scene_sig,
-            eraser_active: create_rw_signal(false),
             settings: create_rw_signal(crate::canvas::settings::CanvasSettings::default()),
             hide_center: create_rw_signal(false),
             push_snapshot: std::rc::Rc::new(|| ()),
@@ -1601,7 +1553,7 @@ mod tests {
             default_connector_variant: create_rw_signal(ConnectorVariant::Direct),
             default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
             default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
-            chart_editing_id: create_rw_signal(None),
+            chart_editing_id,
             theme_open: create_rw_signal(false),
             modal_open: Signal::derive(|| false),
             on_context_menu: std::rc::Rc::new(|_, _| ()),
@@ -1625,8 +1577,8 @@ mod tests {
             &props
         ));
         assert_eq!(st.text_edit.editing_id.get(), Some(1));
-        assert_eq!(st.text_edit.editing_embedded.get(), false);
-        assert_eq!(st.text_edit.editing_new.get(), false);
+        assert!(!st.text_edit.editing_embedded.get());
+        assert!(!st.text_edit.editing_new.get());
         assert_eq!(st.text_edit.edit_text.get(), "Sample text");
 
         runtime.dispose();

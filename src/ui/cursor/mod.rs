@@ -12,12 +12,10 @@ fn to_cursor(svg: &str, x: u32, y: u32, fallback: &str, stroke: &str) -> String 
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn cursor_style(
     mode: CanvasMode,
     tool: Tool,
     drag_action: Option<DragOperation>,
-    eraser_active: bool,
     pan_dragging: bool,
     crop_active: bool,
     hovered_handle: Option<DragOperation>,
@@ -33,7 +31,7 @@ pub fn cursor_style(
         return to_cursor(svgs::CROSSHAIR, 16, 16, "crosshair", stroke);
     }
 
-    if eraser_active {
+    if mode == CanvasMode::Erase {
         return to_cursor(svgs::ERASER_CURSOR, 4, 18, "default", stroke);
     }
 
@@ -65,13 +63,7 @@ pub fn cursor_style(
 
     match mode {
         CanvasMode::Select => "default".to_string(),
-        CanvasMode::Pan => {
-            if pan_dragging {
-                "grabbing".to_string()
-            } else {
-                "grab".to_string()
-            }
-        }
+        CanvasMode::Pan => "grab".to_string(),
         CanvasMode::Draw => draw_cursor(tool, stroke),
         CanvasMode::Erase => to_cursor(svgs::ERASER_CURSOR, 4, 18, "default", stroke),
     }

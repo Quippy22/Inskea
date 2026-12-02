@@ -64,7 +64,6 @@ pub(crate) const MAIN_MENU_SHORTCUTS: &[(&str, &str)] = &[
 pub struct HotkeysContext {
     pub canvas_mode: RwSignal<CanvasMode>,
     pub selected_tool: RwSignal<Tool>,
-    pub eraser_active: RwSignal<bool>,
     pub doc: DocContext,
     pub main_menu: MainMenuContext,
     pub clipboard: RwSignal<Clipboard>,
@@ -154,7 +153,6 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
     let modal_open = ctx.modal_open;
     let unsaved_open = ctx.unsaved_open;
     let canvas_mode = ctx.canvas_mode;
-    let eraser_active = ctx.eraser_active;
     let selected_tool = ctx.selected_tool;
 
     let handle_menu_shortcut = {
@@ -214,16 +212,6 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
     };
 
     let handle_shortcut = move |key: &str, ctrl: bool, shift: bool, alt: bool| {
-        // Any plain mode or tool shortcut leaves the dock's eraser toggle.
-        if !ctrl
-            && !shift
-            && matches!(
-                key,
-                "s" | "a" | "d" | "e" | "1" | "2" | "3" | "4" | "5" | "f"
-            )
-        {
-            ctx.eraser_active.set(false);
-        }
         match (ctrl, key) {
             (true, "z") | (true, "Z") => {
                 if shift {
@@ -458,7 +446,7 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
             if in_input {
                 return;
             }
-            if canvas_mode.get() == CanvasMode::Draw && !eraser_active.get() {
+            if canvas_mode.get() == CanvasMode::Draw {
                 if let Some(tool) = next_tab_tool(selected_tool.get()) {
                     selected_tool.set(tool);
                 }

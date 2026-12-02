@@ -122,7 +122,7 @@ fn route_pointer_down(
         return;
     }
 
-    if props.eraser_active.get() || props.canvas_mode.get() == CanvasMode::Erase {
+    if mode == CanvasMode::Erase {
         (props.push_snapshot)();
         st.erasing.set(true);
         hit_and_erase(world, props.scene);
@@ -189,9 +189,7 @@ pub fn Canvas(
     on_text_commit: RwSignal<Option<Rc<dyn Fn()>>>,
     shortcuts_open: RwSignal<bool>,
 ) -> impl IntoView {
-    let mut st = CanvasState::new();
-    st.selected_ids = inputs.selected_ids;
-    st.chart_editing_id = inputs.chart_editing_id;
+    let st = CanvasState::new(inputs.selected_ids, inputs.chart_editing_id);
     let props = inputs;
 
     st.screen_size.set(window_size());
@@ -262,27 +260,21 @@ pub fn Canvas(
             match element {
                 Element::Text(text_elem) => {
                     ev.prevent_default();
-                    let text = text_elem.wrapped.raw.to_string();
-                    st.text_edit.editing_embedded.set(false);
-                    st.text_edit.editing_new.set(false);
-                    st.text_edit.edit_text.set(text);
-                    st.text_edit.editing_id.set(Some(id));
+                    st.text_edit
+                        .begin(id, false, false, text_elem.wrapped.raw.to_string());
                     st.selected_ids.set(vec![id]);
                     props.canvas_mode.set(CanvasMode::Select);
                 }
                 element if element.supports_embedded_text() => {
                     ev.prevent_default();
-                    let already_has_text = element.data().embedded_text.is_some();
+                    let is_new = element.data().embedded_text.is_none();
                     let text = element
                         .data()
                         .embedded_text
                         .as_ref()
                         .map(|label| label.wrapped.raw.to_string())
                         .unwrap_or_default();
-                    st.text_edit.editing_embedded.set(true);
-                    st.text_edit.editing_new.set(!already_has_text);
-                    st.text_edit.edit_text.set(text);
-                    st.text_edit.editing_id.set(Some(id));
+                    st.text_edit.begin(id, true, is_new, text);
                     st.selected_ids.set(vec![id]);
                     props.canvas_mode.set(CanvasMode::Select);
                 }
@@ -299,7 +291,7 @@ pub fn Canvas(
         let mut _st = st;
         let mut _props = props.clone();
         let _ = window_event_listener(ev::keydown, move |ev: ev::KeyboardEvent| {
-            if ev.key() != "Escape" {
+            if ev.key() != "Escape" || ev.default_prevented() {
                 return;
             }
             if _props.theme_open.get_untracked() {
@@ -382,16 +374,12 @@ pub fn Canvas(
                 return;
             }
             // (g) Nothing to cancel: default back to panning.
-            _props.eraser_active.set(false);
             _props.canvas_mode.set(CanvasMode::Pan);
         });
     }
 
     let commit_edit = text_edit::make_commit_edit(
-        st.text_edit.editing_id,
-        st.text_edit.editing_embedded,
-        st.text_edit.editing_new,
-        st.text_edit.edit_text,
+        st.text_edit,
         props.scene,
         props.push_snapshot.clone(),
         props.discard_snapshot.clone(),
@@ -467,51 +455,31 @@ pub fn Canvas(
     // element has no reason to exist), commit if the user had actually typed
     // something (so switching tools mid-edit doesn't lose typed text).
     {
-        let _st = st;
-        let _props = props.clone();
+        let st = st;
+        let props = props.clone();
+        let commit_edit = commit_edit.clone();
         create_effect(move |prev: Option<(CanvasMode, Tool)>| {
-            let mode = _props.canvas_mode.get();
-            let tool = _props.selected_tool.get();
-            if let Some(prev) = prev {
-                if prev != (mode, tool) && _props.export_crop_active.get_untracked() {
-                    _props.export_crop_active.set(false);
-                    _props.on_crop_export.set(None);
-                    _st.select_anchor.set(None);
-                    _st.drag.last_world.set(None);
-                }
-            }
-            (mode, tool)
-        });
-
-        let _st = st;
-        let _props = props.clone();
-        create_effect(move |prev: Option<(CanvasMode, Tool)>| {
-            let mode = _props.canvas_mode.get();
-            let tool = _props.selected_tool.get();
-            if let Some(prev) = prev {
-                if prev != (mode, tool) && !_st.selected_ids.get_untracked().is_empty() {
-                    _st.selected_ids.set(Vec::new());
-                    _st.group_editing.set(None);
-                }
-            }
-            (mode, tool)
-        });
-
-        let mut _st = st;
-        let mut _props = props.clone();
-        let _commit_edit = commit_edit.clone();
-        create_effect(move |prev: Option<(CanvasMode, Tool)>| {
-            let mode = _props.canvas_mode.get();
-            let tool = _props.selected_tool.get();
+            let mode = props.canvas_mode.get();
+            let tool = props.selected_tool.get();
             if let Some(prev) = prev {
                 if prev != (mode, tool) {
+                    if props.export_crop_active.get_untracked() {
+                        props.export_crop_active.set(false);
+                        props.on_crop_export.set(None);
+                        st.select_anchor.set(None);
+                        st.drag.last_world.set(None);
+                    }
+                    if !st.selected_ids.get_untracked().is_empty() {
+                        st.selected_ids.set(Vec::new());
+                        st.group_editing.set(None);
+                    }
                     // Finalise a freehand stroke so a tool switch cannot
                     // leave it half-drawn or appended to later.
-                    let mut st = _st;
-                    let mut props = _props.clone();
-                    finish_freehand(&mut st, &mut props, None);
-                    if _st.text_edit.editing_id.get_untracked().is_some() {
-                        _commit_edit();
+                    let mut st_mut = st;
+                    let mut props_mut = props.clone();
+                    finish_freehand(&mut st_mut, &mut props_mut, None);
+                    if st.text_edit.editing_id.get_untracked().is_some() {
+                        commit_edit();
                     }
                 }
             }
@@ -521,20 +489,19 @@ pub fn Canvas(
 
     // ── Cursor ───────────────────────────────────────────────────────────
     // Reactively compute the CSS cursor style based on the current mode,
-    // tool, drag action, eraser toggle, and pan/crop state.
+    // tool, drag action, and pan/crop state.
     {
         let st = st;
         let props = props.clone();
         create_effect(move |_| {
             let mode = props.canvas_mode.get();
             let tool = props.selected_tool.get();
-            let eraser = props.eraser_active.get();
             let crop = props.export_crop_active.get();
             let pan = st.pan_anchor.get().is_some();
             let handle = st.drag.drag_action.get();
             let hovered = st.drag.hovered_handle.get();
             let theme = props.settings.get().theme;
-            let cursor = cursor_style(mode, tool, handle, eraser, pan, crop, hovered, theme);
+            let cursor = cursor_style(mode, tool, handle, pan, crop, hovered, theme);
             st.cursor_style.set(cursor);
         });
     }
@@ -812,12 +779,6 @@ pub fn Canvas(
                 return;
             }
 
-            if (props.eraser_active.get() || props.canvas_mode.get() == CanvasMode::Erase)
-                && st.erasing.get()
-            {
-                hit_and_erase(world, props.scene);
-            }
-
             match mode {
                 CanvasMode::Pan => {
                     pan_viewport(&ev, &mut st, &mut props);
@@ -852,7 +813,11 @@ pub fn Canvas(
                         }
                     }
                 }
-                CanvasMode::Erase => {}
+                CanvasMode::Erase => {
+                    if st.erasing.get() {
+                        hit_and_erase(world, props.scene);
+                    }
+                }
             }
         }
     };
@@ -942,12 +907,6 @@ pub fn Canvas(
                 return;
             }
 
-            if props.eraser_active.get() || props.canvas_mode.get() == CanvasMode::Erase {
-                let world = update_world(&ev);
-                hit_and_erase(world, props.scene);
-            }
-            st.erasing.set(false);
-
             let world = update_world(&ev);
             match props.canvas_mode.get() {
                 CanvasMode::Pan => {
@@ -959,7 +918,12 @@ pub fn Canvas(
                 CanvasMode::Draw => {
                     draw_pointer_up(&ev, world, &mut st, &mut props);
                 }
-                CanvasMode::Erase => {}
+                CanvasMode::Erase => {
+                    if st.erasing.get() {
+                        hit_and_erase(world, props.scene);
+                    }
+                    st.erasing.set(false);
+                }
             }
         }
     };
@@ -1050,7 +1014,7 @@ pub fn Canvas(
                 state.tool,
                 anchor,
                 end,
-                state.color,
+                props.default_style.get().stroke_color,
                 shift,
                 props.default_connector_variant.get(),
                 state.start_binding,
