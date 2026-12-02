@@ -1,0 +1,1056 @@
+use super::*;
+use crate::model::elements::rect::Rectangle;
+use crate::model::*;
+
+fn scene_with_three() -> Scene {
+    let mut s = Scene::new();
+    for _ in 0..3 {
+        s.add_element(Element::Rectangle(Rectangle {
+            data: ElementData::new(0),
+        }));
+    }
+    // Setup is not a user action.
+    s.clear_pending();
+    s
+}
+
+#[test]
+fn expand_to_groups_expands_members() {
+    let mut s = scene_with_three();
+    s.create_group(&[1, 2]);
+    assert_eq!(s.expand_to_groups(&[2]), vec![1, 2]);
+    assert_eq!(s.expand_to_groups(&[1, 3]), vec![1, 2, 3]);
+}
+
+#[test]
+fn create_group_needs_two_members() {
+    let mut s = scene_with_three();
+    s.create_group(&[1]);
+    assert!(s.groups.is_empty());
+    assert!(!s.selection_is_group(&[1]));
+}
+
+#[test]
+fn create_group_dissolves_overlapping_groups() {
+    let mut s = scene_with_three();
+    s.create_group(&[1, 2]);
+    s.create_group(&[2, 3]);
+    assert_eq!(s.groups.len(), 1);
+    assert_eq!(s.groups[0].members, vec![1, 2, 3]);
+    assert_eq!(s.groups[0].id, 2);
+    assert!(s.selection_is_group(&[1, 2, 3]));
+}
+
+#[test]
+fn selection_is_group_requires_the_complete_group() {
+    let mut s = scene_with_three();
+    s.create_group(&[1, 2]);
+
+    assert!(!s.selection_is_group(&[1]));
+    assert!(s.selection_is_group(&[1, 2]));
+    assert!(s.selection_is_group(&[2, 1]));
+}
+
+#[test]
+fn group_ids_are_allocated_monotonically() {
+    let mut s = scene_with_three();
+    s.create_group(&[1, 2]);
+    s.remove_groups_containing(&[1]);
+    s.create_group(&[2, 3]);
+
+    assert_eq!(s.groups.iter().map(|g| g.id).collect::<Vec<_>>(), vec![2]);
+}
+
+#[test]
+fn ensure_group_ids_repairs_legacy_and_duplicate_ids() {
+    let mut s = scene_with_three();
+    s.groups = vec![
+        Group {
+            id: 0,
+            members: vec![1, 2],
+        },
+        Group {
+            id: 1,
+            members: vec![2, 3],
+        },
+    ];
+
+    s.ensure_group_ids();
+
+    assert_eq!(s.groups[0].id, 1);
+    assert_eq!(s.groups[1].id, 2);
+    assert_eq!(s.next_group_id, 3);
+}
+
+#[test]
+fn normalize_groups_removes_invalid_members_and_overlaps() {
+    let mut s = scene_with_three();
+    s.groups = vec![
+        Group {
+            id: 1,
+            members: vec![3, 1, 1, 99],
+        },
+        Group {
+            id: 2,
+            members: vec![2, 3],
+        },
+    ];
+
+    s.normalize_groups();
+
+    assert_eq!(s.groups.len(), 1);
+    assert_eq!(s.groups[0].members, vec![1, 3]);
+}
+
+#[test]
+fn reorder_selection_moves_groups_as_atomic_blocks() {
+    let mut s = scene_with_three();
+    s.create_group(&[1, 2]);
+
+    s.reorder_selection(&[1, 2], LayerOrder::Front);
+    assert_eq!(
+        s.elements().iter().map(Element::id).collect::<Vec<_>>(),
+        vec![3, 1, 2]
+    );
+
+    s.reorder_selection(&[1], LayerOrder::Back);
+    assert_eq!(
+        s.elements().iter().map(Element::id).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+}
+
+#[test]
+fn ungroup_removes_membership_only() {
+    let mut s = scene_with_three();
+    s.create_group(&[1, 2]);
+    let removed = s.remove_groups_containing(&[2]);
+    assert_eq!(removed, vec![1, 2]);
+    assert!(s.groups.is_empty());
+    assert_eq!(s.elements().len(), 3);
+}
+
+#[test]
+fn removing_member_drops_undersized_group() {
+    let mut s = scene_with_three();
+    s.create_group(&[1, 2]);
+    s.remove_by_id(1);
+    assert!(s.groups.is_empty());
+    s.remove_by_id(2);
+    assert_eq!(s.elements().len(), 1);
+}
+
+#[test]
+fn old_scenes_default_to_no_groups() {
+    let legacy = r#"{"elements":[],"next_id":1}"#;
+    let s: Scene = serde_json::from_str(legacy).unwrap();
+    assert!(s.groups.is_empty());
+}
+
+#[test]
+fn visible_elements_culls_distant_chunks_and_keeps_origins() {
+    let mut s = Scene::new();
+    let mut near = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    near.data_mut().world_point = Point::new(10.0, 20.0);
+    s.add_element(near);
+
+    let mut far = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    far.data_mut().world_point = Point::new(10_000.0, 10_000.0);
+    s.add_element(far);
+
+    let visible = s.visible_elements(Rect::new(0.0, 0.0, 100.0, 100.0));
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].element.id(), 1);
+    assert_eq!(
+        visible[0].element.data().world_point.x + visible[0].origin.x,
+        10.0
+    );
+    assert_eq!(
+        visible[0].element.data().world_point.y + visible[0].origin.y,
+        20.0
+    );
+}
+
+#[test]
+fn visible_elements_includes_oversized_shapes_outside_search_chunks() {
+    let mut s = Scene::new();
+    let mut wide = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    wide.data_mut().world_point = Point::new(-5000.0, 0.0);
+    wide.data_mut().width = 5000.0;
+    wide.data_mut().height = 100.0;
+    s.add_element(wide);
+
+    let visible = s.visible_elements(Rect::new(0.0, 0.0, 10.0, 10.0));
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].element.id(), 1);
+}
+
+#[test]
+fn counts_elements_and_groups() {
+    let s = scene_with_three();
+    assert_eq!((s.element_count(), s.group_count()), (3, 0));
+
+    let mut s = s;
+    s.create_group(&[1, 2]);
+    assert_eq!((s.element_count(), s.group_count()), (3, 1));
+}
+
+#[test]
+fn has_elements_in_view_stops_at_the_view_edge() {
+    let mut s = scene_with_three();
+    assert!(!s.has_elements_in_view(Rect::new(1000.0, 1000.0, 10.0, 10.0)));
+
+    {
+        let mut element = s.element_by_id_mut(2).unwrap();
+        element.data_mut().world_point = Point::new(1005.0, 1005.0);
+    }
+
+    assert!(s.has_elements_in_view(Rect::new(1000.0, 1000.0, 10.0, 10.0)));
+}
+
+#[test]
+fn nearest_element_center_measures_distance_to_bounds() {
+    let mut s = Scene::new();
+    let mut wide = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    wide.data_mut().world_point = Point::new(0.0, 60.0);
+    wide.data_mut().width = 1000.0;
+    wide.data_mut().height = 20.0;
+    s.add_element(wide);
+
+    let mut distant = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    distant.data_mut().world_point = Point::new(0.0, 200.0);
+    distant.data_mut().width = 10.0;
+    distant.data_mut().height = 10.0;
+    s.add_element(distant);
+
+    // The wide shape's centre is far away, but its top edge is closest to
+    // the point, so it wins over the shape whose centre is nearer.
+    assert_eq!(
+        s.nearest_element_center(Point::new(0.0, 0.0)),
+        Some(Point::new(500.0, 70.0))
+    );
+}
+
+#[test]
+fn element_revision_tracks_only_the_written_element() {
+    let mut s = scene_with_three();
+    let first = s.element_revision(1).unwrap();
+    let second = s.element_revision(2).unwrap();
+    assert_ne!(first, second);
+
+    {
+        let mut element = s.element_by_id_mut(1).unwrap();
+        element.data_mut().world_point.x += 10.0;
+    }
+
+    assert_ne!(s.element_revision(1), Some(first));
+    assert_eq!(s.element_revision(2), Some(second));
+    assert_eq!(s.element_revision(99), None);
+}
+
+#[test]
+fn with_element_borrows_relative_geometry_and_its_origin() {
+    let mut s = Scene::new();
+    let mut element = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    element.data_mut().world_point = Point::new(1500.0, 20.0);
+    s.add_element(element);
+
+    let (x, origin_x) = s
+        .with_element(1, |element, origin| {
+            (element.data().world_point.x, origin.x)
+        })
+        .unwrap();
+    assert!(origin_x > 0.0);
+    assert_eq!(x + origin_x, 1500.0);
+    assert!(s.with_element(99, |_, _| ()).is_none());
+}
+
+#[test]
+fn binding_index_follows_rebinding_and_removal() {
+    let mut s = Scene::new();
+    let mut shape = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    shape.data_mut().world_point = Point::new(0.0, 0.0);
+    s.add_element(shape);
+
+    let line = Line::from_drag(
+        Point::new(0.0, 0.0),
+        Point::new(100.0, 0.0),
+        Color::new(Color::WHITE),
+        false,
+    );
+    let connector = Connector::from_line(
+        line,
+        ConnectorVariant::Direct,
+        Some(ConnectionEnd::new(1, 0)),
+        Some(ConnectionEnd::new(1, 4)),
+    );
+    s.add_element(Element::Connector(connector));
+
+    assert_eq!(s.connector_ids_bound_to(1), vec![2]);
+
+    {
+        let mut element = s.element_by_id_mut(2).unwrap();
+        if let Element::Connector(connector) = &mut *element {
+            connector.set_binding(false, None);
+        }
+    }
+    assert_eq!(s.connector_ids_bound_to(1), vec![2]);
+
+    {
+        let mut element = s.element_by_id_mut(2).unwrap();
+        if let Element::Connector(connector) = &mut *element {
+            connector.set_binding(true, None);
+        }
+    }
+    assert!(s.connector_ids_bound_to(1).is_empty());
+
+    // Re-binding through a write updates the index again.
+    {
+        let mut element = s.element_by_id_mut(2).unwrap();
+        if let Element::Connector(connector) = &mut *element {
+            connector.set_binding(true, Some(ConnectionEnd::new(1, 2)));
+        }
+    }
+    assert_eq!(s.connector_ids_bound_to(1), vec![2]);
+
+    s.remove_by_id(2);
+    assert!(s.connector_ids_bound_to(1).is_empty());
+}
+
+/// Cached bounds of a stored element, recomputed from its payload and
+/// expressed in world space (the payload itself is chunk-relative).
+fn measured_world_bounds(s: &Scene, id: ElementId) -> Rect {
+    let (key, _) = *s.locations.get(&id).unwrap();
+    let origin = chunk_origin(key);
+    let stored = s.stored_element(id).unwrap();
+    let mut bounds = element_bounds(&stored.element);
+    bounds.x += origin.x;
+    bounds.y += origin.y;
+    bounds
+}
+
+#[test]
+fn translating_an_element_moves_payload_and_cached_bounds() {
+    let mut s = scene_with_three();
+    let before = s.element_by_id(1).unwrap();
+    let before_revision = s.element_revision(1).unwrap();
+    s.translate_element(1, 40.0, -25.0);
+
+    let after = s.element_by_id(1).unwrap();
+    assert!((after.data().world_point.x - (before.data().world_point.x + 40.0)).abs() < 1e-9);
+    assert!((after.data().world_point.y - (before.data().world_point.y - 25.0)).abs() < 1e-9);
+    assert_ne!(s.element_revision(1).unwrap(), before_revision);
+
+    // The cached bounds must match what a fresh measurement would produce;
+    // culling and hit testing read the cached copy.
+    assert_eq!(
+        s.stored_element(1).unwrap().bounds,
+        measured_world_bounds(&s, 1)
+    );
+}
+
+#[test]
+fn translating_across_a_chunk_moves_the_element_to_its_new_chunk() {
+    let mut s = scene_with_three();
+    s.translate_element(1, 5000.0, 3000.0);
+    let stored = s.stored_element(1).unwrap();
+    assert_eq!(
+        s.locations.get(&1).map(|&(key, _)| key),
+        Some(chunk_of(stored.bounds.center()))
+    );
+    assert_eq!(
+        s.stored_element(1).unwrap().bounds,
+        measured_world_bounds(&s, 1)
+    );
+    assert_eq!(s.element_count(), 3);
+}
+
+#[test]
+fn scene_equality_compares_content_not_order_numbers() {
+    let mut original = scene_with_three();
+    // Give one element a sparse order value so a round trip has to
+    // renumber it while keeping the same visual stack.
+    original.reorder_selection(&[1], LayerOrder::Front);
+    let json = serde_json::to_string(&original).unwrap();
+    let restored: Scene = serde_json::from_str(&json).unwrap();
+    assert_eq!(original, restored);
+
+    original.reorder_selection(&[1], LayerOrder::Back);
+    assert_ne!(original, restored);
+}
+
+#[test]
+fn change_set_round_trips_a_moved_element() {
+    let mut s = scene_with_three();
+    let original = s.element_by_id(1).unwrap();
+    {
+        let mut element = s.element_by_id_mut(1).unwrap();
+        element.data_mut().world_point.x += 9000.0;
+    }
+    let changes = s.seal_pending().expect("move should be recorded");
+    assert_eq!(changes.elements.len(), 1);
+    assert_eq!(changes.elements[0].id, 1);
+
+    s.apply_change_set(&changes, false);
+    assert_eq!(s.element_by_id(1), Some(original.clone()));
+
+    s.apply_change_set(&changes, true);
+    let moved = s.element_by_id(1).unwrap();
+    assert_eq!(
+        moved.data().world_point.x,
+        original.data().world_point.x + 9000.0
+    );
+}
+
+#[test]
+fn change_set_restores_a_removed_element() {
+    let mut s = scene_with_three();
+    let original = s.element_by_id(2).unwrap();
+    s.remove_by_id(2);
+
+    let changes = s.seal_pending().expect("removal should be recorded");
+    assert!(matches!(changes.elements[0].after, ElementSnapshot::Absent));
+
+    s.apply_change_set(&changes, false);
+    assert_eq!(s.element_by_id(2), Some(original));
+
+    s.apply_change_set(&changes, true);
+    assert!(s.element_by_id(2).is_none());
+}
+
+#[test]
+fn change_set_restores_the_group_table() {
+    let mut s = scene_with_three();
+    s.create_group(&[1, 2]);
+
+    let changes = s.seal_pending().expect("group should be recorded");
+    assert!(changes.elements.is_empty());
+    let groups = changes.groups.as_ref().expect("group change");
+    assert_eq!(groups.after.len(), 1);
+
+    s.apply_change_set(&changes, false);
+    assert!(s.groups.is_empty());
+    assert_eq!(s.next_group_id, groups.before_next_id);
+
+    s.apply_change_set(&changes, true);
+    assert_eq!(s.groups, groups.after);
+    assert_eq!(s.next_group_id, groups.after_next_id);
+}
+
+#[test]
+fn change_set_keeps_reorders_order_only() {
+    let mut s = scene_with_three();
+    s.reorder_selection(&[1], LayerOrder::Front);
+
+    let changes = s.seal_pending().expect("reorder should be recorded");
+    assert!(!changes.elements.is_empty());
+    assert!(changes.elements.iter().all(|change| matches!(
+        (&change.before, &change.after),
+        (
+            ElementSnapshot::Present { element: None, .. },
+            ElementSnapshot::Present { element: None, .. }
+        )
+    )));
+
+    s.apply_change_set(&changes, false);
+    assert_eq!(
+        s.elements().iter().map(Element::id).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+
+    s.apply_change_set(&changes, true);
+    assert_eq!(
+        s.elements().iter().map(Element::id).collect::<Vec<_>>(),
+        vec![2, 3, 1]
+    );
+}
+
+#[test]
+fn added_then_removed_element_leaves_no_history() {
+    let mut s = Scene::new();
+    s.add_element(Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    }));
+    s.remove_by_id(1);
+
+    assert!(s.seal_pending().is_none());
+    assert!(s.elements().is_empty());
+}
+
+#[test]
+fn change_set_rewinds_the_id_allocator_for_adds() {
+    let mut s = Scene::new();
+    s.add_element(Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    }));
+    assert_eq!(s.next_id, 2);
+
+    let changes = s.seal_pending().expect("add should be recorded");
+    assert_eq!(
+        changes
+            .next_id
+            .as_ref()
+            .map(|change| (change.before, change.after)),
+        Some((1, 2))
+    );
+
+    s.apply_change_set(&changes, false);
+    assert_eq!(s.next_id, 1);
+    assert!(s.elements().is_empty());
+
+    s.apply_change_set(&changes, true);
+    assert_eq!(s.next_id, 2);
+    assert_eq!(s.elements().len(), 1);
+}
+
+#[test]
+fn change_set_coalesces_repeated_moves_of_one_element() {
+    let mut s = scene_with_three();
+    let original = s.element_by_id(1).unwrap();
+    for dx in [1.0, 2.0, 3.0] {
+        let mut element = s.element_by_id_mut(1).unwrap();
+        element.data_mut().world_point.x += dx;
+    }
+
+    let changes = s.seal_pending().expect("moves should be recorded");
+    assert_eq!(changes.elements.len(), 1);
+
+    s.apply_change_set(&changes, false);
+    assert_eq!(s.element_by_id(1), Some(original));
+}
+
+#[test]
+fn sealed_change_sets_compose_for_undo_and_redo() {
+    let mut s = scene_with_three();
+    let original = s.element_by_id(1).unwrap();
+    {
+        let mut element = s.element_by_id_mut(1).unwrap();
+        element.data_mut().world_point.x += 5000.0;
+    }
+    let move_changes = s.seal_pending().expect("move should be recorded");
+    let moved = s.element_by_id(1).unwrap();
+
+    s.add_element(Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    }));
+    let add_changes = s.seal_pending().expect("add should be recorded");
+    let added_id = 4;
+
+    s.apply_change_set(&add_changes, false);
+    s.apply_change_set(&move_changes, false);
+    assert_eq!(s.element_by_id(1), Some(original));
+    assert!(s.element_by_id(added_id).is_none());
+    assert_eq!(s.next_id, 4);
+
+    s.apply_change_set(&move_changes, true);
+    s.apply_change_set(&add_changes, true);
+    assert_eq!(s.element_by_id(1), Some(moved));
+    assert!(s.element_by_id(added_id).is_some());
+    assert_eq!(s.next_id, 5);
+}
+
+#[test]
+fn change_set_undo_restores_grouped_element_and_membership() {
+    let mut s = scene_with_three();
+    s.create_group(&[1, 2]);
+    s.seal_pending().expect("group should be recorded");
+    let groups = s.groups.clone();
+    let original = s.element_by_id(1).unwrap();
+
+    s.remove_by_id(1);
+    let changes = s.seal_pending().expect("removal should be recorded");
+    assert!(changes.groups.is_some());
+
+    s.apply_change_set(&changes, false);
+    assert_eq!(s.element_by_id(1), Some(original));
+    assert_eq!(s.groups, groups);
+
+    s.apply_change_set(&changes, true);
+    assert!(s.element_by_id(1).is_none());
+    assert!(s.groups.is_empty());
+}
+
+#[test]
+fn unchanged_element_guard_leaves_no_history() {
+    let mut s = scene_with_three();
+    let _ = s.element_by_id_mut(1).unwrap();
+    assert!(s.seal_pending().is_none());
+}
+
+fn connector_scene() -> Scene {
+    let mut s = Scene::new();
+    let mut rd = ElementData::new(0);
+    rd.world_point = Point::new(0.0, 0.0);
+    rd.width = 100.0;
+    rd.height = 100.0;
+    s.add_element(Element::Rectangle(Rectangle { data: rd }));
+
+    let corner = connector::connection_points(&s.element_by_id(1).unwrap()).unwrap()[2];
+    s.add_element(Element::Connector(Connector {
+        data: ElementData::new(0),
+        points: vec![corner, Point::new(300.0, 0.0)].into_boxed_slice(),
+        line_style: LineStyle::default(),
+        variant: ConnectorVariant::Direct,
+        start_binding: Some(ConnectionEnd::new(1, 2)),
+        end_binding: None,
+        curve_bend: None,
+        elbow_split: None,
+        elbow_bends: Vec::new(),
+    }));
+    s.clear_pending();
+    s
+}
+
+#[test]
+fn moving_a_shape_refreshes_its_bound_connector() {
+    let mut s = connector_scene();
+    if let Some(mut shape) = s.element_by_id_mut(1) {
+        shape.offset(50.0, 20.0);
+    }
+
+    let Some(Element::Connector(connector)) = s.element_by_id(2) else {
+        panic!("expected connector");
+    };
+    assert_eq!(connector.points[0], Point::new(150.0, 20.0));
+    assert_eq!(connector.points[1], Point::new(300.0, 0.0));
+}
+
+#[test]
+fn deleting_a_shape_detaches_its_connector() {
+    let mut s = connector_scene();
+    s.remove_elements(&[1]);
+
+    let Some(Element::Connector(connector)) = s.element_by_id(2) else {
+        panic!("connector should survive");
+    };
+    assert_eq!(connector.start_binding, None);
+    assert_eq!(connector.points[0], Point::new(100.0, 0.0));
+}
+
+#[test]
+fn undo_restores_shape_position_and_connector_together() {
+    let mut s = connector_scene();
+    if let Some(mut shape) = s.element_by_id_mut(1) {
+        shape.offset(50.0, 20.0);
+    }
+    let changes = s.seal_pending().expect("move should be recorded");
+
+    s.apply_change_set(&changes, false);
+    let Some(Element::Connector(connector)) = s.element_by_id(2) else {
+        panic!("expected connector");
+    };
+    assert_eq!(connector.points[0], Point::new(100.0, 0.0));
+}
+
+/// A connector between two shapes holds one endpoint on each. Moving one
+/// shape must not drag the other endpoint onto the shape that moved.
+#[test]
+fn moving_one_shape_leaves_the_other_end_on_its_own_shape() {
+    let mut s = Scene::new();
+    for x in [0.0, 400.0] {
+        let mut rd = ElementData::new(0);
+        rd.world_point = Point::new(x, 0.0);
+        rd.width = 100.0;
+        rd.height = 100.0;
+        s.add_element(Element::Rectangle(Rectangle { data: rd }));
+    }
+    let a = connector::connection_points(&s.element_by_id(1).unwrap()).unwrap();
+    let b = connector::connection_points(&s.element_by_id(2).unwrap()).unwrap();
+    s.add_element(Element::Connector(Connector {
+        data: ElementData::new(0),
+        points: vec![a[5], b[3]].into_boxed_slice(),
+        line_style: LineStyle::default(),
+        variant: ConnectorVariant::Direct,
+        start_binding: Some(ConnectionEnd::new(1, 5)),
+        end_binding: Some(ConnectionEnd::new(2, 3)),
+        curve_bend: None,
+        elbow_split: None,
+        elbow_bends: Vec::new(),
+    }));
+    s.clear_pending();
+
+    if let Some(mut shape) = s.element_by_id_mut(1) {
+        shape.offset(50.0, 60.0);
+    }
+    s.refresh_connectors_for(1);
+
+    let Some(Element::Connector(connector)) = s.element_by_id(3) else {
+        panic!("expected connector");
+    };
+    assert_eq!(connector.points[0], Point::new(150.0, 110.0));
+    assert_eq!(connector.points[1], Point::new(400.0, 50.0));
+}
+
+#[test]
+fn dropping_on_a_shape_binds_to_its_nearest_connection_point() {
+    let mut s = Scene::new();
+    let mut rd = ElementData::new(0);
+    rd.world_point = Point::new(0.0, 0.0);
+    rd.width = 100.0;
+    rd.height = 100.0;
+    s.add_element(Element::Rectangle(Rectangle { data: rd }));
+
+    // Inside the shape but nowhere near a grid point: the shape under the
+    // cursor still provides a target.
+    let (point, binding) = s
+        .bind_connection(Point::new(15.0, 12.0), 0.5, None)
+        .expect("the shape should bind");
+    assert_eq!(binding, ConnectionEnd::new(1, 0));
+    assert_eq!(point, Point::new(0.0, 0.0));
+
+    assert!(s
+        .bind_connection(Point::new(500.0, 500.0), 14.0, None)
+        .is_none());
+}
+
+#[test]
+fn a_point_within_the_snap_radius_wins_over_the_shape_fallback() {
+    let mut s = Scene::new();
+    let mut rd = ElementData::new(0);
+    rd.world_point = Point::new(0.0, 0.0);
+    rd.width = 100.0;
+    rd.height = 100.0;
+    s.add_element(Element::Rectangle(Rectangle { data: rd }));
+
+    let (point, binding) = s
+        .bind_connection(Point::new(52.0, 3.0), 14.0, None)
+        .expect("nearby point should bind");
+    assert_eq!(binding, ConnectionEnd::new(1, 1));
+    assert_eq!(point, Point::new(50.0, 0.0));
+}
+
+#[test]
+fn hovering_a_shape_shows_its_connection_grid() {
+    let mut s = Scene::new();
+    let mut rd = ElementData::new(0);
+    rd.world_point = Point::new(0.0, 0.0);
+    rd.width = 100.0;
+    rd.height = 100.0;
+    s.add_element(Element::Rectangle(Rectangle { data: rd }));
+
+    let (id, points, highlight) = s
+        .connection_guide_at(Point::new(15.0, 12.0), 0.5)
+        .expect("hovering the shape should show its grid");
+    assert_eq!(id, 1);
+    assert_eq!(points[0], Point::new(0.0, 0.0));
+    assert_eq!(highlight, Some(0));
+}
+
+#[test]
+fn a_bound_connector_keeps_its_world_position_across_chunks() {
+    let mut s = Scene::new();
+    let mut rd = ElementData::new(0);
+    rd.world_point = Point::new(-2048.0, -2048.0);
+    rd.width = 100.0;
+    rd.height = 100.0;
+    s.add_element(Element::Rectangle(Rectangle { data: rd }));
+
+    let anchor = connector::connection_points(&s.element_by_id(1).unwrap()).unwrap()[5];
+    s.add_element(Element::Connector(Connector {
+        data: ElementData::new(0),
+        points: vec![anchor, Point::new(-1800.0, -1998.0)].into_boxed_slice(),
+        line_style: LineStyle::default(),
+        variant: ConnectorVariant::Direct,
+        start_binding: Some(ConnectionEnd::new(1, 5)),
+        end_binding: None,
+        curve_bend: None,
+        elbow_split: None,
+        elbow_bends: Vec::new(),
+    }));
+
+    let view = Rect::new(-4000.0, -4000.0, 8000.0, 8000.0);
+    let visible = s.visible_elements(view);
+    let element = visible
+        .iter()
+        .find(|visible| visible.element.id() == 2)
+        .expect("connector should be visible");
+    let Element::Connector(connector) = element.element else {
+        panic!("expected connector");
+    };
+    // Rendering translates the stored geometry by the chunk origin, so the
+    // held endpoint has to be stored in the same space as the other one.
+    assert_eq!(
+        connector.points[0].x + element.origin.x,
+        anchor.x,
+        "bound endpoint must not be displaced by the chunk origin"
+    );
+    assert_eq!(connector.points[0].y + element.origin.y, anchor.y);
+    assert_eq!(connector.points[1].x + element.origin.x, -1800.0);
+    assert_eq!(connector.points[1].y + element.origin.y, -1998.0);
+}
+
+#[test]
+fn connector_binds_to_chart_data_point_and_tracks_value_changes() {
+    use crate::model::elements::chart::{Chart, ChartKind};
+    use crate::model::Color;
+
+    let mut s = Scene::new();
+    let chart = Chart::new_at(
+        Point::new(200.0, 150.0),
+        ChartKind::Bar,
+        Color::new(Color::WHITE),
+    );
+    let handles = chart.value_handles();
+    assert_eq!(handles.len(), 4);
+    let bar_1_peak = handles[1].1;
+    s.add_element(Element::Chart(chart));
+
+    // Snap a connector directly onto the 2nd bar's peak (point index 9 + 1 = 10)
+    let (snapped, binding) = s
+        .bind_connection(
+            Point::new(bar_1_peak.x + 2.0, bar_1_peak.y - 1.0),
+            14.0,
+            None,
+        )
+        .expect("should snap to bar peak");
+    assert_eq!(binding, ConnectionEnd::new(1, 10));
+    assert_eq!(snapped, bar_1_peak);
+
+    s.add_element(Element::Connector(Connector {
+        data: ElementData::new(0),
+        points: vec![snapped, Point::new(500.0, 50.0)].into_boxed_slice(),
+        line_style: LineStyle::default(),
+        variant: ConnectorVariant::Curved,
+        start_binding: Some(binding),
+        end_binding: None,
+        curve_bend: None,
+        elbow_split: None,
+        elbow_bends: Vec::new(),
+    }));
+
+    // Change the 2nd bar's value and refresh connectors
+    let new_peak = {
+        let mut el = s.element_by_id_mut(1).unwrap();
+        let Element::Chart(c) = &mut *el else {
+            panic!("expected chart");
+        };
+        c.items[1].value = 30.0;
+        c.value_handles()[1].1
+    };
+    assert_ne!(new_peak.y, bar_1_peak.y);
+    s.refresh_connectors_for(1);
+
+    let Some(Element::Connector(conn)) = s.element_by_id(2) else {
+        panic!("expected connector");
+    };
+    assert_eq!(conn.points[0], new_peak);
+}
+
+#[test]
+fn frame_ordering_rename_and_reorder() {
+    use crate::model::elements::frame::{Frame, FrameOrientation, FramePreset};
+
+    let mut s = Scene::new();
+    for i in 0..3 {
+        let mut f = Frame::from_drag(
+            Point::new(i as f64 * 900.0, 0.0),
+            Point::new(i as f64 * 900.0 + 400.0, 300.0),
+            Color::new(Color::WHITE),
+            false,
+        );
+        f.apply_preset(FramePreset::A4, FrameOrientation::Portrait);
+        s.add_element(Element::Frame(f));
+    }
+
+    let frames = s.frames_ordered();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0].name, "Frame 1");
+    assert_eq!(frames[1].name, "Frame 2");
+    assert_eq!(frames[2].name, "Frame 3");
+    assert_eq!(frames[0].frame_order, 1);
+    assert_eq!(frames[1].frame_order, 2);
+    assert_eq!(frames[2].frame_order, 3);
+
+    // Rename Frame 2 -> "Cover Page"
+    s.rename_frame(frames[1].data.id, "Cover Page");
+    // Move "Cover Page" (id 2) to index 0
+    s.reorder_frame(frames[1].data.id, 0);
+
+    let reordered = s.frames_ordered();
+    assert_eq!(reordered[0].name, "Cover Page");
+    assert_eq!(reordered[0].frame_order, 1);
+    assert_eq!(reordered[1].name, "Frame 1");
+    assert_eq!(reordered[1].frame_order, 2);
+    assert_eq!(reordered[2].name, "Frame 3");
+    assert_eq!(reordered[2].frame_order, 3);
+}
+
+#[test]
+fn new_frames_start_at_farthest_back_layer() {
+    use crate::model::elements::frame::Frame;
+
+    let mut s = Scene::new();
+    let r1 = Rectangle::from_drag(
+        Point::new(10.0, 10.0),
+        Point::new(100.0, 100.0),
+        Color::default(),
+        false,
+    );
+    let r2 = Rectangle::from_drag(
+        Point::new(20.0, 20.0),
+        Point::new(120.0, 120.0),
+        Color::default(),
+        false,
+    );
+    s.add_element(Element::Rectangle(r1));
+    s.add_element(Element::Rectangle(r2));
+
+    let frame = Frame::from_drag(
+        Point::new(0.0, 0.0),
+        Point::new(300.0, 300.0),
+        Color::default(),
+        false,
+    );
+    s.add_element(Element::Frame(frame));
+
+    let ordered = s.elements();
+    assert_eq!(ordered.len(), 3);
+    assert_eq!(
+        ordered[0].id(),
+        3,
+        "Frame should be at the farthest back layer"
+    );
+    assert_eq!(ordered[1].id(), 1);
+    assert_eq!(ordered[2].id(), 2);
+}
+
+#[test]
+fn visible_elements_into_reuses_buffer_and_dedups_oversized_in_range() {
+    let mut s = Scene::new();
+    let mut wide = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    wide.data_mut().world_point = Point::new(0.0, 0.0);
+    wide.data_mut().width = 2500.0;
+    wide.data_mut().height = 50.0;
+    s.add_element(wide);
+
+    let mut small = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    small.data_mut().world_point = Point::new(100.0, 100.0);
+    small.data_mut().width = 40.0;
+    small.data_mut().height = 40.0;
+    s.add_element(small);
+
+    let mut buf = Vec::new();
+    // View covers the oversized shape's home chunk as well as the small one.
+    s.visible_elements_into(Rect::new(0.0, 0.0, 2500.0, 200.0), &mut buf);
+    assert_eq!(buf.len(), 2);
+    assert_eq!(buf[0].element.id(), 1);
+    assert_eq!(buf[1].element.id(), 2);
+
+    // Reusing the buffer for a narrower view clears previous entries.
+    s.visible_elements_into(Rect::new(2200.0, 0.0, 100.0, 100.0), &mut buf);
+    assert_eq!(buf.len(), 1);
+    assert_eq!(buf[0].element.id(), 1);
+}
+
+#[test]
+fn chunk_bounds_stay_tight_after_translate_and_remove() {
+    let mut s = Scene::new();
+    let mut a = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    a.data_mut().world_point = Point::new(10.0, 10.0);
+    a.data_mut().width = 20.0;
+    a.data_mut().height = 20.0;
+    s.add_element(a);
+
+    let mut b = Element::Rectangle(Rectangle {
+        data: ElementData::new(0),
+    });
+    b.data_mut().world_point = Point::new(400.0, 400.0);
+    b.data_mut().width = 20.0;
+    b.data_mut().height = 20.0;
+    s.add_element(b);
+
+    s.translate_element(2, 100.0, 100.0);
+    assert!(s.has_elements_in_view(Rect::new(505.0, 505.0, 10.0, 10.0)));
+    assert!(!s.has_elements_in_view(Rect::new(405.0, 405.0, 10.0, 10.0)));
+
+    s.remove_by_id(2);
+    assert!(!s.has_elements_in_view(Rect::new(505.0, 505.0, 10.0, 10.0)));
+    assert_eq!(
+        s.nearest_element_center(Point::new(500.0, 500.0)),
+        Some(Point::new(20.0, 20.0))
+    );
+}
+
+#[test]
+fn spatial_hit_test_marquee_and_point_queries_match_full_scene() {
+    use crate::model::elements::frame::Frame;
+    use crate::model::elements::FromDrag;
+
+    let mut s = Scene::new();
+    let mut back = Rectangle::from_drag(
+        Point::new(10.0, 10.0),
+        Point::new(110.0, 110.0),
+        Color::default(),
+        false,
+    );
+    back.data.style.fill_color = Some(Color::new(Color::WHITE));
+    s.add_element(Element::Rectangle(back));
+
+    let mut front = Rectangle::from_drag(
+        Point::new(40.0, 40.0),
+        Point::new(140.0, 140.0),
+        Color::default(),
+        false,
+    );
+    front.data.style.fill_color = Some(Color::new(Color::BLUE));
+    s.add_element(Element::Rectangle(front));
+
+    let mut far = Rectangle::from_drag(
+        Point::new(5000.0, 5000.0),
+        Point::new(5050.0, 5050.0),
+        Color::default(),
+        false,
+    );
+    far.data.style.fill_color = Some(Color::new(Color::WHITE));
+    s.add_element(Element::Rectangle(far));
+
+    let mut frame = Frame::from_drag(
+        Point::new(300.0, 300.0),
+        Point::new(500.0, 500.0),
+        Color::default(),
+        false,
+    );
+    frame.name = "Artboard".to_string();
+    s.add_element(Element::Frame(frame));
+
+    // Overlap hits frontmost element (id 2).
+    assert_eq!(s.hit_test_topmost(Point::new(60.0, 60.0), 6.0), Some(2));
+    // Frame header badge sits above frame.y (300 - 15 = 285).
+    assert_eq!(s.hit_test_topmost(Point::new(320.0, 285.0), 6.0), Some(4));
+    // Empty space misses.
+    assert_eq!(s.hit_test_topmost(Point::new(2000.0, 2000.0), 6.0), None);
+
+    assert!(s.point_inside_any_element(Point::new(5010.0, 5010.0), 6.0));
+    assert!(!s.point_inside_any_element(Point::new(2000.0, 2000.0), 6.0));
+
+    // Marquee containing only `back` and `front` (not `far` or `frame`).
+    assert_eq!(
+        s.elements_contained_in(Rect::new(0.0, 0.0, 200.0, 200.0)),
+        vec![1, 2]
+    );
+    // Marquee partially overlapping `back` excludes it.
+    assert_eq!(
+        s.elements_contained_in(Rect::new(20.0, 20.0, 150.0, 150.0)),
+        vec![2]
+    );
+}

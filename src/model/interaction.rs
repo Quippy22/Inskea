@@ -1,4 +1,6 @@
-use super::{Bounds, Element, ElementId, HitTest, Point, Rect};
+#[cfg(test)]
+use super::HitTest;
+use super::{Bounds, Element, ElementId, Point, Rect};
 
 pub const HIT_MARGIN: f64 = 6.0;
 pub const CLICK_MARGIN: f64 = 12.0;
