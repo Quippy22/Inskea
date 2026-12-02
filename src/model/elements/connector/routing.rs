@@ -424,6 +424,36 @@ impl Connector {
         }
     }
 
+    /// Arrowhead point triplets `[left_wing, tip, right_wing]` for the start and end of the route.
+    pub fn arrowhead_points(&self, sw: f64) -> (Option<[Point; 3]>, Option<[Point; 3]>) {
+        if !self.line_style.has_start_arrowhead && !self.line_style.has_end_arrowhead {
+            return (None, None);
+        }
+        let route = self.route_points();
+        let start =
+            self.line_style
+                .has_start_arrowhead
+                .then(|| {
+                    route.get(1).zip(route.first()).and_then(|(tail, tip)| {
+                        super::super::utils::arrowhead_points(tail, tip, sw)
+                    })
+                })
+                .flatten();
+        let end = self
+            .line_style
+            .has_end_arrowhead
+            .then(|| {
+                route
+                    .len()
+                    .checked_sub(2)
+                    .and_then(|index| route.get(index))
+                    .zip(route.last())
+                    .and_then(|(tail, tip)| super::super::utils::arrowhead_points(tail, tip, sw))
+            })
+            .flatten();
+        (start, end)
+    }
+
     /// Arrowhead polylines for the start and end of the route.
     pub fn arrowheads(&self, sw: f64) -> (Option<String>, Option<String>) {
         if !self.line_style.has_start_arrowhead && !self.line_style.has_end_arrowhead {

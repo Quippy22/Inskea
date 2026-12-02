@@ -25,7 +25,7 @@ pub(crate) fn measure_text_extent(
 
 /// Glyph measurements for a single run of text.
 #[derive(Clone, Copy, Debug)]
-struct GlyphMetrics {
+pub(super) struct GlyphMetrics {
     width: f64,
     ascent: f64,
     descent: f64,

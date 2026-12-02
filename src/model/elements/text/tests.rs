@@ -1,4 +1,3 @@
-use super::metrics::{cached_metrics, measure_uncached};
 use super::*;
 use crate::model::resize::{ResizeContext, ResizeHandle};
 
