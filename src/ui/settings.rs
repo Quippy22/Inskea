@@ -134,6 +134,27 @@ pub fn settings_from_toml(content: &str) -> Option<(CanvasSettings, Option<Strin
     Some((canvas, save_dir))
 }
 
+fn bind_setting<T: PartialEq + Copy + 'static>(
+    settings: RwSignal<CanvasSettings>,
+    get: fn(&CanvasSettings) -> T,
+    set: fn(&mut CanvasSettings, T),
+) -> RwSignal<T> {
+    let signal = create_rw_signal(settings.with_untracked(get));
+    create_effect(move |_| {
+        let val = settings.with(get);
+        if signal.get_untracked() != val {
+            signal.set(val);
+        }
+    });
+    create_effect(move |_| {
+        let val = signal.get();
+        if settings.with_untracked(get) != val {
+            settings.update(|s| set(s, val));
+        }
+    });
+    signal
+}
+
 // ── Settings panel ──────────────────────────────────────────────────────────
 
 #[component]
@@ -248,53 +269,24 @@ pub fn SettingsPanel(
         run_update_check(false);
     }
 
-    let center_style = create_rw_signal(settings.get().center_style);
-    let grid_style = create_rw_signal(settings.get().grid_style);
-    let grid_size = create_rw_signal(settings.get().grid_size.px());
-    let autosave = create_rw_signal(settings.get().autosave);
-    let auto_return_to_pan = create_rw_signal(settings.get().auto_return_to_pan);
-    let open_home_on_start = create_rw_signal(settings.get().open_home_on_start);
-
-    create_effect(move |_| {
-        let s = settings.get();
-        if center_style.get_untracked() != s.center_style {
-            center_style.set(s.center_style);
-        }
-        if grid_style.get_untracked() != s.grid_style {
-            grid_style.set(s.grid_style);
-        }
-        if grid_size.get_untracked() != s.grid_size.px() {
-            grid_size.set(s.grid_size.px());
-        }
-        if autosave.get_untracked() != s.autosave {
-            autosave.set(s.autosave);
-        }
-        if auto_return_to_pan.get_untracked() != s.auto_return_to_pan {
-            auto_return_to_pan.set(s.auto_return_to_pan);
-        }
-        if open_home_on_start.get_untracked() != s.open_home_on_start {
-            open_home_on_start.set(s.open_home_on_start);
-        }
-    });
-
-    create_effect(move |_| {
-        settings.update(|s| s.center_style = center_style.get());
-    });
-    create_effect(move |_| {
-        settings.update(|s| s.grid_style = grid_style.get());
-    });
-    create_effect(move |_| {
-        settings.update(|s| s.grid_size = GridSize::new(grid_size.get()));
-    });
-    create_effect(move |_| {
-        settings.update(|s| s.autosave = autosave.get());
-    });
-    create_effect(move |_| {
-        settings.update(|s| s.auto_return_to_pan = auto_return_to_pan.get());
-    });
-    create_effect(move |_| {
-        settings.update(|s| s.open_home_on_start = open_home_on_start.get());
-    });
+    let center_style = bind_setting(settings, |s| s.center_style, |s, v| s.center_style = v);
+    let grid_style = bind_setting(settings, |s| s.grid_style, |s, v| s.grid_style = v);
+    let grid_size = bind_setting(
+        settings,
+        |s| s.grid_size.px(),
+        |s, v| s.grid_size = GridSize::new(v),
+    );
+    let autosave = bind_setting(settings, |s| s.autosave, |s, v| s.autosave = v);
+    let auto_return_to_pan = bind_setting(
+        settings,
+        |s| s.auto_return_to_pan,
+        |s, v| s.auto_return_to_pan = v,
+    );
+    let open_home_on_start = bind_setting(
+        settings,
+        |s| s.open_home_on_start,
+        |s, v| s.open_home_on_start = v,
+    );
 
     let close = move || open.set(false);
     let toggle = {
@@ -396,10 +388,10 @@ pub fn SettingsPanel(
                                             <span
                                                 class="h-3 w-3 rounded-full border border-black/20 shrink-0"
                                                 style=move || {
-                                                    format!("background:{}", settings.get().theme.accent())
+                                                    format!("background:{}", settings.with(|s| s.theme.accent()))
                                                 }
                                             ></span>
-                                            <span>{move || settings.get().theme.label()}</span>
+                                            <span>{move || settings.with(|s| s.theme.label())}</span>
                                         </button>
                                     </div>
 

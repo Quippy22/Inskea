@@ -345,8 +345,10 @@ pub fn Catalogue(context: CatalogueContext) -> impl IntoView {
                                     {move || {
                                         if tab.get() == CatalogueTab::Local {
                                             "Local snippets travel with this drawing."
-                                        } else {
+                                        } else if crate::tauri_bridge::is_tauri() {
                                             "Global snippets live in the Inskea catalogue folder."
+                                        } else {
+                                            "Global snippets are saved in this browser's storage."
                                         }
                                     }}
                                 </p>
@@ -375,22 +377,36 @@ pub fn Catalogue(context: CatalogueContext) -> impl IntoView {
     }
 }
 
+fn snippet_list_view(
+    snippets: Vec<Snippet>,
+    global: bool,
+    empty_msg: &'static str,
+    context: CatalogueContext,
+) -> View {
+    if snippets.is_empty() {
+        return empty_state(empty_msg);
+    }
+    view! {
+        <div class="flex flex-col gap-1">
+            <For each=move || snippets.clone() key=|snippet| snippet.id.clone() let:snippet>
+                {snippet_row(snippet, global, context.clone())}
+            </For>
+        </div>
+    }
+    .into_view()
+}
+
 fn local_list(context: CatalogueContext) -> View {
     if context.tab.get() != CatalogueTab::Local {
         return view! {}.into_view();
     }
     let snippets = starred_first(context.scene.with(|scene| scene.snippets().to_vec()));
-    if snippets.is_empty() {
-        return empty_state("Save a selection to reuse it in this drawing.").into_view();
-    }
-    view! {
-        <div class="flex flex-col gap-1">
-            <For each=move || snippets.clone() key=|snippet| snippet.id.clone() let:snippet>
-                {snippet_row(snippet, false, context.clone())}
-            </For>
-        </div>
-    }
-    .into_view()
+    snippet_list_view(
+        snippets,
+        false,
+        "Save a selection to reuse it in this drawing.",
+        context,
+    )
 }
 
 fn global_list(context: CatalogueContext) -> View {
@@ -398,21 +414,15 @@ fn global_list(context: CatalogueContext) -> View {
         return view! {}.into_view();
     }
     if context.loading.get() {
-        return empty_state("Loading the global catalogue…").into_view();
+        return empty_state("Loading the global catalogue…");
     }
     let snippets = starred_first(context.globals.get());
-    if snippets.is_empty() {
-        return empty_state("Save a selection to the global catalogue to use it across drawings.")
-            .into_view();
-    }
-    view! {
-        <div class="flex flex-col gap-1">
-            <For each=move || snippets.clone() key=|snippet| snippet.id.clone() let:snippet>
-                {snippet_row(snippet, true, context.clone())}
-            </For>
-        </div>
-    }
-    .into_view()
+    snippet_list_view(
+        snippets,
+        true,
+        "Save a selection to the global catalogue to use it across drawings.",
+        context,
+    )
 }
 
 /// Starred snippets float to the top; the rest keep their saved order.
@@ -512,7 +522,7 @@ fn snippet_preview(snippet: &Snippet, settings: RwSignal<CanvasSettings>) -> Vie
                 y=y
                 width=w
                 height=h
-                fill=move || settings.get().theme.canvas()
+                fill=move || settings.with(|s| s.theme.canvas())
             />
             {body}
         </svg>
@@ -613,31 +623,24 @@ pub fn SelectionContextMenu(
                 context.begin_save();
             }
         };
-        let selected_chart_id = {
-            let ids = context.selected_ids.get();
-            if ids.len() == 1 {
-                let id = ids[0];
-                context
-                    .scene
-                    .with(|s| matches!(s.element_by_id(id), Some(crate::model::Element::Chart(_))))
-                    .then_some(id)
-            } else {
-                None
-            }
-        };
-        let selected_frame_info = {
-            let ids = context.selected_ids.get();
-            if ids.len() == 1 {
-                let id = ids[0];
-                context.scene.with(|s| {
-                    s.frames_ordered()
-                        .iter()
-                        .position(|f| f.data.id == id)
-                        .map(|idx| (id, idx))
-                })
-            } else {
-                None
-            }
+        let single_id = context
+            .selected_ids
+            .with(|ids| (ids.len() == 1).then(|| ids[0]));
+        let (selected_chart_id, selected_frame_info) = match single_id {
+            Some(id) => context.scene.with(|s| {
+                let chart = matches!(s.element_by_id(id), Some(crate::model::Element::Chart(_)))
+                    .then_some(id);
+                let frame = matches!(s.element_by_id(id), Some(crate::model::Element::Frame(_)))
+                    .then(|| {
+                        s.frames_ordered()
+                            .iter()
+                            .position(|f| f.data.id == id)
+                            .map(|idx| (id, idx))
+                    })
+                    .flatten();
+                (chart, frame)
+            }),
+            None => (None, None),
         };
         let frames_for_menu = frames.clone();
 

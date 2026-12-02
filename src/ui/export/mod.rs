@@ -83,7 +83,7 @@ pub fn download_string(content: &str, filename: &str) {
 /// or browser download.
 pub fn export_skea(doc: &DocContext) {
     let notifications = doc.notifications;
-    let content = match doc.scene.with_untracked(|s| skea::save_to_string(s)) {
+    let content = match doc.scene.with_untracked(skea::save_to_string) {
         Ok(content) => content,
         Err(e) => {
             notify::error(notifications, format!("Could not export the drawing: {e}"));

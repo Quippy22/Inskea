@@ -15,8 +15,6 @@ pub(super) fn default_next_group_id() -> GroupId {
     1
 }
 
-/// The single source of truth for everything on the canvas.
-
 impl Scene {
     /// Assign IDs to legacy or duplicated groups loaded from older files.
     pub fn ensure_group_ids(&mut self) {

@@ -187,8 +187,6 @@ impl Connector {
         self.points.last().copied()
     }
 
-    /// Outward direction of a connection point, derived from its 3×3 grid
-
     /// Move every point, bound or not. Only used for chunk storage; see
     /// [`Element::translate_storage`].
     pub fn translate_all(&mut self, dx: f64, dy: f64) {

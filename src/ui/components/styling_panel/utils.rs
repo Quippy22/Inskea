@@ -19,6 +19,7 @@ pub struct PanelSnapshot {
 
 /// Read all styling-panel fields from the first selected element in a single
 /// zero-clone `with_element` lookup, falling back to draw-mode defaults.
+#[allow(clippy::too_many_arguments)]
 pub fn read_panel_snapshot(
     scene: &Scene,
     ids: &[ElementId],
@@ -60,7 +61,7 @@ pub fn read_panel_snapshot(
                     orientation: frame.orientation,
                     opacity: frame.data.style.opacity,
                 },
-                _ => default_frame_style.clone(),
+                _ => *default_frame_style,
             };
             PanelSnapshot {
                 style: d.style.clone(),
@@ -86,7 +87,7 @@ pub fn read_panel_snapshot(
         embedded_color: Color::default(),
         connector_variant: default_connector_variant,
         chart_style: default_chart_style.clone(),
-        frame_style: default_frame_style.clone(),
+        frame_style: *default_frame_style,
     }
 }
 

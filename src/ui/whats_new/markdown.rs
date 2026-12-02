@@ -822,7 +822,8 @@ pub fn parse_inline_formatting(input: &str) -> Vec<InlineNode> {
         }
 
         // Delimited emphasis / strikethrough spans (ordered longest delimiter first)
-        const DELIMS: [(&str, bool, fn(Vec<InlineNode>) -> InlineNode); 7] = [
+        type DelimRule = (&'static str, bool, fn(Vec<InlineNode>) -> InlineNode);
+        const DELIMS: [DelimRule; 7] = [
             ("~~", false, InlineNode::Strike),
             ("***", false, InlineNode::BoldItalic),
             ("___", true, InlineNode::BoldItalic),
