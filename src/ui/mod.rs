@@ -13,6 +13,7 @@ pub(crate) mod main_menu;
 pub(crate) mod notify;
 pub mod panel_zone;
 pub(crate) mod settings;
+mod shortcuts_modal;
 mod status;
 /// UI overlay components: toolbar, dock, settings, icons, Tailwind class constants,
 /// and reusable UI building blocks.
@@ -39,6 +40,7 @@ pub use panel_zone::{
     tools_container_class, DraggedPanel, PanelSnapHighlight, PanelZone,
 };
 pub use settings::SettingsPanel;
+pub use shortcuts_modal::ShortcutsModal;
 pub use status::CanvasStatus;
 pub use theme_picker::ThemePicker;
 pub use toolbar::ToolBar;

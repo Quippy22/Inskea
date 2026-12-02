@@ -4,7 +4,7 @@ use crate::canvas::settings::CanvasSettings;
 use crate::canvas::{Canvas, CanvasMode, CropExportCallback, PendingPlacement, Viewport};
 use crate::document::{DocContext, PendingAction, RequestAction};
 use crate::edit_ops::{self, Clipboard};
-use crate::hotkeys::{register_hotkeys, HotkeysContext, ShortcutsModal};
+use crate::hotkeys::{register_hotkeys, HotkeysContext};
 use crate::model::{
     ChangeSet, ChartStyle, Color, ConnectorVariant, ElementId, ElementStyle, FrameStyle, LineStyle,
     Point, Scene,
@@ -24,8 +24,8 @@ use crate::ui::{
     CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor, DeleteUndoBanner,
     DraggedPanel, FrameReaderOverlay, FramesContext, FramesContextMenu, MainMenu, MainMenuButton,
     MainMenuContext, OpeningScreen, PanelSnapHighlight, PanelZone, SaveSnippetDialog,
-    SelectionContextMenu, SettingsPanel, ThemePicker, ToolBar, UnsavedChangesDialog,
-    WelcomeOverlay, WhatsNewModal,
+    SelectionContextMenu, SettingsPanel, ShortcutsModal, ThemePicker, ToolBar,
+    UnsavedChangesDialog, WelcomeOverlay, WhatsNewModal,
 };
 use crate::util::window_size;
 use leptos::*;
@@ -944,7 +944,6 @@ pub fn App() -> impl IntoView {
         doc: doc.clone(),
         main_menu: main_menu.clone(),
         clipboard,
-        cursor_world,
         shortcuts_open,
         modal_open,
         unsaved_open: Signal::derive(move || pending_action.get().is_some()),
