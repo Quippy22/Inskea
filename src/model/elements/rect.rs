@@ -126,40 +126,24 @@ impl Rectangle {
 
 impl HitTest for Rectangle {
     fn hit_test(&self, point: Point, margin: f64) -> bool {
-        let cx = self.data.world_point.x + self.data.width / 2.0;
-        let cy = self.data.world_point.y + self.data.height / 2.0;
-        let pt = Point::unrotate(point, cx, cy, self.data.rotation);
-        let px = pt.x;
-        let py = pt.y;
-        let has_fill = self.data.style.fill_color.is_some();
-        if has_fill {
-            px >= self.data.world_point.x - margin
-                && px <= self.data.world_point.x + self.data.width + margin
-                && py >= self.data.world_point.y - margin
-                && py <= self.data.world_point.y + self.data.height + margin
-        } else {
-            let dl = (px - self.data.world_point.x).abs();
-            let dr = (px - (self.data.world_point.x + self.data.width)).abs();
-            let dt = (py - self.data.world_point.y).abs();
-            let db = (py - (self.data.world_point.y + self.data.height)).abs();
-            let near_edge = dl.min(dr).min(dt).min(db);
-            near_edge <= margin + self.data.style.stroke_width
-                && px >= self.data.world_point.x - margin
-                && px <= self.data.world_point.x + self.data.width + margin
-                && py >= self.data.world_point.y - margin
-                && py <= self.data.world_point.y + self.data.height + margin
+        let pt = self.data.unrotate_point(point);
+        if !self.data.bounds().padded(margin).contains_point(pt) {
+            return false;
         }
+        if self.data.style.fill_color.is_some() {
+            return true;
+        }
+        let dl = (pt.x - self.data.world_point.x).abs();
+        let dr = (pt.x - (self.data.world_point.x + self.data.width)).abs();
+        let dt = (pt.y - self.data.world_point.y).abs();
+        let db = (pt.y - (self.data.world_point.y + self.data.height)).abs();
+        dl.min(dr).min(dt).min(db) <= margin + self.data.style.stroke_width
     }
 }
 
 impl Bounds for Rectangle {
     fn bounds(&self) -> Rect {
-        Rect::new(
-            self.data.world_point.x,
-            self.data.world_point.y,
-            self.data.width,
-            self.data.height,
-        )
+        self.data.bounds()
     }
 }
 

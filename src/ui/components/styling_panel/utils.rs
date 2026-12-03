@@ -7,84 +7,94 @@ use crate::ui::styles;
 use leptos::*;
 use std::rc::Rc;
 
-pub fn read_panel_state(
+pub struct PanelSnapshot {
+    pub style: ElementStyle,
+    pub line_style: LineStyle,
+    pub align: TextAlign,
+    pub embedded_color: Color,
+    pub connector_variant: ConnectorVariant,
+    pub chart_style: ChartStyle,
+    pub frame_style: FrameStyle,
+}
+
+/// Read all styling-panel fields from the first selected element in a single
+/// zero-clone `with_element` lookup, falling back to draw-mode defaults.
+#[allow(clippy::too_many_arguments)]
+pub fn read_panel_snapshot(
     scene: &Scene,
     ids: &[ElementId],
     default_style: &ElementStyle,
     default_line_style: &LineStyle,
+    default_connector_variant: ConnectorVariant,
+    default_chart_style: &ChartStyle,
     default_frame_style: &FrameStyle,
     tool: Tool,
-) -> (ElementStyle, LineStyle) {
-    if let Some(id) = ids.first() {
-        if let Some(el) = scene.element_by_id(*id) {
+) -> PanelSnapshot {
+    if let Some(&id) = ids.first() {
+        if let Some(snap) = scene.with_element(id, |el, _| {
             let d = el.data();
-            let ls = match &el {
+            let line_style = match el {
                 Element::Line(l) => l.line_style.clone(),
                 Element::Connector(c) => c.line_style.clone(),
                 _ => LineStyle::default(),
             };
-            return (d.style.clone(), ls);
+            let align = match el {
+                Element::Text(t) => t.align,
+                _ => TextAlign::Left,
+            };
+            let embedded_color = d
+                .embedded_text
+                .as_ref()
+                .map(|text| text.color)
+                .unwrap_or_default();
+            let connector_variant = match el {
+                Element::Connector(c) => c.variant,
+                _ => default_connector_variant,
+            };
+            let chart_style = match el {
+                Element::Chart(chart) => chart.chart_style(),
+                _ => default_chart_style.clone(),
+            };
+            let frame_style = match el {
+                Element::Frame(frame) => FrameStyle {
+                    preset: frame.preset,
+                    orientation: frame.orientation,
+                    opacity: frame.data.style.opacity,
+                },
+                _ => *default_frame_style,
+            };
+            PanelSnapshot {
+                style: d.style.clone(),
+                line_style,
+                align,
+                embedded_color,
+                connector_variant,
+                chart_style,
+                frame_style,
+            }
+        }) {
+            return snap;
         }
     }
     let mut style = default_style.clone();
     if tool == Tool::Frame {
         style.opacity = default_frame_style.opacity;
     }
-    (style, default_line_style.clone())
-}
-
-/// Routing of the first selected connector, or the draw-mode default.
-pub fn selected_connector_variant(
-    scene: &Scene,
-    ids: &[ElementId],
-    default: ConnectorVariant,
-) -> ConnectorVariant {
-    if let Some(id) = ids.first() {
-        if let Some(Element::Connector(c)) = scene.element_by_id(*id) {
-            return c.variant;
-        }
+    PanelSnapshot {
+        style,
+        line_style: default_line_style.clone(),
+        align: TextAlign::Left,
+        embedded_color: Color::default(),
+        connector_variant: default_connector_variant,
+        chart_style: default_chart_style.clone(),
+        frame_style: *default_frame_style,
     }
-    default
 }
 
-/// Chart style of the first selected chart, or the draw-mode default.
-pub fn selected_chart_style(scene: &Scene, ids: &[ElementId], default: ChartStyle) -> ChartStyle {
-    if let Some(id) = ids.first() {
-        if let Some(Element::Chart(chart)) = scene.element_by_id(*id) {
-            return chart.chart_style();
-        }
+pub fn set_if_changed<T: PartialEq + 'static>(sig: RwSignal<T>, value: T) {
+    if sig.with_untracked(|cur| *cur != value) {
+        sig.set(value);
     }
-    default
-}
-
-/// Frame style (preset, orientation, opacity) of the first selected frame, or the draw-mode default.
-pub fn selected_frame_style(scene: &Scene, ids: &[ElementId], default: FrameStyle) -> FrameStyle {
-    if let Some(id) = ids.first() {
-        if let Some(Element::Frame(frame)) = scene.element_by_id(*id) {
-            return FrameStyle {
-                preset: frame.preset,
-                orientation: frame.orientation,
-                opacity: frame.data.style.opacity,
-            };
-        }
-    }
-    default
-}
-
-pub fn single_selected_element(scene: &Scene, ids: &[ElementId]) -> Option<Element> {
-    let id = ids.first()?;
-    scene.element_by_id(*id)
-}
-
-/// Alignment of the first selected text element, defaulting to `Left` when
-/// nothing is selected or the selection is not text.
-pub fn selected_text_align(scene: &Scene, ids: &[ElementId]) -> TextAlign {
-    if let Some(id) = ids.first() {
-        if let Some(Element::Text(t)) = scene.element_by_id(*id) {
-            return t.align;
-        }
-    }
-    TextAlign::Left
 }
 
 pub fn arrowhead_icon(on: bool, is_end: bool) -> impl IntoView {

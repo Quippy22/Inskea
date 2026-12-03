@@ -8,6 +8,8 @@ pub fn grid_overlay(
     hide_center: RwSignal<bool>,
     viewport: RwSignal<Viewport>,
 ) -> impl Fn() -> View {
+    // Memoize world_per_px so pure viewport pans do not rebuild the grid SVG DOM.
+    let wpx = create_memo(move |_| viewport.with(|vp| vp.world_per_px()));
     move || {
         let settings_state = settings.get();
         let gs = settings_state.grid_style;
@@ -76,7 +78,7 @@ pub fn grid_overlay(
         let hidden = move || hide_center.get();
         // The marker lives in world coordinates, so undo the viewport zoom to
         // keep its arms and dot the same size on screen at every zoom level.
-        let center_scale = format!("scale({})", viewport.get().world_per_px());
+        let center_scale = move || format!("scale({})", wpx.get());
         let center = match settings_state.center_style {
             CenterStyle::Crosshair => view! {
                 <g class:hidden=hidden transform=center_scale>

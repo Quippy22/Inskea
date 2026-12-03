@@ -8,7 +8,6 @@ use leptos::IntoView;
 
 /// Line/arrow-specific properties.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[repr(C)]
 pub struct LineStyle {
     pub curve_mode: CurveMode,
     #[serde(default)]
@@ -113,13 +112,9 @@ impl Line {
         let stroke = self.data.style.stroke_color.to_hex();
         let dash = self.data.style.stroke_style.stroke_dasharray();
         let linejoin = self.data.style.edge_style.stroke_linejoin();
-        let linecap = match self.data.style.edge_style {
-            super::EdgeStyle::Sharp => "butt",
-            super::EdgeStyle::Rounded => "round",
-        };
+        let linecap = self.data.style.edge_style.stroke_linecap();
         let d = path_d(&self.points, self.line_style.curve_mode);
         let opacity = self.data.style.opacity;
-        let sw2 = sw;
 
         let start_endpoints = self.points.first().zip(self.points.get(1));
         let end_endpoints = self
@@ -131,12 +126,12 @@ impl Line {
         let start_arrow = self
             .line_style
             .has_start_arrowhead
-            .then(|| start_endpoints.map(|(start, end)| arrowhead_polyline(end, start, sw2)))
+            .then(|| start_endpoints.map(|(start, end)| arrowhead_polyline(end, start, sw)))
             .flatten();
         let end_arrow = self
             .line_style
             .has_end_arrowhead
-            .then(|| end_endpoints.map(|(start, end)| arrowhead_polyline(start, end, sw2)))
+            .then(|| end_endpoints.map(|(start, end)| arrowhead_polyline(start, end, sw)))
             .flatten();
 
         let has_any_arrow = start_arrow.is_some() || end_arrow.is_some();

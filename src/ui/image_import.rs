@@ -9,7 +9,6 @@ use crate::ui::notify;
 use crate::util::window_size;
 use leptos::*;
 use std::rc::Rc;
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use wasm_bindgen_futures::JsFuture;
@@ -90,13 +89,9 @@ impl ImageImport {
                     );
                     continue;
                 }
-                if let Some(promise) = file_as_data_url(&file) {
-                    if let Ok(value) = JsFuture::from(promise).await {
-                        if let Some(data_url) = value.as_string() {
-                            data_urls.push(data_url);
-                            continue;
-                        }
-                    }
+                if let Some(data_url) = crate::ui::browser_io::read_file_data_url(&file).await {
+                    data_urls.push(data_url);
+                    continue;
                 }
                 notify::error(
                     this.doc.notifications,
@@ -162,43 +157,10 @@ impl ImageImport {
 
     /// Browser fallback for [`pick`]: a hidden file input.
     fn browser_pick(&self) {
-        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-            return;
-        };
-        let Ok(input) = document.create_element("input") else {
-            return;
-        };
-        input.set_attribute("type", "file").ok();
-        input.set_attribute("accept", BROWSER_ACCEPT).ok();
-        input.set_attribute("style", "display:none").ok();
-        let Some(body) = document.body() else {
-            return;
-        };
-        body.append_child(&input).ok();
-
-        let Ok(input_el) = input.clone().dyn_into::<web_sys::HtmlInputElement>() else {
-            input.remove();
-            return;
-        };
         let this = self.clone();
-        let input_for_change = input_el.clone();
-        let document_for_cleanup = document.clone();
-
-        let on_change = Closure::wrap(Box::new(move || {
-            let input_el = input_for_change.clone();
-            let files = input_el
-                .files()
-                .map(|list| (0..list.length()).filter_map(|i| list.item(i)).collect())
-                .unwrap_or_default();
-            if let Some(body) = document_for_cleanup.body() {
-                body.remove_child(&input_el).ok();
-            }
+        crate::ui::browser_io::pick_files(BROWSER_ACCEPT, false, move |files| {
             this.import_files(files, None);
-        }) as Box<dyn FnMut()>);
-
-        input_el.set_onchange(Some(on_change.as_ref().unchecked_ref()));
-        on_change.forget();
-        input_el.click();
+        });
     }
 }
 
@@ -269,28 +231,4 @@ fn downscale_raster(
         "image/png"
     };
     canvas.to_data_url_with_type(mime).ok()
-}
-
-/// Read a browser file as a data URL. Resolves with `null` when reading fails.
-fn file_as_data_url(file: &web_sys::File) -> Option<js_sys::Promise> {
-    let reader = web_sys::FileReader::new().ok()?;
-    let reader_for_promise = reader.clone();
-    let promise = js_sys::Promise::new(&mut move |resolve, reject| {
-        let reader_on_load = reader_for_promise.clone();
-        let resolve_load = resolve.clone();
-        let on_load = Closure::once(move || {
-            let result = reader_on_load.result().unwrap_or(JsValue::NULL);
-            let _ = resolve_load.call1(&JsValue::NULL, &result);
-        });
-        reader_for_promise.set_onload(Some(on_load.as_ref().unchecked_ref()));
-        on_load.forget();
-
-        let on_error = Closure::once(move || {
-            let _ = reject.call1(&JsValue::NULL, &JsValue::NULL);
-        });
-        reader_for_promise.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-        on_error.forget();
-    });
-    reader.read_as_data_url(file).ok()?;
-    Some(promise)
 }

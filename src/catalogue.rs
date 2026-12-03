@@ -62,36 +62,46 @@ impl PendingSnippet {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
+struct SnippetFileRef<'a> {
+    format_version: u32,
+    snippet: &'a Snippet,
+}
+
+#[derive(Deserialize)]
 struct SnippetFile {
+    #[allow(dead_code)]
     format_version: u32,
     snippet: Snippet,
 }
 
+#[derive(Deserialize)]
+struct VersionProbe {
+    #[serde(default)]
+    format_version: u32,
+}
+
 /// Serialize a global snippet with its format header.
 pub fn to_json(snippet: &Snippet) -> Result<String, String> {
-    let file = SnippetFile {
+    let file = SnippetFileRef {
         format_version: FORMAT_VERSION,
-        snippet: snippet.clone(),
+        snippet,
     };
     serde_json::to_string_pretty(&file).map_err(|e| format!("failed to serialize the snippet: {e}"))
 }
 
 /// Parse a global snippet file.
 pub fn from_json(input: &str) -> Result<Snippet, String> {
-    let raw: serde_json::Value =
+    let probe: VersionProbe =
         serde_json::from_str(input).map_err(|e| format!("failed to parse the snippet: {e}"))?;
-    let version = raw
-        .get("format_version")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(0) as u32;
+    let version = probe.format_version;
     if version == 0 || version > FORMAT_VERSION {
         return Err(format!(
             "unsupported snippet format version: {version} (expected 1 to {FORMAT_VERSION})"
         ));
     }
     let file: SnippetFile =
-        serde_json::from_value(raw).map_err(|e| format!("failed to parse the snippet: {e}"))?;
+        serde_json::from_str(input).map_err(|e| format!("failed to parse the snippet: {e}"))?;
     Ok(file.snippet)
 }
 

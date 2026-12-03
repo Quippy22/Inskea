@@ -274,16 +274,17 @@ fn pan_and_reposition(
 
 /// Create the commit function that saves textarea content back to the element.
 pub fn make_commit_edit(
-    editing_id: RwSignal<Option<ElementId>>,
-    editing_embedded: RwSignal<bool>,
-    editing_new: RwSignal<bool>,
-    edit_text: RwSignal<String>,
+    text_edit: super::state::TextEditState,
     scene: RwSignal<Scene>,
     push_snapshot: Rc<dyn Fn()>,
     discard_snapshot: Rc<dyn Fn()>,
     canvas_mode: RwSignal<CanvasMode>,
     settings: RwSignal<CanvasSettings>,
 ) -> Rc<dyn Fn()> {
+    let editing_id = text_edit.editing_id;
+    let editing_embedded = text_edit.editing_embedded;
+    let editing_new = text_edit.editing_new;
+    let edit_text = text_edit.edit_text;
     Rc::new(move || {
         if let Some(id) = editing_id.get() {
             let text = edit_text.get();

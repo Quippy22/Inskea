@@ -1,10 +1,10 @@
 use crate::canvas::CanvasMode;
 use crate::document::DocContext;
 use crate::edit_ops::{self, Clipboard};
-use crate::model::{Alignment, Distribution, Point};
+use crate::model::{Alignment, Distribution};
 use crate::tauri_bridge;
 use crate::ui::dock::Tool;
-use crate::ui::{icon, notify, MainMenuContext};
+use crate::ui::{notify, MainMenuContext};
 use leptos::ev;
 use leptos::*;
 use std::rc::Rc;
@@ -64,11 +64,9 @@ pub(crate) const MAIN_MENU_SHORTCUTS: &[(&str, &str)] = &[
 pub struct HotkeysContext {
     pub canvas_mode: RwSignal<CanvasMode>,
     pub selected_tool: RwSignal<Tool>,
-    pub eraser_active: RwSignal<bool>,
     pub doc: DocContext,
     pub main_menu: MainMenuContext,
     pub clipboard: RwSignal<Clipboard>,
-    pub cursor_world: RwSignal<Point>,
     pub shortcuts_open: RwSignal<bool>,
     /// A blocking dialog is open; canvas shortcuts stay quiet.
     pub modal_open: Signal<bool>,
@@ -93,10 +91,12 @@ fn next_tab_tool(current: Tool) -> Option<Tool> {
 }
 
 /// Browser defaults that would fire alongside an app shortcut (Save Page,
-/// Open File, New Window, bookmark, find-next, clipboard, history).
-fn is_browser_shortcut(key: &str, ctrl: bool, alt: bool) -> bool {
+/// Open File, New Window, bookmark, find-next, clipboard). Desktop-only
+/// shortcuts (`Ctrl+H`, `Ctrl+1/2/3`) are only claimed under Tauri so browser
+/// tab switching and history remain untouched.
+fn is_browser_shortcut(key: &str, ctrl: bool, alt: bool, is_tauri: bool) -> bool {
     if ctrl {
-        return matches!(
+        let common = matches!(
             key,
             "z" | "Z"
                 | "s"
@@ -113,12 +113,10 @@ fn is_browser_shortcut(key: &str, ctrl: bool, alt: bool) -> bool {
                 | "C"
                 | "t"
                 | "T"
-                | "h"
-                | "H"
-                | "1"
-                | "2"
-                | "3"
-        ) || (alt && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"));
+        );
+        let desktop_only = is_tauri && matches!(key, "h" | "H" | "1" | "2" | "3");
+        let align = alt && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown");
+        return common || desktop_only || align;
     }
     matches!(key, "Delete" | "Backspace")
 }
@@ -148,13 +146,13 @@ fn is_button_target(target: &web_sys::EventTarget) -> bool {
 }
 
 pub fn register_hotkeys(ctx: HotkeysContext) {
+    let is_tauri = tauri_bridge::is_tauri();
     let main_menu_open = ctx.main_menu.open;
     let main_menu = ctx.main_menu.clone();
     let shortcuts_open = ctx.shortcuts_open;
     let modal_open = ctx.modal_open;
     let unsaved_open = ctx.unsaved_open;
     let canvas_mode = ctx.canvas_mode;
-    let eraser_active = ctx.eraser_active;
     let selected_tool = ctx.selected_tool;
 
     let handle_menu_shortcut = {
@@ -214,16 +212,6 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
     };
 
     let handle_shortcut = move |key: &str, ctrl: bool, shift: bool, alt: bool| {
-        // Any plain mode or tool shortcut leaves the dock's eraser toggle.
-        if !ctrl
-            && !shift
-            && matches!(
-                key,
-                "s" | "a" | "d" | "e" | "1" | "2" | "3" | "4" | "5" | "f"
-            )
-        {
-            ctx.eraser_active.set(false);
-        }
         match (ctrl, key) {
             (true, "z") | (true, "Z") => {
                 if shift {
@@ -326,7 +314,7 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
             (true, "o") | (true, "O") => {
                 ctx.main_menu.open_file_dialog();
             }
-            (true, "h") | (true, "H") if tauri_bridge::is_tauri() => {
+            (true, "h") | (true, "H") if is_tauri => {
                 if ctx.main_menu.open.get_untracked() {
                     ctx.main_menu.close_menu();
                 } else {
@@ -334,13 +322,13 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                     ctx.main_menu.open.set(true);
                 }
             }
-            (true, "1") if tauri_bridge::is_tauri() => {
+            (true, "1") if is_tauri => {
                 ctx.main_menu.open_quick_slot(0);
             }
-            (true, "2") if tauri_bridge::is_tauri() => {
+            (true, "2") if is_tauri => {
                 ctx.main_menu.open_quick_slot(1);
             }
-            (true, "3") if tauri_bridge::is_tauri() => {
+            (true, "3") if is_tauri => {
                 ctx.main_menu.open_quick_slot(2);
             }
             (true, "s") | (true, "S") => {
@@ -387,19 +375,6 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                 edit_ops::copy_selection(ctx.doc.scene, ctx.doc.selected_ids, ctx.clipboard);
                 notify::info(ctx.doc.notifications, "Copied");
             }
-            (true, "v") | (true, "V") => {
-                let count_before = ctx.doc.scene.with_untracked(|s| s.element_count());
-                edit_ops::paste_clipboard(
-                    ctx.doc.scene,
-                    ctx.clipboard,
-                    ctx.doc.selected_ids,
-                    &ctx.push_snapshot,
-                    ctx.cursor_world,
-                );
-                if ctx.doc.scene.with_untracked(|s| s.element_count()) > count_before {
-                    notify::info(ctx.doc.notifications, "Pasted");
-                }
-            }
             (false, "Delete") | (false, "Backspace") => {
                 let ids = ctx.doc.selected_ids.get();
                 if !ids.is_empty() {
@@ -443,7 +418,7 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                     ))
                     || (!ctrl && key == "?" && !in_input);
                 if allow_global_in_menu {
-                    if is_browser_shortcut(&key, ctrl, alt) {
+                    if is_browser_shortcut(&key, ctrl, alt, is_tauri) {
                         ev.prevent_default();
                     }
                     handle_shortcut(&key, ctrl, shift, alt);
@@ -458,7 +433,7 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
             if in_input {
                 return;
             }
-            if canvas_mode.get() == CanvasMode::Draw && !eraser_active.get() {
+            if canvas_mode.get() == CanvasMode::Draw {
                 if let Some(tool) = next_tab_tool(selected_tool.get()) {
                     selected_tool.set(tool);
                 }
@@ -468,8 +443,9 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
         if in_input && !(ctrl && matches!(key.as_str(), "t" | "T")) {
             return;
         }
+        // Let Ctrl+V fall through so the DOM `paste` event delivers clipboard data.
         let is_paste = ctrl && matches!(key.as_str(), "v" | "V");
-        if is_browser_shortcut(&key, ctrl, alt) {
+        if is_browser_shortcut(&key, ctrl, alt, is_tauri) {
             ev.prevent_default();
         }
         if !is_paste {
@@ -484,17 +460,20 @@ mod tests {
 
     #[test]
     fn browser_shortcuts_are_claimed() {
-        assert!(is_browser_shortcut("s", true, false));
-        assert!(is_browser_shortcut("S", true, false));
-        assert!(is_browser_shortcut("n", true, false));
-        assert!(is_browser_shortcut("1", true, false));
-        assert!(is_browser_shortcut("h", true, false));
-        assert!(is_browser_shortcut("ArrowLeft", true, true));
-        assert!(is_browser_shortcut("Backspace", false, false));
-        assert!(!is_browser_shortcut("s", false, false));
-        assert!(!is_browser_shortcut("c", false, false));
-        assert!(!is_browser_shortcut("v", true, false));
-        assert!(!is_browser_shortcut("a", true, false));
+        assert!(is_browser_shortcut("s", true, false, false));
+        assert!(is_browser_shortcut("S", true, false, false));
+        assert!(is_browser_shortcut("n", true, false, false));
+        // Desktop-only shortcuts are claimed only in Tauri.
+        assert!(is_browser_shortcut("1", true, false, true));
+        assert!(is_browser_shortcut("h", true, false, true));
+        assert!(!is_browser_shortcut("1", true, false, false));
+        assert!(!is_browser_shortcut("h", true, false, false));
+        assert!(is_browser_shortcut("ArrowLeft", true, true, false));
+        assert!(is_browser_shortcut("Backspace", false, false, false));
+        assert!(!is_browser_shortcut("s", false, false, false));
+        assert!(!is_browser_shortcut("c", false, false, false));
+        assert!(!is_browser_shortcut("v", true, false, false));
+        assert!(!is_browser_shortcut("a", true, false, false));
     }
 
     #[test]
@@ -505,148 +484,5 @@ mod tests {
         ));
         assert!(matches!(next_tab_tool(Tool::Text), Some(Tool::Rectangle)));
         assert!(next_tab_tool(Tool::Freehand).is_none());
-    }
-}
-
-#[component]
-pub fn ShortcutsModal(shortcuts_open: RwSignal<bool>) -> impl IntoView {
-    let is_tauri = tauri_bridge::is_tauri();
-    move || {
-        if shortcuts_open.get() {
-            view! {
-                <>
-                    <div
-                        class="fixed inset-0 z-[60] bg-black/40"
-                        on:click=move |_| shortcuts_open.set(false)
-                    ></div>
-                    <div class="fixed inset-0 z-[61] grid place-items-center pointer-events-none">
-                        <div class="relative pointer-events-auto rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-5 px-7 max-w-4xl w-full mx-4 max-h-[85vh] overflow-y-auto">
-                            <button
-                                class="absolute top-3 right-3 text-subtle hover:text-fg transition-colors"
-                                on:click=move |_| shortcuts_open.set(false)
-                                title="Close"
-                            >
-                                {icon::close()}
-                            </button>
-                            <h2 class="text-lg font-semibold mb-4">"Keyboard Shortcuts"</h2>
-                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:justify-between gap-x-8 gap-y-6">
-                                <div class="min-w-0">
-                                    <h3 class="text-xs font-semibold text-subtle uppercase tracking-wider mb-2">
-                                        "Shapes"
-                                    </h3>
-                                    <table class="text-sm">
-                                        <tbody>
-                                            {TOOL_SHORTCUTS
-                                                .iter()
-                                                .map(|(key, desc)| {
-                                                    view! {
-                                                        <tr>
-                                                            <td class="py-1 pr-4 font-mono text-accent whitespace-nowrap align-top">
-                                                                {*key}
-                                                            </td>
-                                                            <td class="py-1 text-fg align-top">{*desc}</td>
-                                                        </tr>
-                                                    }
-                                                })
-                                                .collect::<Vec<_>>()}
-                                        </tbody>
-                                    </table>
-                                </div>
-                                <div class="min-w-0">
-                                    <h3 class="text-xs font-semibold text-subtle uppercase tracking-wider mb-2">
-                                        "Modes"
-                                    </h3>
-                                    <table class="text-sm">
-                                        <tbody>
-                                            {MODE_SHORTCUTS
-                                                .iter()
-                                                .map(|(key, desc)| {
-                                                    view! {
-                                                        <tr>
-                                                            <td class="py-1 pr-4 font-mono text-accent whitespace-nowrap align-top">
-                                                                {*key}
-                                                            </td>
-                                                            <td class="py-1 text-fg align-top">{*desc}</td>
-                                                        </tr>
-                                                    }
-                                                })
-                                                .collect::<Vec<_>>()}
-                                        </tbody>
-                                    </table>
-                                </div>
-                                <div class="min-w-0">
-                                    <h3 class="text-xs font-semibold text-subtle uppercase tracking-wider mb-2">
-                                        "File"
-                                    </h3>
-                                    <table class="text-sm">
-                                        <tbody>
-                                            {FILE_SHORTCUTS
-                                                .iter()
-                                                .map(|(key, desc)| {
-                                                    view! {
-                                                        <tr>
-                                                            <td class="py-1 pr-4 font-mono text-accent whitespace-nowrap align-top">
-                                                                {*key}
-                                                            </td>
-                                                            <td class="py-1 text-fg align-top">{*desc}</td>
-                                                        </tr>
-                                                    }
-                                                })
-                                                .collect::<Vec<_>>()}
-                                        </tbody>
-                                    </table>
-                                </div>
-                                <div class="min-w-0">
-                                    <h3 class="text-xs font-semibold text-subtle uppercase tracking-wider mb-2">
-                                        "Edit"
-                                    </h3>
-                                    <table class="text-sm">
-                                        <tbody>
-                                            {EDIT_SHORTCUTS
-                                                .iter()
-                                                .map(|(key, desc)| {
-                                                    view! {
-                                                        <tr>
-                                                            <td class="py-1 pr-4 font-mono text-accent whitespace-nowrap align-top">
-                                                                {*key}
-                                                            </td>
-                                                            <td class="py-1 text-fg align-top">{*desc}</td>
-                                                        </tr>
-                                                    }
-                                                })
-                                                .collect::<Vec<_>>()}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                            {is_tauri.then(|| view! {
-                                <div class="mt-6 pt-5 border-t border-border/60">
-                                    <h3 class="text-xs font-semibold text-subtle uppercase tracking-wider mb-2">
-                                        "Main Menu"
-                                    </h3>
-                                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-1 text-sm">
-                                        {MAIN_MENU_SHORTCUTS
-                                            .iter()
-                                            .map(|(key, desc)| {
-                                                view! {
-                                                    <div class="flex items-baseline gap-4 py-1">
-                                                        <span class="font-mono text-accent whitespace-nowrap shrink-0">
-                                                            {*key}
-                                                        </span>
-                                                        <span class="text-fg">{*desc}</span>
-                                                    </div>
-                                                }
-                                            })
-                                            .collect::<Vec<_>>()}
-                                    </div>
-                                </div>
-                            })}
-                        </div>
-                    </div>
-                </>
-            }.into_view()
-        } else {
-            view! {}.into_view()
-        }
     }
 }

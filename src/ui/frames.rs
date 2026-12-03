@@ -28,7 +28,6 @@ pub struct FramesContext {
     pub viewport: RwSignal<Viewport>,
     pub canvas_mode: RwSignal<CanvasMode>,
     pub selected_tool: RwSignal<Tool>,
-    pub eraser_active: RwSignal<bool>,
     pub push_snapshot: Rc<dyn Fn()>,
     pub notifications: Notifications,
     pub settings: RwSignal<CanvasSettings>,
@@ -63,7 +62,7 @@ impl FramesContext {
 
     /// Export `frame_id` as PNG (`as_png = true`) or SVG (`as_png = false`).
     pub fn export_frame(&self, frame_id: ElementId, as_png: bool) {
-        let bg = self.settings.get_untracked().theme;
+        let bg = self.settings.with_untracked(|s| s.theme);
         let notifications = self.notifications;
         self.scene
             .with_untracked(|s| export::export_frame(s, frame_id, as_png, bg, notifications));
@@ -71,7 +70,7 @@ impl FramesContext {
 
     /// Export `frame_id` as a 1-page PDF.
     pub fn export_frame_pdf(&self, frame_id: ElementId) {
-        let bg = self.settings.get_untracked().theme;
+        let bg = self.settings.with_untracked(|s| s.theme);
         let notifications = self.notifications;
         self.scene
             .with_untracked(|s| export::export_frame_pdf(s, frame_id, bg, notifications));
@@ -79,7 +78,7 @@ impl FramesContext {
 
     /// Export all frames in document sequence as a multi-page PDF document.
     pub fn export_all_frames_pdf(&self) {
-        let bg = self.settings.get_untracked().theme;
+        let bg = self.settings.with_untracked(|s| s.theme);
         let notifications = self.notifications;
         self.scene
             .with_untracked(|s| export::export_all_frames_pdf(s, bg, notifications));
@@ -112,10 +111,10 @@ impl FramesContext {
             return;
         }
         let changed = self.scene.with_untracked(|s| {
-            s.frames_ordered()
-                .into_iter()
-                .find(|f| f.data.id == id)
-                .is_some_and(|f| f.name != trimmed)
+            matches!(
+                s.element_by_id(id),
+                Some(crate::model::Element::Frame(f)) if f.name != trimmed
+            )
         });
         if changed {
             edit_ops::mutate_scene(self.scene, &self.push_snapshot, |s| {
@@ -198,7 +197,6 @@ impl FramesContext {
         self.menu.set(None);
         self.selected_tool.set(Tool::Frame);
         self.canvas_mode.set(CanvasMode::Draw);
-        self.eraser_active.set(false);
     }
 }
 
@@ -228,7 +226,12 @@ pub fn FramesPanel(context: FramesContext) -> impl IntoView {
 
     let frames_memo = {
         let scene = context.scene;
-        create_memo(move |_| scene.with(|s| s.frames_ordered()))
+        create_memo(move |_| {
+            if !open.get() {
+                return Vec::new();
+            }
+            scene.with(|s| s.frames_ordered())
+        })
     };
 
     view! {
@@ -594,9 +597,10 @@ pub fn FramesContextMenu(context: FramesContext) -> impl IntoView {
                         on:click=move |_| {
                             close();
                             let frame_opt = ctx_rename.scene.with_untracked(|s| {
-                                s.frames_ordered()
-                                    .into_iter()
-                                    .find(|f| f.data.id == item.id)
+                                match s.element_by_id(item.id) {
+                                    Some(crate::model::Element::Frame(f)) => Some(f.clone()),
+                                    _ => None,
+                                }
                             });
                             if let Some(f) = frame_opt {
                                 ctx_rename.begin_rename(&f);

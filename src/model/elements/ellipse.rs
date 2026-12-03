@@ -114,39 +114,24 @@ impl Ellipse {
 
 impl HitTest for Ellipse {
     fn hit_test(&self, point: Point, margin: f64) -> bool {
-        let cx = self.data.world_point.x + self.data.width / 2.0;
-        let cy = self.data.world_point.y + self.data.height / 2.0;
-        let pt = Point::unrotate(point, cx, cy, self.data.rotation);
-        let px = pt.x;
-        let py = pt.y;
-        let has_fill = self.data.style.fill_color.is_some();
-        if has_fill {
-            px >= self.data.world_point.x - margin
-                && px <= self.data.world_point.x + self.data.width + margin
-                && py >= self.data.world_point.y - margin
-                && py <= self.data.world_point.y + self.data.height + margin
-        } else {
-            let cx = self.data.world_point.x + self.data.width / 2.0;
-            let cy = self.data.world_point.y + self.data.height / 2.0;
-            let hw = self.data.width / 2.0;
-            let hh = self.data.height / 2.0;
-            let dx = (px - cx) / hw.max(1.0);
-            let dy = (py - cy) / hh.max(1.0);
-            let dist = (dx * dx + dy * dy).sqrt();
-            let edge_dist = (dist - 1.0).abs() * hw.min(hh).max(1.0);
-            edge_dist <= margin + self.data.style.stroke_width
+        let center = self.data.center();
+        let pt = Point::unrotate(point, center.x, center.y, self.data.rotation);
+        if self.data.style.fill_color.is_some() {
+            return self.data.bounds().padded(margin).contains_point(pt);
         }
+        let hw = self.data.width / 2.0;
+        let hh = self.data.height / 2.0;
+        let dx = (pt.x - center.x) / hw.max(1.0);
+        let dy = (pt.y - center.y) / hh.max(1.0);
+        let dist = dx.hypot(dy);
+        let edge_dist = (dist - 1.0).abs() * hw.min(hh).max(1.0);
+        edge_dist <= margin + self.data.style.stroke_width
     }
 }
 
 impl Bounds for Ellipse {
     fn bounds(&self) -> Rect {
-        Rect::new(
-            self.data.world_point.x,
-            self.data.world_point.y,
-            self.data.width,
-            self.data.height,
-        )
+        self.data.bounds()
     }
 }
 

@@ -181,7 +181,6 @@ pub(crate) fn apply_draw_style(el: &mut Element, props: &CanvasInputs) {
 ///   click (below MIN_DRAG_DIST) never pollutes the undo stack.
 pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasInputs) {
     let tool = props.selected_tool.get();
-    let color = props.selected_color.get();
 
     if tool == Tool::Text {
         let hit = props.scene.with(|scene| {
@@ -190,11 +189,8 @@ pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasI
         });
         if let Some(Element::Text(text_elem)) = hit {
             let id = text_elem.data.id;
-            let text = text_elem.wrapped.raw.to_string();
-            st.text_edit.editing_embedded.set(false);
-            st.text_edit.editing_new.set(false);
-            st.text_edit.edit_text.set(text);
-            st.text_edit.editing_id.set(Some(id));
+            st.text_edit
+                .begin(id, false, false, text_elem.wrapped.raw.to_string());
             st.selected_ids.set(vec![id]);
             props.canvas_mode.set(CanvasMode::Select);
             return;
@@ -214,10 +210,7 @@ pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasI
                 align: TextAlign::Left,
             }));
         });
-        st.text_edit.editing_embedded.set(false);
-        st.text_edit.editing_new.set(true);
-        st.text_edit.edit_text.set(String::new());
-        st.text_edit.editing_id.set(Some(id));
+        st.text_edit.begin(id, false, true, String::new());
         return;
     }
 
@@ -235,7 +228,6 @@ pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasI
         st.drawing.set(Some(DrawingState {
             anchor: (world.x, world.y),
             tool,
-            color,
             element_id: Some(id),
             start_binding: None,
         }));
@@ -250,7 +242,6 @@ pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasI
     st.drawing.set(Some(DrawingState {
         anchor: (anchor.x, anchor.y),
         tool,
-        color,
         element_id: None,
         start_binding,
     }));
@@ -300,7 +291,7 @@ pub fn draw_pointer_up(
             state.tool,
             anchor,
             end,
-            state.color,
+            props.default_style.get_untracked().stroke_color,
             st.shift_pressed.get(),
             props.default_connector_variant.get_untracked(),
             state.start_binding,
@@ -378,23 +369,25 @@ mod tests {
         use leptos::{create_runtime, create_rw_signal, Signal};
         let runtime = create_runtime();
 
-        let mut st = CanvasState::new();
-        let mut settings = crate::canvas::settings::CanvasSettings::default();
-        settings.auto_return_to_pan = true;
+        let selected_ids = create_rw_signal(Vec::new());
+        let chart_editing_id = create_rw_signal(None);
+        let mut st = CanvasState::new(selected_ids, chart_editing_id);
+        let settings = crate::canvas::settings::CanvasSettings {
+            auto_return_to_pan: true,
+            ..Default::default()
+        };
 
         let scene_sig = create_rw_signal(Scene::new());
         let mode_sig = create_rw_signal(CanvasMode::Draw);
 
         let mut props = CanvasInputs {
-            selected_ids: create_rw_signal(Vec::new()),
+            selected_ids,
             cursor_screen: create_rw_signal((0.0, 0.0)),
             cursor_world: create_rw_signal(Point::new(0.0, 0.0)),
             viewport: create_rw_signal(crate::canvas::Viewport::default()),
             selected_tool: create_rw_signal(Tool::Freehand),
-            selected_color: create_rw_signal(Color::new(Color::WHITE)),
             canvas_mode: mode_sig,
             scene: scene_sig,
-            eraser_active: create_rw_signal(false),
             settings: create_rw_signal(settings),
             hide_center: create_rw_signal(false),
             push_snapshot: std::rc::Rc::new(|| ()),
@@ -406,7 +399,7 @@ mod tests {
             default_connector_variant: create_rw_signal(ConnectorVariant::Direct),
             default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
             default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
-            chart_editing_id: create_rw_signal(None),
+            chart_editing_id,
             theme_open: create_rw_signal(false),
             modal_open: Signal::derive(|| false),
             on_context_menu: std::rc::Rc::new(|_, _| ()),
@@ -423,7 +416,6 @@ mod tests {
         st.drawing.set(Some(DrawingState {
             anchor: (0.0, 0.0),
             tool: Tool::Freehand,
-            color: Color::new(Color::WHITE),
             element_id: Some(1),
             start_binding: None,
         }));
@@ -440,23 +432,25 @@ mod tests {
         use leptos::{create_runtime, create_rw_signal, Signal};
         let runtime = create_runtime();
 
-        let mut st = CanvasState::new();
-        let mut settings = crate::canvas::settings::CanvasSettings::default();
-        settings.auto_return_to_pan = false;
+        let selected_ids = create_rw_signal(Vec::new());
+        let chart_editing_id = create_rw_signal(None);
+        let mut st = CanvasState::new(selected_ids, chart_editing_id);
+        let settings = crate::canvas::settings::CanvasSettings {
+            auto_return_to_pan: false,
+            ..Default::default()
+        };
 
         let scene_sig = create_rw_signal(Scene::new());
         let mode_sig = create_rw_signal(CanvasMode::Draw);
 
         let mut props = CanvasInputs {
-            selected_ids: create_rw_signal(Vec::new()),
+            selected_ids,
             cursor_screen: create_rw_signal((0.0, 0.0)),
             cursor_world: create_rw_signal(Point::new(0.0, 0.0)),
             viewport: create_rw_signal(crate::canvas::Viewport::default()),
             selected_tool: create_rw_signal(Tool::Freehand),
-            selected_color: create_rw_signal(Color::new(Color::WHITE)),
             canvas_mode: mode_sig,
             scene: scene_sig,
-            eraser_active: create_rw_signal(false),
             settings: create_rw_signal(settings),
             hide_center: create_rw_signal(false),
             push_snapshot: std::rc::Rc::new(|| ()),
@@ -468,7 +462,7 @@ mod tests {
             default_connector_variant: create_rw_signal(ConnectorVariant::Direct),
             default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
             default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
-            chart_editing_id: create_rw_signal(None),
+            chart_editing_id,
             theme_open: create_rw_signal(false),
             modal_open: Signal::derive(|| false),
             on_context_menu: std::rc::Rc::new(|_, _| ()),
@@ -485,7 +479,6 @@ mod tests {
         st.drawing.set(Some(DrawingState {
             anchor: (0.0, 0.0),
             tool: Tool::Freehand,
-            color: Color::new(Color::WHITE),
             element_id: Some(1),
             start_binding: None,
         }));

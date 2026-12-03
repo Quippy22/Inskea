@@ -8,8 +8,6 @@ use crate::ui::notify;
 use crate::util::window_size;
 use leptos::*;
 use std::rc::Rc;
-use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 /// Accepted file extensions/MIME types for tabular chart import in the browser.
@@ -108,7 +106,7 @@ impl ChartImport {
             for file in files {
                 let name = file.name();
                 let title_hint = file_stem_title(&name);
-                match read_file_text(&file).await {
+                match crate::ui::browser_io::read_file_text(&file).await {
                     Ok(text) => entries.push((text, title_hint)),
                     Err(_) => {
                         notify::error(this.doc.notifications, format!("Could not read {name}."))
@@ -137,10 +135,10 @@ impl ChartImport {
         let selected = self.doc.selected_ids.get_untracked();
         if at.is_none() && selected.len() == 1 {
             let sel_id = selected[0];
-            let is_chart = self
-                .doc
-                .scene
-                .with_untracked(|s| matches!(s.element_by_id(sel_id), Some(Element::Chart(_))));
+            let is_chart = self.doc.scene.with_untracked(|s| {
+                s.with_element(sel_id, |el, _| matches!(el, Element::Chart(_)))
+                    .unwrap_or(false)
+            });
             if is_chart {
                 edit_ops::mutate_scene(self.doc.scene, &self.push_snapshot, |scene| {
                     if let Some(mut element) = scene.element_by_id_mut(sel_id) {
@@ -151,7 +149,6 @@ impl ChartImport {
                             chart.items = items;
                         }
                     }
-                    scene.refresh_connectors_for(sel_id);
                 });
                 notify::info(
                     self.doc.notifications,
@@ -251,43 +248,10 @@ impl ChartImport {
     }
 
     fn browser_pick_csv(&self) {
-        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-            return;
-        };
-        let Ok(input) = document.create_element("input") else {
-            return;
-        };
-        input.set_attribute("type", "file").ok();
-        input.set_attribute("accept", BROWSER_ACCEPT_CSV).ok();
-        input.set_attribute("style", "display:none").ok();
-        let Some(body) = document.body() else {
-            return;
-        };
-        body.append_child(&input).ok();
-
-        let Ok(input_el) = input.clone().dyn_into::<web_sys::HtmlInputElement>() else {
-            input.remove();
-            return;
-        };
         let this = self.clone();
-        let input_for_change = input_el.clone();
-        let document_for_cleanup = document.clone();
-
-        let on_change = Closure::wrap(Box::new(move || {
-            let input_el = input_for_change.clone();
-            let files: Vec<web_sys::File> = input_el
-                .files()
-                .map(|list| (0..list.length()).filter_map(|i| list.item(i)).collect())
-                .unwrap_or_default();
-            if let Some(body) = document_for_cleanup.body() {
-                body.remove_child(&input_el).ok();
-            }
+        crate::ui::browser_io::pick_files(BROWSER_ACCEPT_CSV, false, move |files| {
             this.import_files(files, None);
-        }) as Box<dyn FnMut()>);
-
-        input_el.set_onchange(Some(on_change.as_ref().unchecked_ref()));
-        on_change.forget();
-        input_el.click();
+        });
     }
 }
 
@@ -317,37 +281,6 @@ fn file_stem_title(path_or_name: &str) -> Option<String> {
     };
     let cleaned = stem.replace(['_', '-'], " ").trim().to_string();
     (!cleaned.is_empty()).then_some(cleaned)
-}
-
-async fn read_file_text(file: &web_sys::File) -> Result<String, ()> {
-    let reader = web_sys::FileReader::new().map_err(|_| ())?;
-    let promise = js_sys::Promise::new(&mut |resolve, reject| {
-        let reader_ok = reader.clone();
-        let resolve = resolve.clone();
-        let reject_onload = reject.clone();
-        let reject_onerror = reject.clone();
-        let onload = Closure::once(move || {
-            if let Ok(res) = reader_ok.result() {
-                let _ = resolve.call1(&JsValue::NULL, &res);
-            } else {
-                let _ = reject_onload.call0(&JsValue::NULL);
-            }
-        });
-        let onerror = Closure::once(move || {
-            let _ = reject_onerror.call0(&JsValue::NULL);
-        });
-        reader.set_onload(Some(onload.as_ref().unchecked_ref()));
-        reader.set_onerror(Some(onerror.as_ref().unchecked_ref()));
-        onload.forget();
-        onerror.forget();
-        if reader.read_as_text(file).is_err() {
-            let _ = reject.call0(&JsValue::NULL);
-        }
-    });
-    let value = wasm_bindgen_futures::JsFuture::from(promise)
-        .await
-        .map_err(|_| ())?;
-    value.as_string().ok_or(())
 }
 
 #[cfg(test)]

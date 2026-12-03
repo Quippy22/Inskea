@@ -31,11 +31,8 @@ impl Freehand {
         if self.points.len() > 2 {
             self.points = simplify_points(&self.points, epsilon);
         }
-        // Drop the growth capacity reserved while the stroke was live; the
-        // finished stroke only needs one slot per surviving point.
-        self.points = std::mem::take(&mut self.points)
-            .into_boxed_slice()
-            .into_vec();
+        // Drop the growth capacity reserved while the stroke was live.
+        self.points.shrink_to_fit();
     }
 
     /// Finalise a live stroke, simplifying it with a tolerance that
@@ -83,43 +80,40 @@ fn simplify_points(points: &[Point], epsilon: f64) -> Vec<Point> {
         return points.to_vec();
     }
 
-    let (x1, y1) = (points[0].x, points[0].y);
-    let (x2, y2) = (points[n - 1].x, points[n - 1].y);
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[n - 1] = true;
 
-    let mut max_dist = 0.0;
-    let mut max_idx = 0;
+    let mut stack = vec![(0usize, n - 1)];
+    while let Some((start, end)) = stack.pop() {
+        if end <= start + 1 {
+            continue;
+        }
+        let a = points[start];
+        let b = points[end];
+        let mut max_dist = 0.0;
+        let mut max_idx = start;
 
-    for (i, p) in points[1..n - 1].iter().enumerate() {
-        let dist = perpendicular_dist(p.x, p.y, x1, y1, x2, y2);
-        if dist > max_dist {
-            max_dist = dist;
-            max_idx = i + 1;
+        for (i, &p) in points.iter().enumerate().take(end).skip(start + 1) {
+            let dist = Point::dist_to_segment(p, a, b);
+            if dist > max_dist {
+                max_dist = dist;
+                max_idx = i;
+            }
+        }
+
+        if max_dist > epsilon {
+            keep[max_idx] = true;
+            stack.push((start, max_idx));
+            stack.push((max_idx, end));
         }
     }
 
-    if max_dist > epsilon {
-        let mut left = simplify_points(&points[..=max_idx], epsilon);
-        let right = simplify_points(&points[max_idx..], epsilon);
-        left.pop();
-        left.extend(right);
-        left
-    } else {
-        vec![points[0], points[n - 1]]
-    }
-}
-
-fn perpendicular_dist(px: f64, py: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
-    let dx = x2 - x1;
-    let dy = y2 - y1;
-    let len_sq = dx * dx + dy * dy;
-    if len_sq == 0.0 {
-        return (px - x1).hypot(py - y1);
-    }
-    let t = ((px - x1) * dx + (py - y1) * dy) / len_sq;
-    let t = t.clamp(0.0, 1.0);
-    let proj_x = x1 + t * dx;
-    let proj_y = y1 + t * dy;
-    (px - proj_x).hypot(py - proj_y)
+    points
+        .iter()
+        .zip(keep)
+        .filter_map(|(&p, k)| k.then_some(p))
+        .collect()
 }
 
 // ── Trait implementations ──────────────────────────────────────────────
@@ -168,10 +162,7 @@ impl Render for Freehand {
             self.data.style.stroke_style.stroke_dasharray()
         };
         let linejoin = self.data.style.edge_style.stroke_linejoin();
-        let linecap = match self.data.style.edge_style {
-            super::EdgeStyle::Sharp => "butt",
-            super::EdgeStyle::Rounded => "round",
-        };
+        let linecap = self.data.style.edge_style.stroke_linecap();
         let opacity = self.data.style.opacity;
         let pts = render_points_for_zoom(&self.points, zoom);
         let d = if zoom < 0.45 {

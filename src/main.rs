@@ -1,12 +1,14 @@
-#![allow(clippy::redundant_locals)]
 mod app;
 mod canvas;
 mod catalogue;
 mod document;
 mod edit_ops;
 mod fonts;
+mod history;
 mod hotkeys;
+mod lifecycle;
 mod model;
+mod paste_drop;
 pub mod pdf;
 mod skea;
 mod storage;

@@ -9,34 +9,44 @@ use crate::model::Scene;
 /// Version 7 added embedded images; version 8 added connectors; version 9
 /// added adjustable connector routes; version 10 added hand-shaped elbow
 /// bends; version 11 added text labels attached to elements; version 12 added
-/// document-local catalogue snippets.
-pub const FORMAT_VERSION: u32 = 12;
+/// document-local catalogue snippets; version 13 added rotated elbow
+/// orientation.
+pub const FORMAT_VERSION: u32 = 13;
 
 /// Oldest format this build still reads.
 const MIN_FORMAT_VERSION: u32 = 6;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
+struct SkeaFileRef<'a> {
+    format_version: u32,
+    scene: &'a Scene,
+}
+
+#[derive(Deserialize)]
 struct SkeaFile {
+    #[allow(dead_code)]
     format_version: u32,
     scene: Scene,
 }
 
+#[derive(Deserialize)]
+struct VersionProbe {
+    #[serde(default)]
+    format_version: u32,
+}
+
 pub fn save_to_string(scene: &Scene) -> Result<String, String> {
-    let file = SkeaFile {
+    let file = SkeaFileRef {
         format_version: FORMAT_VERSION,
-        scene: scene.clone(),
+        scene,
     };
     serde_json::to_string_pretty(&file).map_err(|e| format!("failed to serialize the drawing: {e}"))
 }
 
 pub fn load_from_str(input: &str) -> Result<Scene, String> {
-    let raw: serde_json::Value =
+    let probe: VersionProbe =
         serde_json::from_str(input).map_err(|e| format!("failed to parse .skea file: {e}"))?;
-
-    let version = raw
-        .get("format_version")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
+    let version = probe.format_version;
 
     if !(MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&version) {
         return Err(format!(
@@ -45,7 +55,7 @@ pub fn load_from_str(input: &str) -> Result<Scene, String> {
     }
 
     let file: SkeaFile =
-        serde_json::from_value(raw).map_err(|e| format!("failed to parse .skea file: {e}"))?;
+        serde_json::from_str(input).map_err(|e| format!("failed to parse .skea file: {e}"))?;
     let mut scene = file.scene;
     scene.normalize_groups();
     migrate(&mut scene, version);
@@ -66,19 +76,10 @@ fn prewarm_images(scene: &Scene) {
 
 /// Bring a scene written by an older supported build up to the current layout.
 ///
-/// v7 added embedded images, v8 added connectors, v9 added the optional
-/// route-tuning fields on connectors, v10 added hand-shaped elbow bends,
-/// v11 added optional embedded text, and v12 added the local snippet
-/// catalogue. Older elements and scenes deserialize the new optional fields
-/// through their serde defaults, so no scene rewriting is needed. Connector
-/// endpoints are stored next to their bindings, though, so
-/// every load re-pins them from the
-/// bound shape and drops bindings whose shape or connection point no longer
-/// exists. That repairs early-v8 files saved before the two were kept in sync,
-/// and hand-edited files.
-fn migrate(scene: &mut Scene, from_version: u32) {
+/// Connector endpoints are already re-pinned by `Scene::from_file` during
+/// deserialization; keep this hook for future schema migrations.
+fn migrate(_scene: &mut Scene, from_version: u32) {
     debug_assert!(from_version <= FORMAT_VERSION);
-    scene.sync_all_connectors();
 }
 
 #[cfg(test)]
@@ -412,6 +413,7 @@ mod tests {
             curve_bend: None,
             elbow_split: None,
             elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
         }));
 
         let saved = save_to_string(&scene).unwrap();
@@ -490,6 +492,7 @@ mod tests {
             curve_bend: Some(-0.35),
             elbow_split: Some(0.3),
             elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
         }));
 
         let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
@@ -535,6 +538,7 @@ mod tests {
             curve_bend: None,
             elbow_split: None,
             elbow_bends: bends.clone(),
+            elbow_angle: 0.0,
         }));
 
         let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
@@ -558,6 +562,46 @@ mod tests {
         };
         assert!(connector.elbow_bends.is_empty());
         assert_eq!(connector.route_points().len(), 4);
+    }
+
+    #[test]
+    fn round_trip_rotated_elbow_angle_and_v12_fallback() {
+        use crate::model::elements::connector::Connector;
+        use crate::model::elements::ConnectorVariant;
+
+        let mut scene = Scene::new();
+        scene.add_element(Element::Connector(Connector {
+            data: ElementData::new(0),
+            points: vec![Point::new(0.0, 0.0), Point::new(100.0, 100.0)].into_boxed_slice(),
+            line_style: LineStyle::default(),
+            variant: ConnectorVariant::Straight,
+            start_binding: None,
+            end_binding: None,
+            curve_bend: None,
+            elbow_split: None,
+            elbow_bends: vec![Point::new(0.25, 0.0), Point::new(0.25, 0.5)],
+            elbow_angle: 0.75,
+        }));
+
+        let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
+        let Some(Element::Connector(connector)) = loaded.elements().first().cloned() else {
+            panic!("expected connector");
+        };
+        assert!((connector.elbow_angle - 0.75).abs() < 1e-12);
+
+        // v12 files predate `elbow_angle` and must default to 0.0.
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&save_to_string(&scene).unwrap()).unwrap();
+        raw["format_version"] = serde_json::json!(12);
+        raw["scene"]["elements"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("elbow_angle");
+        let loaded = load_from_str(&serde_json::to_string(&raw).unwrap()).unwrap();
+        let Some(Element::Connector(connector)) = loaded.elements().first().cloned() else {
+            panic!("expected connector");
+        };
+        assert_eq!(connector.elbow_angle, 0.0);
     }
 
     #[test]
@@ -609,6 +653,7 @@ mod tests {
             curve_bend: None,
             elbow_split: None,
             elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
         }));
 
         let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
@@ -635,6 +680,7 @@ mod tests {
             curve_bend: None,
             elbow_split: None,
             elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
         }));
 
         let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
@@ -662,6 +708,7 @@ mod tests {
             curve_bend: None,
             elbow_split: None,
             elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
         }));
 
         let mut raw: serde_json::Value =

@@ -26,10 +26,7 @@ use self::group::group_section;
 use self::layers::layers_section;
 use self::sliders::sliders_section;
 use self::style::style_section;
-use self::utils::{
-    read_panel_state, selected_chart_style, selected_connector_variant, selected_frame_style,
-    selected_text_align, single_selected_element, uniform_icon_seg,
-};
+use self::utils::{read_panel_snapshot, set_if_changed, uniform_icon_seg};
 use crate::canvas::settings::CanvasSettings;
 use crate::canvas::{CanvasMode, Viewport};
 use crate::edit_ops;
@@ -136,12 +133,12 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     let is_horizontal = Signal::derive(move || zone.get().is_horizontal());
     let styling_kind = Signal::derive(move || {
         let ids = selected_ids.get();
-        let el =
-            leptos::untrack(|| scene.with_untracked(|scene| single_selected_element(scene, &ids)));
-        if let Some(el) = el {
-            return el.styling_kind();
-        }
-        selected_tool.get().styling_kind()
+        let kind = leptos::untrack(|| {
+            ids.first().and_then(|&id| {
+                scene.with_untracked(|scene| scene.with_element(id, |el, _| el.styling_kind()))
+            })
+        });
+        kind.unwrap_or_else(|| selected_tool.get().styling_kind())
     });
 
     let is_text = Signal::derive(move || styling_kind.get() == StylingKind::Text);
@@ -176,27 +173,37 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
     let has_single_selected_chart = Signal::derive(move || {
         let ids = selected_ids.get();
-        ids.len() == 1 && scene.with(|s| matches!(s.element_by_id(ids[0]), Some(Element::Chart(_))))
+        ids.len() == 1
+            && scene.with(|s| {
+                s.with_element(ids[0], |el, _| matches!(el, Element::Chart(_)))
+                    .unwrap_or(false)
+            })
     });
     let has_single_selected_frame = Signal::derive(move || {
         let ids = selected_ids.get();
-        ids.len() == 1 && scene.with(|s| matches!(s.element_by_id(ids[0]), Some(Element::Frame(_))))
+        ids.len() == 1
+            && scene.with(|s| {
+                s.with_element(ids[0], |el, _| matches!(el, Element::Frame(_)))
+                    .unwrap_or(false)
+            })
     });
 
-    let (init_style, init_line_style) = scene.with_untracked(|scene| {
-        read_panel_state(
+    let init = scene.with_untracked(|scene| {
+        read_panel_snapshot(
             scene,
             &selected_ids.get_untracked(),
             &default_style.get_untracked(),
             &default_line_style.get_untracked(),
+            default_connector_variant.get_untracked(),
+            &default_chart_style.get_untracked(),
             &default_frame_style.get_untracked(),
             selected_tool.get_untracked(),
         )
     });
 
-    let local_style = create_rw_signal(init_style);
-    let local_line_style = create_rw_signal(init_line_style);
-    let local_embedded_text_color = create_rw_signal(Color::default());
+    let local_style = create_rw_signal(init.style);
+    let local_line_style = create_rw_signal(init.line_style);
+    let local_embedded_text_color = create_rw_signal(init.embedded_color);
     let has_embedded_text = Signal::derive(move || {
         let ids = selected_ids.get();
         if ids.len() != 1 {
@@ -204,37 +211,17 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         }
         scene.with(|scene| {
             scene
-                .element_by_id(ids[0])
-                .is_some_and(|element| element.data().embedded_text.is_some())
+                .with_element(ids[0], |el, _| el.data().embedded_text.is_some())
+                .unwrap_or(false)
         })
     });
-    let local_connector_variant = create_rw_signal(scene.with_untracked(|scene| {
-        selected_connector_variant(
-            scene,
-            &selected_ids.get_untracked(),
-            default_connector_variant.get_untracked(),
-        )
-    }));
-    let local_chart_style = create_rw_signal(scene.with_untracked(|scene| {
-        selected_chart_style(
-            scene,
-            &selected_ids.get_untracked(),
-            default_chart_style.get_untracked(),
-        )
-    }));
-    let local_frame_style = create_rw_signal(scene.with_untracked(|scene| {
-        selected_frame_style(
-            scene,
-            &selected_ids.get_untracked(),
-            default_frame_style.get_untracked(),
-        )
-    }));
+    let local_connector_variant = create_rw_signal(init.connector_variant);
+    let local_chart_style = create_rw_signal(init.chart_style);
+    let local_frame_style = create_rw_signal(init.frame_style);
 
     let stroke_size = create_rw_signal(local_style.get_untracked().stroke_width);
     let text_size = create_rw_signal(local_style.get_untracked().font_size);
-    let text_align = create_rw_signal(
-        scene.with_untracked(|scene| selected_text_align(scene, &selected_ids.get_untracked())),
-    );
+    let text_align = create_rw_signal(init.align);
     let roundness = create_rw_signal(local_style.get_untracked().roundness);
     let opacity = create_rw_signal(local_style.get_untracked().opacity * 100.0);
     let is_rounded = Signal::derive(move || local_style.get().edge_style == EdgeStyle::Rounded);
@@ -269,62 +256,34 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         let _dcv = default_connector_variant.get();
         let _dcs = default_chart_style.get();
         let _dfs = default_frame_style.get();
-        let (new_style, new_line_style, align, embedded_color, variant, chart_style, frame_style) =
-            leptos::untrack(|| {
-                scene.with_untracked(|scene| {
-                    let ids = selected_ids.get_untracked();
-                    let (style, line_style) = read_panel_state(
-                        scene,
-                        &ids,
-                        &default_style.get_untracked(),
-                        &default_line_style.get_untracked(),
-                        &default_frame_style.get_untracked(),
-                        selected_tool.get_untracked(),
-                    );
-                    let align = selected_text_align(scene, &ids);
-                    let embedded_color = ids
-                        .first()
-                        .and_then(|id| scene.element_by_id(*id))
-                        .and_then(|element| {
-                            element.data().embedded_text.as_ref().map(|text| text.color)
-                        });
-                    let variant = selected_connector_variant(
-                        scene,
-                        &ids,
-                        default_connector_variant.get_untracked(),
-                    );
-                    let chart_style =
-                        selected_chart_style(scene, &ids, default_chart_style.get_untracked());
-                    let frame_style =
-                        selected_frame_style(scene, &ids, default_frame_style.get_untracked());
-                    (
-                        style,
-                        line_style,
-                        align,
-                        embedded_color,
-                        variant,
-                        chart_style,
-                        frame_style,
-                    )
-                })
-            });
-        stroke_size.set(new_style.stroke_width);
-        text_size.set(new_style.font_size);
-        text_align.set(align);
-        roundness.set(new_style.roundness);
-        opacity.set(new_style.opacity * 100.0);
-        local_style.set(new_style);
-        local_line_style.set(new_line_style);
-        local_embedded_text_color.set(embedded_color.unwrap_or_default());
-        local_connector_variant.set(variant);
-        local_chart_style.set(chart_style);
-        local_frame_style.set(frame_style);
+        let snap = leptos::untrack(|| {
+            scene.with_untracked(|scene| {
+                read_panel_snapshot(
+                    scene,
+                    &selected_ids.get_untracked(),
+                    &default_style.get_untracked(),
+                    &default_line_style.get_untracked(),
+                    default_connector_variant.get_untracked(),
+                    &default_chart_style.get_untracked(),
+                    &default_frame_style.get_untracked(),
+                    selected_tool.get_untracked(),
+                )
+            })
+        });
+        set_if_changed(stroke_size, snap.style.stroke_width);
+        set_if_changed(text_size, snap.style.font_size);
+        set_if_changed(text_align, snap.align);
+        set_if_changed(roundness, snap.style.roundness);
+        set_if_changed(opacity, snap.style.opacity * 100.0);
+        set_if_changed(local_style, snap.style);
+        set_if_changed(local_line_style, snap.line_style);
+        set_if_changed(local_embedded_text_color, snap.embedded_color);
+        set_if_changed(local_connector_variant, snap.connector_variant);
+        set_if_changed(local_chart_style, snap.chart_style);
+        set_if_changed(local_frame_style, snap.frame_style);
     });
 
     let update_style: UpdateStyle = Rc::new({
-        let scene = scene;
-        let selected_ids = selected_ids;
-        let default_style = default_style;
         let push_snapshot = push_snapshot.clone();
         move |f: &dyn Fn(&mut ElementStyle)| {
             let ids = selected_ids.get_untracked();
@@ -339,9 +298,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let update_line_style: UpdateLineStyle = Rc::new({
-        let scene = scene;
-        let selected_ids = selected_ids;
-        let default_line_style = default_line_style;
         let push_snapshot = push_snapshot.clone();
         move |f: &dyn Fn(&mut LineStyle)| {
             let ids = selected_ids.get_untracked();
@@ -358,7 +314,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let set_color: Rc<dyn Fn(Color)> = Rc::new({
-        let local_style = local_style;
         let update_style = update_style.clone();
         move |c| {
             local_style.update(|s| s.stroke_color = c);
@@ -367,7 +322,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let set_fill: Rc<dyn Fn(Option<Color>)> = Rc::new({
-        let local_style = local_style;
         let update_style = update_style.clone();
         move |c| {
             local_style.update(|s| s.fill_color = c);
@@ -377,8 +331,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
 
     let set_embedded_text_color: Rc<dyn Fn(Color)> = Rc::new({
         let local_color = local_embedded_text_color;
-        let scene = scene;
-        let selected_ids = selected_ids;
         let push_snapshot = push_snapshot.clone();
         move |color| {
             local_color.set(color);
@@ -427,7 +379,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let set_stroke_style: Rc<dyn Fn(StrokeStyle)> = Rc::new({
-        let local_style = local_style;
         let update_style = update_style.clone();
         move |v| {
             local_style.update(|s| s.stroke_style = v);
@@ -436,7 +387,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let set_edge_style: Rc<dyn Fn(EdgeStyle)> = Rc::new({
-        let local_style = local_style;
         let update_style = update_style.clone();
         move |v| {
             local_style.update(|s| s.edge_style = v);
@@ -445,7 +395,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let set_curve_mode: Rc<dyn Fn(CurveMode)> = Rc::new({
-        let local_line_style = local_line_style;
         let update_line_style = update_line_style.clone();
         move |v| {
             local_line_style.update(|ls| ls.curve_mode = v);
@@ -454,10 +403,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let set_connector_variant: Rc<dyn Fn(ConnectorVariant)> = Rc::new({
-        let local_connector_variant = local_connector_variant;
-        let default_connector_variant = default_connector_variant;
-        let scene = scene;
-        let selected_ids = selected_ids;
         let push_snapshot = push_snapshot.clone();
         move |variant| {
             local_connector_variant.set(variant);
@@ -484,7 +429,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let set_start_arrowhead: Rc<dyn Fn()> = Rc::new({
-        let local_line_style = local_line_style;
         let update_line_style = update_line_style.clone();
         move || {
             let new = !local_line_style.get_untracked().has_start_arrowhead;
@@ -494,7 +438,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let set_end_arrowhead: Rc<dyn Fn()> = Rc::new({
-        let local_line_style = local_line_style;
         let update_line_style = update_line_style.clone();
         move || {
             let new = !local_line_style.get_untracked().has_end_arrowhead;
@@ -509,9 +452,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let text_size_cb: Rc<dyn Fn(f64)> = Rc::new({
-        let scene = scene;
-        let selected_ids = selected_ids;
-        let default_style = default_style;
         let push_snapshot = push_snapshot.clone();
         move |val| {
             let ids = selected_ids.get_untracked();
@@ -529,8 +469,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let set_text_align: Rc<dyn Fn(TextAlign)> = Rc::new({
-        let scene = scene;
-        let selected_ids = selected_ids;
         let push_snapshot = push_snapshot.clone();
         move |val| {
             let ids = selected_ids.get_untracked();
@@ -554,7 +492,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let roundness_cb: Rc<dyn Fn(f64)> = Rc::new({
-        let local_style = local_style;
         let update_style = update_style.clone();
         move |val| {
             local_style.update(|s| s.roundness = val);
@@ -564,9 +501,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
 
     let opacity_cb: Rc<dyn Fn(f64)> = Rc::new({
         let update_style = update_style.clone();
-        let selected_ids = selected_ids;
-        let selected_tool = selected_tool;
-        let default_frame_style = default_frame_style;
         move |val| {
             let v = (val / 100.0).clamp(0.0, 1.0);
             if selected_ids.get_untracked().is_empty()
@@ -580,10 +514,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     let update_chart_style: UpdateChartStyle = Rc::new({
-        let local_chart_style = local_chart_style;
-        let default_chart_style = default_chart_style;
-        let scene = scene;
-        let selected_ids = selected_ids;
         let push_snapshot = push_snapshot.clone();
         move |f: &dyn Fn(&mut ChartStyle)| {
             local_chart_style.update(|cs| f(cs));
@@ -598,7 +528,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                                 chart.apply_chart_style(&cs);
                             }
                         }
-                        scene.refresh_connectors_for(*id);
                     }
                 });
             } else {
@@ -637,27 +566,19 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         move || update_chart_style(&|cs| cs.show_legend = !cs.show_legend)
     });
 
-    let on_edit_chart_data: Rc<dyn Fn()> = Rc::new({
-        let selected_ids = selected_ids;
-        let chart_editing_id = chart_editing_id;
-        move || {
-            let ids = selected_ids.get_untracked();
-            if ids.len() == 1 {
-                let target = ids[0];
-                if chart_editing_id.get_untracked() == Some(target) {
-                    chart_editing_id.set(None);
-                } else {
-                    chart_editing_id.set(Some(target));
-                }
+    let on_edit_chart_data: Rc<dyn Fn()> = Rc::new(move || {
+        let ids = selected_ids.get_untracked();
+        if ids.len() == 1 {
+            let target = ids[0];
+            if chart_editing_id.get_untracked() == Some(target) {
+                chart_editing_id.set(None);
+            } else {
+                chart_editing_id.set(Some(target));
             }
         }
     });
 
     let update_frame_style: UpdateFrameStyle = Rc::new({
-        let local_frame_style = local_frame_style;
-        let default_frame_style = default_frame_style;
-        let scene = scene;
-        let selected_ids = selected_ids;
         let push_snapshot = push_snapshot.clone();
         move |f: &dyn Fn(&mut FrameStyle)| {
             local_frame_style.update(|fs| f(fs));
@@ -676,7 +597,6 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                                 frame.apply_frame_style(&fs);
                             }
                         }
-                        scene.refresh_connectors_for(*id);
                     }
                 });
             } else {
@@ -720,20 +640,15 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         }
     });
 
-    let on_focus_frame: Rc<dyn Fn()> = Rc::new({
-        let scene = scene;
-        let selected_ids = selected_ids;
-        let viewport = viewport;
-        move || {
-            let ids = selected_ids.get_untracked();
-            if let Some(&id) = ids.first() {
-                if let Some(bounds) = scene.with_untracked(|s| match s.element_by_id(id) {
-                    Some(Element::Frame(f)) => Some(f.bounds()),
-                    _ => None,
-                }) {
-                    let screen = window_size();
-                    viewport.update(|vp| vp.fit_rect(bounds, screen, 72.0, 0.1, 20.0));
-                }
+    let on_focus_frame: Rc<dyn Fn()> = Rc::new(move || {
+        let ids = selected_ids.get_untracked();
+        if let Some(&id) = ids.first() {
+            if let Some(bounds) = scene.with_untracked(|s| match s.element_by_id(id) {
+                Some(Element::Frame(f)) => Some(f.bounds()),
+                _ => None,
+            }) {
+                let screen = window_size();
+                viewport.update(|vp| vp.fit_rect(bounds, screen, 72.0, 0.1, 20.0));
             }
         }
     });

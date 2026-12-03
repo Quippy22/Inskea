@@ -59,12 +59,9 @@ pub fn NumberSlider(
 
     // These window listeners outlive the component (the settings panel is
     // rebuilt each time it opens), so they must not touch disposed signals.
-    let _ = window_event_listener(ev::mousemove, {
-        let local = local;
-        move |ev| {
-            if dragging.try_get().unwrap_or(false) {
-                update_from_event(&local, &snap, min, max, &track_ref, &ev);
-            }
+    let _ = window_event_listener(ev::mousemove, move |ev| {
+        if dragging.try_get().unwrap_or(false) {
+            update_from_event(&local, &snap, min, max, &track_ref, &ev);
         }
     });
 

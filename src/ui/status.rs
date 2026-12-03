@@ -12,9 +12,9 @@ pub fn CanvasStatus(scene: RwSignal<Scene>, viewport: RwSignal<Viewport>) -> imp
     let screen_size = create_rw_signal(window_size());
     let _ = window_event_listener(ev::resize, move |_| screen_size.set(window_size()));
 
-    let counts = Signal::derive(move || scene.with(|s| (s.element_count(), s.group_count())));
+    let counts = create_memo(move |_| scene.with(|s| (s.element_count(), s.group_count())));
 
-    let nothing_in_view = Signal::derive(move || {
+    let nothing_in_view = create_memo(move |_| {
         scene.with(|scene| {
             !scene.is_empty()
                 && !scene.has_elements_in_view(viewport.get().visible_rect(screen_size.get()))
