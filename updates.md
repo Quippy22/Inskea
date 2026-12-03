@@ -1,5 +1,16 @@
 # What's New in Inskea
 
+## v3.5.0
+### Performance & Responsiveness
+- Smoother canvas interaction: Eliminated per-frame scene clones and reactive DOM churn during panning, zooming, and dragging.
+- Faster scene & connector operations: Switched intra-chunk lookups to O(1) indexing with zero-clone connector snapping and syncing.
+- Lighter file I/O & Main Menu: Streamed element counts when listing boards, switched binary saves to base64 transfer, and avoided unnecessary clones during `.skea` save, load, and thumbnail rendering.
+
+### Connectors, Export & Reliability
+- Multi-select connector rotation: Elbow connectors and multi-point connectors between selected shapes now rotate rigidly with the selection and stay editable in their rotated frame.
+- Richer PDF export: Vector PDF exports now preserve all stroke dash patterns and render embedded text labels.
+- Canvas & memory fixes: Fixed Escape/drag cancellation edge cases, unified text-edit entry, fixed image blob cache leaks, and included Frame header badges in spatial hit-testing and culling.
+
 ## v3.4.0
 ### Desktop Main Menu & Board Library
 - Visual board gallery: Browse `.skea` drawings from your active save directory with live 16:10 theme-aware thumbnails or custom cover images.
