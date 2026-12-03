@@ -208,7 +208,7 @@ pub(super) fn handle_selection_handles(
     let Some(op) = bbox_handle_at(padded, test, wpx) else {
         return false;
     };
-    let originals: Vec<Element> = els
+    let mut originals: Vec<Element> = els
         .iter()
         .filter(|el| ids.contains(&el.id()))
         .cloned()
@@ -216,6 +216,13 @@ pub(super) fn handle_selection_handles(
 
     match op {
         DragOperation::Resize(_) => {
+            if ids.len() > 1 {
+                originals.extend(
+                    props
+                        .scene
+                        .with_untracked(|s| s.doubly_bound_connectors(ids)),
+                );
+            }
             (props.push_snapshot)();
             st.drag.drag_action.set(Some(op));
             st.drag.moving_anchor.set(Some(world));
@@ -229,6 +236,11 @@ pub(super) fn handle_selection_handles(
             st.drag.moving_anchor.get_untracked().is_some()
         }
         DragOperation::Rotate => {
+            originals.extend(
+                props
+                    .scene
+                    .with_untracked(|s| s.doubly_bound_connectors(ids)),
+            );
             (props.push_snapshot)();
             let center = padded.center();
             st.drag.drag_action.set(Some(DragOperation::Rotate));

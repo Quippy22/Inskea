@@ -134,7 +134,20 @@ impl Connector {
     /// keeps the port stub straight. Runs that line up within
     /// [`ELBOW_MERGE_MARGIN`] snap together and collapse back to one bend.
     pub fn drag_elbow_section(&mut self, base: &Connector, section: usize, world: Point) {
-        let route = base.elbow_route();
+        let (Some(a), Some(b)) = (base.first(), base.last()) else {
+            return;
+        };
+        let angle = base.elbow_angle;
+        let (local_a, local_b, local_world) = if angle == 0.0 {
+            (a, b, world)
+        } else {
+            (
+                Point::new(0.0, 0.0),
+                Self::rotate_vec(Point::new(b.x - a.x, b.y - a.y), -angle),
+                Self::rotate_vec(Point::new(world.x - a.x, world.y - a.y), -angle),
+            )
+        };
+        let route = base.elbow_route_local(local_a, local_b);
         let count = route.len().saturating_sub(1);
         if count == 0 || section >= count {
             return;
@@ -142,7 +155,11 @@ impl Connector {
         let start = route[section];
         let end = route[section + 1];
         let horizontal = (start.y - end.y).abs() <= (start.x - end.x).abs();
-        let mut level = if horizontal { world.y } else { world.x };
+        let mut level = if horizontal {
+            local_world.y
+        } else {
+            local_world.x
+        };
         if let Some(snapped) = Self::nearest_run_level(&route, horizontal, level) {
             level = snapped;
         }
@@ -161,12 +178,14 @@ impl Connector {
             }
             shaped
         } else if section == 0 {
-            let (stub, corner, run_end) = Self::elbow_step(start, end, world, horizontal, level);
+            let (stub, corner, run_end) =
+                Self::elbow_step(start, end, local_world, horizontal, level);
             let mut shaped = vec![start, stub, corner, run_end];
             shaped.extend_from_slice(&route[1..]);
             shaped
         } else {
-            let (stub, corner, run_end) = Self::elbow_step(end, start, world, horizontal, level);
+            let (stub, corner, run_end) =
+                Self::elbow_step(end, start, local_world, horizontal, level);
             let mut shaped = route[..count].to_vec();
             shaped.extend_from_slice(&[run_end, corner, stub, end]);
             shaped
@@ -178,13 +197,10 @@ impl Connector {
             self.elbow_split = base.elbow_split;
             return;
         }
-        let (Some(a), Some(b)) = (base.first(), base.last()) else {
-            return;
-        };
-        let (denom_x, denom_y) = Self::elbow_denominators(a, b);
+        let (denom_x, denom_y) = Self::elbow_denominators(local_a, local_b);
         self.elbow_bends = shaped[1..shaped.len().saturating_sub(1)]
             .iter()
-            .map(|p| Point::new((p.x - a.x) / denom_x, (p.y - a.y) / denom_y))
+            .map(|p| Point::new((p.x - local_a.x) / denom_x, (p.y - local_a.y) / denom_y))
             .collect();
         self.elbow_split = None;
     }
@@ -319,17 +335,21 @@ impl Connector {
             .collect()
     }
 
-    /// Orthogonal elbow route between the first and last point.
-    fn elbow_route(&self) -> Vec<Point> {
-        let (Some(a), Some(b)) = (self.first(), self.last()) else {
-            return Vec::new();
-        };
+    /// Rotate a vector around the origin by `angle` radians.
+    fn rotate_vec(v: Point, angle: f64) -> Point {
+        let mut out = v;
+        out.rotate_around(Point::new(0.0, 0.0), angle);
+        out
+    }
+
+    /// Orthogonal elbow route in the connector's local (axis-aligned) frame.
+    fn elbow_route_local(&self, a: Point, b: Point) -> Vec<Point> {
         if self.elbow_bends.is_empty() {
             if (a.x - b.x).abs() < 1e-9 || (a.y - b.y).abs() < 1e-9 {
                 return vec![a, b];
             }
             let fraction = self.elbow_split.unwrap_or(0.5).clamp(0.08, 0.92);
-            if (b.x - a.x).abs() >= (b.y - a.y).abs() {
+            if (b.x - a.x).abs() + 1e-9 >= (b.y - a.y).abs() {
                 let mx = a.x + (b.x - a.x) * fraction;
                 return vec![a, Point::new(mx, a.y), Point::new(mx, b.y), b];
             }
@@ -345,6 +365,32 @@ impl Connector {
                 .map(|f| Point::new(a.x + f.x * denom_x, a.y + f.y * denom_y)),
         );
         route.push(b);
+        route
+    }
+
+    /// Orthogonal elbow route between the first and last point, rotated by
+    /// `self.elbow_angle` so elbows spin rigidly with a rotated selection.
+    fn elbow_route(&self) -> Vec<Point> {
+        let (Some(a), Some(b)) = (self.first(), self.last()) else {
+            return Vec::new();
+        };
+        if self.elbow_angle == 0.0 {
+            return self.elbow_route_local(a, b);
+        }
+        let origin = Point::new(0.0, 0.0);
+        let local_b = Self::rotate_vec(Point::new(b.x - a.x, b.y - a.y), -self.elbow_angle);
+        let mut route = self.elbow_route_local(origin, local_b);
+        let last = route.len().saturating_sub(1);
+        for (i, point) in route.iter_mut().enumerate() {
+            if i == 0 {
+                *point = a;
+            } else if i == last {
+                *point = b;
+            } else {
+                let world = Self::rotate_vec(*point, self.elbow_angle);
+                *point = Point::new(a.x + world.x, a.y + world.y);
+            }
+        }
         route
     }
 

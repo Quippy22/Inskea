@@ -145,3 +145,193 @@ fn double_click_text_enters_text_edit_mode() {
 
     runtime.dispose();
 }
+
+fn make_test_inputs(
+    scene_sig: leptos::RwSignal<Scene>,
+    selected_ids: leptos::RwSignal<Vec<ElementId>>,
+) -> (CanvasState, CanvasInputs) {
+    let chart_editing_id = create_rw_signal(None);
+    let st = CanvasState::new(selected_ids, chart_editing_id);
+    let props = CanvasInputs {
+        selected_ids,
+        cursor_screen: create_rw_signal((0.0, 0.0)),
+        cursor_world: create_rw_signal(Point::new(0.0, 0.0)),
+        viewport: create_rw_signal(crate::canvas::Viewport::default()),
+        selected_tool: create_rw_signal(crate::ui::dock::Tool::Rectangle),
+        canvas_mode: create_rw_signal(crate::canvas::CanvasMode::Select),
+        scene: scene_sig,
+        settings: create_rw_signal(crate::canvas::settings::CanvasSettings::default()),
+        hide_center: create_rw_signal(false),
+        push_snapshot: std::rc::Rc::new(|| ()),
+        discard_snapshot: std::rc::Rc::new(|| ()),
+        export_crop_active: create_rw_signal(false),
+        on_crop_export: create_rw_signal(None),
+        default_style: create_rw_signal(crate::model::ElementStyle::default()),
+        default_line_style: create_rw_signal(crate::model::LineStyle::default()),
+        default_connector_variant: create_rw_signal(ConnectorVariant::Direct),
+        default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
+        default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
+        chart_editing_id,
+        theme_open: create_rw_signal(false),
+        modal_open: Signal::derive(|| false),
+        on_context_menu: std::rc::Rc::new(|_, _| ()),
+        pending_placement: create_rw_signal(None),
+    };
+    (st, props)
+}
+
+fn scene_with_connected_shapes(connector: Connector) -> Scene {
+    use crate::model::{ElementData, Rectangle};
+    let mut s = Scene::new();
+    for (x, y) in [(0.0, 0.0), (200.0, 100.0)] {
+        let mut rd = ElementData::new(0);
+        rd.world_point = Point::new(x, y);
+        rd.width = 100.0;
+        rd.height = 100.0;
+        s.add_element(Element::Rectangle(Rectangle { data: rd }));
+    }
+    s.add_element(Element::Connector(connector));
+    s.sync_all_connectors();
+    s
+}
+
+#[test]
+fn multi_select_rotate_spins_elbow_connector_with_selection() {
+    let runtime = leptos::create_runtime();
+    let mut conn = Connector::new(
+        Point::new(100.0, 50.0),
+        Point::new(200.0, 150.0),
+        crate::model::Color::new(crate::model::Color::WHITE),
+        ConnectorVariant::Straight,
+    );
+    conn.start_binding = Some(ConnectionEnd::new(1, 5));
+    conn.end_binding = Some(ConnectionEnd::new(2, 3));
+    let base = conn.clone();
+    conn.drag_elbow_section(&base, 0, Point::new(125.0, 90.0));
+
+    for selection in [vec![1, 2, 3], vec![1, 2]] {
+        let scene_sig = create_rw_signal(scene_with_connected_shapes(conn.clone()));
+        let selected_ids = create_rw_signal(selection.clone());
+        let (mut st, mut props) = make_test_inputs(scene_sig, selected_ids);
+
+        let before_route = match scene_sig.get_untracked().element_by_id(3).unwrap() {
+            Element::Connector(c) => c.route_points(),
+            _ => unreachable!(),
+        };
+        let els = scene_sig.get_untracked().elements_for_ids(&selection);
+        let bounds = super::super::utils::selection_bounds(&selection, &els).unwrap();
+        let wpx = props.viewport.get_untracked().world_per_px();
+        let padded = bounds.padded(super::super::utils::selection_padding(
+            &selection, &els, wpx,
+        ));
+        let rotate_handle = Point::new(
+            padded.x + padded.w / 2.0,
+            padded.y - super::super::utils::ROTATE_HANDLE_OFFSET_PX * wpx,
+        );
+
+        assert!(hit_test::handle_selection_handles(
+            rotate_handle,
+            &mut st,
+            &props,
+            &selection,
+            &els,
+        ));
+
+        // Drag the rotate handle 90 degrees clockwise around the selection centre.
+        let pivot = bounds.center();
+        let mut target = rotate_handle;
+        target.rotate_around(pivot, std::f64::consts::FRAC_PI_2);
+        drag_ops::do_rotate(target, &mut st, &mut props);
+
+        let after_route = match scene_sig.get_untracked().element_by_id(3).unwrap() {
+            Element::Connector(c) => c.route_points(),
+            _ => unreachable!(),
+        };
+        assert_eq!(after_route.len(), before_route.len());
+        for (orig, rotated) in before_route.iter().zip(after_route.iter()) {
+            let mut expected = *orig;
+            expected.rotate_around(pivot, std::f64::consts::FRAC_PI_2);
+            assert!(
+                (rotated.x - expected.x).abs() < 1e-6 && (rotated.y - expected.y).abs() < 1e-6,
+                "selection {selection:?}: expected {expected:?}, got {rotated:?}"
+            );
+        }
+    }
+
+    runtime.dispose();
+}
+
+#[test]
+fn multi_select_rotate_and_cancel_carry_multipoint_connector_when_only_shapes_selected() {
+    let runtime = leptos::create_runtime();
+    let mut conn = Connector::new(
+        Point::new(100.0, 50.0),
+        Point::new(200.0, 150.0),
+        crate::model::Color::new(crate::model::Color::WHITE),
+        ConnectorVariant::Direct,
+    );
+    conn.points = vec![
+        Point::new(100.0, 50.0),
+        Point::new(140.0, 20.0),
+        Point::new(170.0, 180.0),
+        Point::new(200.0, 150.0),
+    ]
+    .into_boxed_slice();
+    conn.start_binding = Some(ConnectionEnd::new(1, 5));
+    conn.end_binding = Some(ConnectionEnd::new(2, 3));
+
+    let selection = vec![1, 2];
+    let scene_sig = create_rw_signal(scene_with_connected_shapes(conn));
+    let selected_ids = create_rw_signal(selection.clone());
+    let (mut st, mut props) = make_test_inputs(scene_sig, selected_ids);
+
+    let before_pts = match scene_sig.get_untracked().element_by_id(3).unwrap() {
+        Element::Connector(c) => c.points.to_vec(),
+        _ => unreachable!(),
+    };
+    let els = scene_sig.get_untracked().elements_for_ids(&selection);
+    let bounds = super::super::utils::selection_bounds(&selection, &els).unwrap();
+    let wpx = props.viewport.get_untracked().world_per_px();
+    let padded = bounds.padded(super::super::utils::selection_padding(
+        &selection, &els, wpx,
+    ));
+    let rotate_handle = Point::new(
+        padded.x + padded.w / 2.0,
+        padded.y - super::super::utils::ROTATE_HANDLE_OFFSET_PX * wpx,
+    );
+
+    assert!(hit_test::handle_selection_handles(
+        rotate_handle,
+        &mut st,
+        &props,
+        &selection,
+        &els,
+    ));
+
+    let pivot = bounds.center();
+    let mut target = rotate_handle;
+    target.rotate_around(pivot, std::f64::consts::FRAC_PI_3);
+    drag_ops::do_rotate(target, &mut st, &mut props);
+
+    let after_pts = match scene_sig.get_untracked().element_by_id(3).unwrap() {
+        Element::Connector(c) => c.points.to_vec(),
+        _ => unreachable!(),
+    };
+    assert_eq!(after_pts.len(), before_pts.len());
+    for (orig, rotated) in before_pts.iter().zip(after_pts.iter()) {
+        let mut expected = *orig;
+        expected.rotate_around(pivot, std::f64::consts::FRAC_PI_3);
+        assert!((rotated.x - expected.x).abs() < 1e-6);
+        assert!((rotated.y - expected.y).abs() < 1e-6);
+    }
+
+    // Cancelling the drag restores both shapes and the doubly-bound connector.
+    drag_ops::cancel_drag(&mut st, &mut props);
+    let restored_pts = match scene_sig.get_untracked().element_by_id(3).unwrap() {
+        Element::Connector(c) => c.points.to_vec(),
+        _ => unreachable!(),
+    };
+    assert_eq!(restored_pts, before_pts);
+
+    runtime.dispose();
+}

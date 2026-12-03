@@ -99,6 +99,15 @@ pub struct Connector {
     /// the endpoint span. Empty keeps the default two-bend route.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub elbow_bends: Vec<Point>,
+    /// Orientation of the elbow coordinate frame in radians. `0.0` keeps runs
+    /// aligned with the world axes; rotating the connector advances this angle
+    /// so orthogonal bends spin rigidly with the selection.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub elbow_angle: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 /// Which route handle the pointer grabbed.
@@ -128,6 +137,7 @@ impl Connector {
             curve_bend: None,
             elbow_split: None,
             elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
         }
     }
 
@@ -147,6 +157,7 @@ impl Connector {
             curve_bend: None,
             elbow_split: None,
             elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
         }
     }
 
@@ -338,6 +349,9 @@ impl Rotate for Connector {
             if !bound {
                 point.rotate_around(pivot, delta);
             }
+        }
+        if self.variant == ConnectorVariant::Straight {
+            self.elbow_angle += delta;
         }
     }
 }

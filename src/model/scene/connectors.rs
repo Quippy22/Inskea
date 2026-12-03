@@ -41,6 +41,33 @@ impl Scene {
         self.bindings.get(&shape_id).cloned().unwrap_or_default()
     }
 
+    /// Connectors not in `ids` whose start and end are both bound to elements
+    /// in `ids`. Transforming those shapes together as a rigid selection
+    /// carries these connectors' interior bends and elbow orientation along.
+    pub fn doubly_bound_connectors(&self, ids: &[ElementId]) -> Vec<Element> {
+        let mut seen = Vec::new();
+        let mut result = Vec::new();
+        for &shape_id in ids {
+            for cid in self.connector_ids_bound_to(shape_id) {
+                if ids.contains(&cid) || seen.contains(&cid) {
+                    continue;
+                }
+                seen.push(cid);
+                if let Some(el) = self.element_by_id(cid) {
+                    if let Element::Connector(ref c) = el {
+                        let both_selected =
+                            c.start_binding.is_some_and(|b| ids.contains(&b.element))
+                                && c.end_binding.is_some_and(|b| ids.contains(&b.element));
+                        if both_selected {
+                            result.push(el);
+                        }
+                    }
+                }
+            }
+        }
+        result
+    }
+
     /// Re-pin both endpoints of a connector to the shapes they name, dropping
     /// bindings whose shape or point is gone. `None` when nothing moved.
     ///

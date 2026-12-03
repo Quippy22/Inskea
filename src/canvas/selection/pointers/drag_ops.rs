@@ -57,17 +57,27 @@ fn start_move_drag_inner(
     let Some(bounds) = guide_union_bounds(ids, &els) else {
         return;
     };
+    let smart_frame = guide_union_frame(ids, &els);
+    let mut originals = els;
+    let mut excluded_ids: Vec<ElementId> = ids.to_vec();
+    for conn in props
+        .scene
+        .with_untracked(|s| s.doubly_bound_connectors(ids))
+    {
+        excluded_ids.push(conn.id());
+        originals.push(conn);
+    }
     if push_snapshot {
         (props.push_snapshot)();
     }
     st.drag.drag_action.set(Some(DragOperation::Move));
     st.drag.moving_anchor.set(Some(world));
     st.drag.drag_bounds.set(Some(bounds));
-    st.drag.smart_guide_frame.set(guide_union_frame(ids, &els));
+    st.drag.smart_guide_frame.set(smart_frame);
     st.drag.last_world.set(Some(world));
     st.drag.move_applied.set(Point::default());
-    st.drag.drag_originals.set(els);
-    capture_smart_guide_targets(st, props, ids);
+    st.drag.drag_originals.set(originals);
+    capture_smart_guide_targets(st, props, &excluded_ids);
 }
 
 /// Capture the drag originals, bounds, and operation for an element move.
@@ -123,11 +133,8 @@ pub(super) fn do_resize(world: Point, st: &mut CanvasState, props: &mut CanvasIn
         };
         props.scene.update(|s| {
             st.drag.drag_originals.with(|originals| {
-                for id in &ids {
-                    if let (Some(orig), Some(mut el)) = (
-                        originals.iter().find(|original| original.id() == *id),
-                        s.element_by_id_mut(*id),
-                    ) {
+                for orig in originals {
+                    if let Some(mut el) = s.element_by_id_mut(orig.id()) {
                         let ctx = ResizeContext {
                             orig,
                             handle,
@@ -169,14 +176,10 @@ pub(super) fn do_rotate(world: Point, st: &mut CanvasState, props: &mut CanvasIn
                 let step = std::f64::consts::TAU / 24.0;
                 delta = (delta / step).round() * step;
             }
-            let ids = st.selected_ids.get();
             props.scene.update(|s| {
                 st.drag.drag_originals.with(|originals| {
-                    for id in &ids {
-                        if let (Some(orig), Some(mut el)) = (
-                            originals.iter().find(|original| original.id() == *id),
-                            s.element_by_id_mut(*id),
-                        ) {
+                    for orig in originals {
+                        if let Some(mut el) = s.element_by_id_mut(orig.id()) {
                             *el = orig.clone();
                             el.rotate_around(Point { x: cx, y: cy }, delta);
                         }
@@ -225,7 +228,6 @@ pub(super) fn do_chart_value_drag(
 /// Offset all selected elements by the delta since the drag anchor.
 #[inline]
 pub(super) fn do_move(world: Point, anchor: Point, st: &mut CanvasState, props: &mut CanvasInputs) {
-    let ids = st.selected_ids.get_untracked();
     let Some(bounds) = st.drag.drag_bounds.get_untracked() else {
         return;
     };
@@ -283,12 +285,13 @@ pub(super) fn do_move(world: Point, anchor: Point, st: &mut CanvasState, props: 
     let step = Point::new(dx - applied.x, dy - applied.y);
     if step.x != 0.0 || step.y != 0.0 {
         props.scene.update(|s| {
-            for id in &ids {
-                s.translate_element(*id, step.x, step.y);
-            }
-            // Borrow the originals instead of cloning the whole drag snapshot
-            // just to find the shapes connectors can attach to.
+            // Borrow the originals instead of cloning the whole drag snapshot;
+            // this carries both the selected elements and any doubly-bound
+            // connectors whose shapes move together.
             st.drag.drag_originals.with(|originals| {
+                for orig in originals {
+                    s.translate_element(orig.id(), step.x, step.y);
+                }
                 refresh_bound_connectors(s, originals);
             });
         });
@@ -319,13 +322,12 @@ pub(crate) fn translate_moving_shape_and_camera(
         v.offset_y += scroll_dy;
     });
 
-    // 2. Translate selected shapes in scene
-    let ids = st.selected_ids.get_untracked();
+    // 2. Translate selected shapes (and doubly-bound connectors) in scene
     props.scene.update(|s| {
-        for id in &ids {
-            s.translate_element(*id, scroll_dx, scroll_dy);
-        }
         st.drag.drag_originals.with(|originals| {
+            for orig in originals {
+                s.translate_element(orig.id(), scroll_dx, scroll_dy);
+            }
             refresh_bound_connectors(s, originals);
         });
     });

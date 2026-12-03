@@ -610,6 +610,7 @@ fn connector_scene() -> Scene {
         curve_bend: None,
         elbow_split: None,
         elbow_bends: Vec::new(),
+        elbow_angle: 0.0,
     }));
     s.clear_pending();
     s
@@ -680,6 +681,7 @@ fn moving_one_shape_leaves_the_other_end_on_its_own_shape() {
         curve_bend: None,
         elbow_split: None,
         elbow_bends: Vec::new(),
+        elbow_angle: 0.0,
     }));
     s.clear_pending();
 
@@ -770,6 +772,7 @@ fn a_bound_connector_keeps_its_world_position_across_chunks() {
         curve_bend: None,
         elbow_split: None,
         elbow_bends: Vec::new(),
+        elbow_angle: 0.0,
     }));
 
     let view = Rect::new(-4000.0, -4000.0, 8000.0, 8000.0);
@@ -830,6 +833,7 @@ fn connector_binds_to_chart_data_point_and_tracks_value_changes() {
         curve_bend: None,
         elbow_split: None,
         elbow_bends: Vec::new(),
+        elbow_angle: 0.0,
     }));
 
     // Change the 2nd bar's value and refresh connectors
@@ -848,6 +852,49 @@ fn connector_binds_to_chart_data_point_and_tracks_value_changes() {
         panic!("expected connector");
     };
     assert_eq!(conn.points[0], new_peak);
+}
+
+#[test]
+fn doubly_bound_connectors_only_returns_unselected_connectors_bound_at_both_ends() {
+    let mut s = Scene::new();
+    for x in [0.0, 200.0, 400.0] {
+        let mut rd = ElementData::new(0);
+        rd.world_point = Point::new(x, 0.0);
+        rd.width = 100.0;
+        rd.height = 100.0;
+        s.add_element(Element::Rectangle(Rectangle { data: rd }));
+    }
+    // Connector 4: bound to shapes 1 & 2 (both selected)
+    let mut c12 = Connector::new(
+        Point::new(100.0, 50.0),
+        Point::new(200.0, 50.0),
+        crate::model::Color::new(crate::model::Color::WHITE),
+        ConnectorVariant::Straight,
+    );
+    c12.start_binding = Some(ConnectionEnd::new(1, 5));
+    c12.end_binding = Some(ConnectionEnd::new(2, 3));
+    s.add_element(Element::Connector(c12));
+
+    // Connector 5: bound to shapes 2 & 3 (only one end selected)
+    let mut c23 = Connector::new(
+        Point::new(300.0, 50.0),
+        Point::new(400.0, 50.0),
+        crate::model::Color::new(crate::model::Color::WHITE),
+        ConnectorVariant::Straight,
+    );
+    c23.start_binding = Some(ConnectionEnd::new(2, 5));
+    c23.end_binding = Some(ConnectionEnd::new(3, 3));
+    s.add_element(Element::Connector(c23));
+
+    let found: Vec<ElementId> = s
+        .doubly_bound_connectors(&[1, 2])
+        .into_iter()
+        .map(|el| el.id())
+        .collect();
+    assert_eq!(found, vec![4]);
+
+    // When the connector itself is already in `ids`, it is not duplicated.
+    assert!(s.doubly_bound_connectors(&[1, 2, 4]).is_empty());
 }
 
 #[test]

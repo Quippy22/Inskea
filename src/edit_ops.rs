@@ -445,6 +445,7 @@ mod tests {
             curve_bend: None,
             elbow_split: None,
             elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
         });
 
         let bindings = take_connector_bindings(&mut element);

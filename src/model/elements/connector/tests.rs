@@ -320,3 +320,57 @@ fn dragged_bound_endpoint_stays_put() {
     assert_eq!(connector.points[0], Point::new(10.0, 10.0));
     assert_eq!(connector.points[1], Point::new(150.0, 150.0));
 }
+
+#[test]
+fn rotating_elbow_spins_every_route_point_around_the_pivot() {
+    let pivot = Point::new(50.0, 50.0);
+    let delta = std::f64::consts::FRAC_PI_3;
+
+    // Default two-bend elbow
+    let mut plain = elbow(Point::new(0.0, 0.0), Point::new(100.0, 100.0));
+    let before = plain.route_points();
+    plain.rotate_around(pivot, delta);
+    let after = plain.route_points();
+    assert_eq!(after.len(), before.len());
+    for (orig, rotated) in before.iter().zip(after.iter()) {
+        let mut expected = *orig;
+        expected.rotate_around(pivot, delta);
+        assert!((rotated.x - expected.x).abs() < 1e-9);
+        assert!((rotated.y - expected.y).abs() < 1e-9);
+    }
+
+    // Hand-shaped multi-bend elbow whose endpoints start horizontally aligned
+    let mut shaped = elbow(Point::new(0.0, 50.0), Point::new(200.0, 50.0));
+    let base = shaped.clone();
+    shaped.drag_elbow_section(&base, 0, Point::new(80.0, 10.0));
+    let before = shaped.route_points();
+    assert!(before.len() > 4);
+    shaped.rotate_around(pivot, delta);
+    let after = shaped.route_points();
+    assert_eq!(after.len(), before.len());
+    for (orig, rotated) in before.iter().zip(after.iter()) {
+        let mut expected = *orig;
+        expected.rotate_around(pivot, delta);
+        assert!((rotated.x - expected.x).abs() < 1e-9);
+        assert!((rotated.y - expected.y).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn dragging_a_rotated_elbow_section_reshapes_in_the_rotated_frame() {
+    let pivot = Point::new(50.0, 50.0);
+    let delta = std::f64::consts::FRAC_PI_2;
+    let mut rotated = elbow(Point::new(0.0, 0.0), Point::new(100.0, 100.0));
+    rotated.rotate_around(pivot, delta);
+
+    let base = rotated.clone();
+    // Drag the middle section (originally vertical at x=50, now horizontal at y=50)
+    // from y=50 to y=20 in world space.
+    rotated.drag_elbow_section(&base, 1, Point::new(50.0, 20.0));
+    let route = rotated.route_points();
+    assert_eq!(route.len(), 4);
+    assert!((route[1].x - 100.0).abs() < 1e-9);
+    assert!((route[1].y - 20.0).abs() < 1e-9);
+    assert!((route[2].x - 0.0).abs() < 1e-9);
+    assert!((route[2].y - 20.0).abs() < 1e-9);
+}
