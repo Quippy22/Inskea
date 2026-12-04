@@ -28,19 +28,120 @@ pub(super) fn helvetica_text_width(text: &str, font_size_pt: f64) -> f64 {
     text.chars().map(helvetica_char_width).sum::<f64>() * font_size_pt
 }
 
+fn char_to_winansi(c: char) -> Option<u8> {
+    match c {
+        '\u{0000}'..='\u{007F}' | '\u{00A0}'..='\u{00FF}' => Some(c as u8),
+        '\u{20AC}' => Some(0x80), // €
+        '\u{201A}' => Some(0x82), // ‚
+        '\u{0192}' => Some(0x83), // ƒ
+        '\u{201E}' => Some(0x84), // „
+        '\u{2026}' => Some(0x85), // …
+        '\u{2020}' => Some(0x86), // †
+        '\u{2021}' => Some(0x87), // ‡
+        '\u{02C6}' => Some(0x88), // ˆ
+        '\u{2030}' => Some(0x89), // ‰
+        '\u{0160}' => Some(0x8A), // Š
+        '\u{2039}' => Some(0x8B), // ‹
+        '\u{0152}' => Some(0x8C), // Œ
+        '\u{017D}' => Some(0x8E), // Ž
+        '\u{2018}' => Some(0x91), // ‘
+        '\u{2019}' => Some(0x92), // ’
+        '\u{201C}' => Some(0x93), // “
+        '\u{201D}' => Some(0x94), // ”
+        '\u{2022}' => Some(0x95), // •
+        '\u{2013}' => Some(0x96), // –
+        '\u{2014}' => Some(0x97), // —
+        '\u{02DC}' => Some(0x98), // ˜
+        '\u{2122}' => Some(0x99), // ™
+        '\u{0161}' => Some(0x9A), // š
+        '\u{203A}' => Some(0x9B), // ›
+        '\u{0153}' => Some(0x9C), // œ
+        '\u{017E}' => Some(0x9E), // ž
+        '\u{0178}' => Some(0x9F), // Ÿ
+        _ => None,
+    }
+}
+
+fn non_winansi_fallback(c: char) -> &'static str {
+    match c {
+        // Typographic dashes and spaces
+        '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2015}' | '\u{2212}' => "-",
+        '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => " ",
+        '\u{200B}' | '\u{FEFF}' => "",
+        // Common math & comparison operators
+        '\u{2264}' => "<=", // ≤
+        '\u{2265}' => ">=", // ≥
+        '\u{2260}' => "!=", // ≠
+        '\u{2248}' => "~=", // ≈
+        '\u{221E}' => "inf",
+        '\u{221A}' => "sqrt",
+        // Arrows & UI symbols
+        '\u{2192}' => "->",  // →
+        '\u{2190}' => "<-",  // ←
+        '\u{2194}' => "<->", // ↔
+        '\u{2191}' => "^",   // ↑
+        '\u{2193}' => "v",   // ↓
+        '\u{21D2}' => "=>",  // ⇒
+        '\u{21D0}' => "<=",  // ⇐
+        '\u{2713}' | '\u{2714}' => "v",
+        '\u{2717}' | '\u{2718}' => "x",
+        '\u{2605}' | '\u{2606}' => "*",
+        // Common Latin Extended-A/B letters outside WinAnsi
+        'ă' | 'ā' | 'ą' => "a",
+        'Ă' | 'Ā' | 'Ą' => "A",
+        'ć' | 'č' | 'ĉ' | 'ċ' => "c",
+        'Ć' | 'Č' | 'Ĉ' | 'Ċ' => "C",
+        'ď' | 'đ' => "d",
+        'Ď' | 'Đ' => "D",
+        'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+        'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => "E",
+        'ğ' | 'ĝ' | 'ġ' | 'ģ' => "g",
+        'Ğ' | 'Ĝ' | 'Ġ' | 'Ģ' => "G",
+        'ı' | 'ī' | 'ĭ' | 'į' => "i",
+        'İ' | 'Ī' | 'Ĭ' | 'Į' => "I",
+        'ł' | 'ĺ' | 'ļ' | 'ľ' => "l",
+        'Ł' | 'Ĺ' | 'Ļ' | 'Ľ' => "L",
+        'ń' | 'ņ' | 'ň' => "n",
+        'Ń' | 'Ņ' | 'Ň' => "N",
+        'ō' | 'ŏ' | 'ő' => "o",
+        'Ō' | 'Ŏ' | 'Ő' => "O",
+        'ŕ' | 'ŗ' | 'ř' => "r",
+        'Ŕ' | 'Ŗ' | 'Ř' => "R",
+        'ś' | 'ŝ' | 'ş' | 'ș' => "s",
+        'Ś' | 'Ŝ' | 'Ş' | 'Ș' => "S",
+        'ţ' | 'ť' | 'ț' | 'ŧ' => "t",
+        'Ţ' | 'Ť' | 'Ț' | 'Ŧ' => "T",
+        'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
+        'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' => "U",
+        'ź' | 'ż' => "z",
+        'Ź' | 'Ż' => "Z",
+        _ => "?",
+    }
+}
+
+fn push_pdf_escaped_byte(out: &mut String, b: u8) {
+    match b {
+        b'\\' => out.push_str("\\\\"),
+        b'(' => out.push_str("\\("),
+        b')' => out.push_str("\\)"),
+        b'\r' => out.push_str("\\r"),
+        b'\n' => out.push_str("\\n"),
+        32..=126 => out.push(b as char),
+        _ => {
+            use std::fmt::Write;
+            let _ = write!(out, "\\{:03o}", b);
+        }
+    }
+}
+
 pub(super) fn escape_pdf_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
-    for b in s.as_bytes() {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            b'(' => out.push_str("\\("),
-            b')' => out.push_str("\\)"),
-            b'\r' => out.push_str("\\r"),
-            b'\n' => out.push_str("\\n"),
-            32..=126 => out.push(*b as char),
-            _ => {
-                use std::fmt::Write;
-                let _ = write!(out, "\\{:03o}", b);
+    for ch in s.chars() {
+        if let Some(b) = char_to_winansi(ch) {
+            push_pdf_escaped_byte(&mut out, b);
+        } else {
+            for &b in non_winansi_fallback(ch).as_bytes() {
+                push_pdf_escaped_byte(&mut out, b);
             }
         }
     }
@@ -48,24 +149,52 @@ pub(super) fn escape_pdf_text(s: &str) -> String {
 }
 
 pub(super) fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
-    let mut i = 0;
-    while i + 8 < data.len() {
-        if data[i] == 0xFF {
-            let marker = data[i + 1];
-            if marker == 0xC0 || marker == 0xC1 || marker == 0xC2 {
-                let h = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
-                let w = u16::from_be_bytes([data[i + 7], data[i + 8]]) as u32;
-                return Some((w, h));
-            }
-            if marker == 0xD8 || marker == 0xD9 {
-                i += 2;
-                continue;
-            }
-            let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
-            i += 2 + len;
-        } else {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2;
+    while i + 1 < data.len() {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        // Skip one or more 0xFF fill bytes before the marker byte.
+        while i < data.len() && data[i] == 0xFF {
             i += 1;
         }
+        if i >= data.len() {
+            break;
+        }
+        let marker = data[i];
+        i += 1;
+
+        // Stuffed zero, TEM, RST0..RST7, or repeated SOI have no length payload.
+        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+            continue;
+        }
+        // EOI reached before any SOF frame header.
+        if marker == 0xD9 {
+            return None;
+        }
+        if i + 2 > data.len() {
+            return None;
+        }
+        let len = u16::from_be_bytes([data[i], data[i + 1]]) as usize;
+        if len < 2 || i + len > data.len() {
+            return None;
+        }
+        if matches!(marker, 0xC0..=0xC2) {
+            if len < 7 {
+                return None;
+            }
+            let h = u16::from_be_bytes([data[i + 3], data[i + 4]]) as u32;
+            let w = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            return Some((w, h));
+        }
+        i += len;
     }
     None
 }

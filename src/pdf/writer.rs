@@ -1,3 +1,4 @@
+use super::page_builder::escape_pdf_text;
 use super::PdfPage;
 use std::io::Write;
 
@@ -142,7 +143,18 @@ pub fn build_pdf(pages: &[PdfPage], title: &str) -> Vec<u8> {
         }
     }
 
-    // 7. Cross-Reference Table
+    let info_id = next_obj_id;
+    next_obj_id += 1;
+
+    // 7. Document Info Dictionary (indirect object per PDF 1.4 Table 3.13)
+    let escaped_title = escape_pdf_text(title);
+    offsets.push(buf.len());
+    let _ = write!(
+        buf,
+        "{info_id} 0 obj\n<<\n  /Title ({escaped_title})\n  /Producer (Inskea)\n>>\nendobj\n"
+    );
+
+    // 8. Cross-Reference Table
     let xref_offset = buf.len();
     let total_objs = next_obj_id; // 1..=total_objs-1
     let _ = write!(buf, "xref\n0 {total_objs}\n0000000000 65535 f \n");
@@ -150,11 +162,10 @@ pub fn build_pdf(pages: &[PdfPage], title: &str) -> Vec<u8> {
         let _ = write!(buf, "{offset:010} 00000 n \n");
     }
 
-    // 8. Trailer
-    let sanitized_title = title.replace(['(', ')', '\\'], "");
+    // 9. Trailer
     let _ = write!(
         buf,
-        "trailer\n<<\n  /Size {total_objs}\n  /Root 1 0 R\n  /Info <<\n    /Title ({sanitized_title})\n    /Producer (Inskea)\n  >>\n>>\nstartxref\n{xref_offset}\n%%EOF\n"
+        "trailer\n<<\n  /Size {total_objs}\n  /Root 1 0 R\n  /Info {info_id} 0 R\n>>\nstartxref\n{xref_offset}\n%%EOF\n"
     );
 
     buf

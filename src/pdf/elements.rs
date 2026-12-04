@@ -6,9 +6,17 @@ use crate::model::elements::embedded_text;
 use crate::model::elements::path::segment_cubic_bezier;
 use crate::model::elements::text::{MIN_FONT_SIZE, TEXT_ASCENT_RATIO};
 use crate::model::elements::utils::arrowhead_points;
-use crate::model::elements::{CurveMode, EdgeStyle, Element};
+use crate::model::elements::{CurveMode, EdgeStyle, Element, ElementStyle};
 use crate::model::Color;
 use std::io::Write;
+
+fn apply_stroke_setup(b: &mut PageBuilder, style: &ElementStyle) {
+    b.set_opacity(style.opacity);
+    b.set_stroke_style(style.stroke_style);
+    b.set_edge_style(style.edge_style);
+    let _ = write!(b.out, "{:.2} w\n", px_to_pt(style.stroke_width));
+    b.set_stroke_color(style.stroke_color);
+}
 
 pub(super) fn render_element(el: &Element, b: &mut PageBuilder) {
     match el {
@@ -16,11 +24,7 @@ pub(super) fn render_element(el: &Element, b: &mut PageBuilder) {
             let cx = r.data.world_point.x + r.data.width / 2.0;
             let cy = r.data.world_point.y + r.data.height / 2.0;
             b.push_rotation(cx, cy, r.data.rotation);
-            b.set_opacity(r.data.style.opacity);
-            b.set_stroke_style(r.data.style.stroke_style);
-            b.set_edge_style(r.data.style.edge_style);
-            let _ = write!(b.out, "{:.2} w\n", px_to_pt(r.data.style.stroke_width));
-            b.set_stroke_color(r.data.style.stroke_color);
+            apply_stroke_setup(b, &r.data.style);
 
             let roundness = match r.data.style.edge_style {
                 EdgeStyle::Rounded => r.data.style.roundness,
@@ -46,11 +50,7 @@ pub(super) fn render_element(el: &Element, b: &mut PageBuilder) {
             let cx = e.data.world_point.x + e.data.width / 2.0;
             let cy = e.data.world_point.y + e.data.height / 2.0;
             b.push_rotation(cx, cy, e.data.rotation);
-            b.set_opacity(e.data.style.opacity);
-            b.set_stroke_style(e.data.style.stroke_style);
-            b.set_edge_style(e.data.style.edge_style);
-            let _ = write!(b.out, "{:.2} w\n", px_to_pt(e.data.style.stroke_width));
-            b.set_stroke_color(e.data.style.stroke_color);
+            apply_stroke_setup(b, &e.data.style);
 
             b.render_ellipse_path(cx, cy, e.data.width / 2.0, e.data.height / 2.0);
 
@@ -63,11 +63,7 @@ pub(super) fn render_element(el: &Element, b: &mut PageBuilder) {
             b.pop_rotation(e.data.rotation);
         }
         Element::Line(l) => {
-            b.set_opacity(l.data.style.opacity);
-            b.set_stroke_style(l.data.style.stroke_style);
-            b.set_edge_style(l.data.style.edge_style);
-            let _ = write!(b.out, "{:.2} w\n", px_to_pt(l.data.style.stroke_width));
-            b.set_stroke_color(l.data.style.stroke_color);
+            apply_stroke_setup(b, &l.data.style);
 
             let n = l.points.len();
             if n >= 2 {
@@ -114,11 +110,7 @@ pub(super) fn render_element(el: &Element, b: &mut PageBuilder) {
             }
         }
         Element::Connector(c) => {
-            b.set_opacity(c.data.style.opacity);
-            b.set_stroke_style(c.data.style.stroke_style);
-            b.set_edge_style(c.data.style.edge_style);
-            let _ = write!(b.out, "{:.2} w\n", px_to_pt(c.data.style.stroke_width));
-            b.set_stroke_color(c.data.style.stroke_color);
+            apply_stroke_setup(b, &c.data.style);
 
             let d = c.path_d();
             if !d.is_empty() {
@@ -164,11 +156,7 @@ pub(super) fn render_element(el: &Element, b: &mut PageBuilder) {
             b.pop_rotation(t.data.rotation);
         }
         Element::Freehand(f) => {
-            b.set_opacity(f.data.style.opacity);
-            b.set_stroke_style(f.data.style.stroke_style);
-            b.set_edge_style(f.data.style.edge_style);
-            let _ = write!(b.out, "{:.2} w\n", px_to_pt(f.data.style.stroke_width));
-            b.set_stroke_color(f.data.style.stroke_color);
+            apply_stroke_setup(b, &f.data.style);
 
             let d = crate::model::elements::freehand::build_smooth_path(&f.points);
             if !d.is_empty() {
@@ -187,31 +175,31 @@ pub(super) fn render_element(el: &Element, b: &mut PageBuilder) {
             let w_pt = px_to_pt(i.data.width);
             let h_pt = px_to_pt(i.data.height);
 
-            let base64_data = i
+            let decoded_jpeg = i
                 .src
                 .strip_prefix("data:image/jpeg;base64,")
-                .or_else(|| i.src.strip_prefix("data:image/jpg;base64,"));
-            if let Some(base64_data) = base64_data {
-                if let Ok(bytes) =
-                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, base64_data)
-                {
-                    if let Some((w_px, h_px)) = jpeg_dimensions(&bytes) {
-                        let img_id = b.images.len() + 1;
-                        b.images.push(PdfImage {
-                            id: img_id,
-                            width: w_px,
-                            height: h_px,
-                            jpeg_data: bytes,
-                        });
-                        let _ = write!(
-                            b.out,
-                            "q\n{:.2} 0 0 {:.2} {:.2} {:.2} cm\n/Im{} Do\nQ\n",
-                            w_pt, h_pt, x_pt, y_pt, img_id
-                        );
-                    }
-                }
+                .or_else(|| i.src.strip_prefix("data:image/jpg;base64,"))
+                .and_then(|b64| {
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
+                        .ok()
+                })
+                .and_then(|bytes| jpeg_dimensions(&bytes).map(|dims| (bytes, dims)));
+
+            if let Some((bytes, (w_px, h_px))) = decoded_jpeg {
+                let img_id = b.images.len() + 1;
+                b.images.push(PdfImage {
+                    id: img_id,
+                    width: w_px,
+                    height: h_px,
+                    jpeg_data: bytes,
+                });
+                let _ = write!(
+                    b.out,
+                    "q\n{:.2} 0 0 {:.2} {:.2} {:.2} cm\n/Im{} Do\nQ\n",
+                    w_pt, h_pt, x_pt, y_pt, img_id
+                );
             } else {
-                // Non-JPEG image placeholder box
+                // Non-JPEG or corrupt image placeholder box
                 let _ = write!(
                     b.out,
                     "[] 0 d\n0.8 0.8 0.8 RG\n1.0 w\n{:.2} {:.2} {:.2} {:.2} re\nS\n",
@@ -287,28 +275,74 @@ fn render_embedded_text(el: &Element, b: &mut PageBuilder) {
 fn render_chart(c: &Chart, b: &mut PageBuilder) {
     let cx = c.data.world_point.x + c.data.width / 2.0;
     let cy = c.data.world_point.y + c.data.height / 2.0;
+    let chart_op = c.data.style.opacity;
     b.push_rotation(cx, cy, c.data.rotation);
-    b.set_opacity(c.data.style.opacity);
+    b.set_edge_style(c.data.style.edge_style);
+    b.set_opacity(chart_op);
 
     let sg: ChartSceneGraph = c.scene_graph();
 
+    let render_chart_rect = |b: &mut PageBuilder,
+                             x: f64,
+                             y: f64,
+                             w: f64,
+                             h: f64,
+                             rx: f64,
+                             fill: &str,
+                             fill_opacity: f64,
+                             stroke: &str,
+                             stroke_width: f64,
+                             stroke_dasharray: &str| {
+        b.set_dasharray(stroke_dasharray);
+        if let Some(fill_color) = Color::try_new(fill) {
+            b.set_fill_color(fill_color);
+        }
+        let fill_op = fill_opacity * chart_op;
+        if stroke_width > 0.0 {
+            if let Some(stroke_color) = Color::try_new(stroke) {
+                b.set_stroke_color(stroke_color);
+            }
+            let _ = write!(b.out, "{:.2} w\n", px_to_pt(stroke_width));
+            if (fill_opacity - 1.0).abs() > 1e-3 {
+                b.set_opacity(fill_op);
+                b.render_rect_path(x, y, w, h, rx);
+                let _ = write!(b.out, "f\n");
+
+                b.set_opacity(chart_op);
+                b.render_rect_path(x, y, w, h, rx);
+                let _ = write!(b.out, "S\n");
+            } else {
+                b.set_opacity(chart_op);
+                b.render_rect_path(x, y, w, h, rx);
+                let _ = write!(b.out, "B\n");
+            }
+        } else {
+            b.set_opacity(fill_op);
+            b.render_rect_path(x, y, w, h, rx);
+            let _ = write!(b.out, "f\n");
+        }
+    };
+
     // Card background
-    if let Some(r) = sg.card {
-        b.set_opacity(r.fill_opacity);
-        if let Some(fill) = Color::try_new(&r.fill) {
-            b.set_fill_color(fill);
-        }
-        if let Some(stroke) = Color::try_new(&r.stroke) {
-            b.set_stroke_color(stroke);
-        }
-        let _ = write!(b.out, "{:.2} w\n", px_to_pt(r.stroke_width));
-        b.render_rect_path(r.x, r.y, r.w, r.h, r.rx);
-        let _ = write!(b.out, "B\n");
+    if let Some(ref r) = sg.card {
+        render_chart_rect(
+            b,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            r.rx,
+            &r.fill,
+            r.fill_opacity,
+            &r.stroke,
+            r.stroke_width,
+            &r.stroke_dasharray,
+        );
     }
 
     // Lines
     for l in sg.lines {
-        b.set_opacity(l.opacity);
+        b.set_opacity(l.opacity * chart_op);
         if let Some(stroke) = Color::try_new(&l.stroke) {
             b.set_stroke_color(stroke);
         }
@@ -325,21 +359,20 @@ fn render_chart(c: &Chart, b: &mut PageBuilder) {
     }
 
     // Rects (bars)
-    for r in sg.rects {
-        b.set_opacity(r.fill_opacity);
-        if let Some(fill) = Color::try_new(&r.fill) {
-            b.set_fill_color(fill);
-        }
-        if let Some(stroke) = Color::try_new(&r.stroke) {
-            b.set_stroke_color(stroke);
-        }
-        let _ = write!(b.out, "{:.2} w\n", px_to_pt(r.stroke_width));
-        b.render_rect_path(r.x, r.y, r.w, r.h, r.rx);
-        if r.stroke_width > 0.0 {
-            let _ = write!(b.out, "B\n");
-        } else {
-            let _ = write!(b.out, "f\n");
-        }
+    for r in &sg.rects {
+        render_chart_rect(
+            b,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            r.rx,
+            &r.fill,
+            r.fill_opacity,
+            &r.stroke,
+            r.stroke_width,
+            &r.stroke_dasharray,
+        );
     }
 
     // Paths (area fills, lines, donut slices)
@@ -347,33 +380,52 @@ fn render_chart(c: &Chart, b: &mut PageBuilder) {
         let has_fill = p.fill != "none" && !p.fill.is_empty();
         let has_stroke = p.stroke != "none" && !p.stroke.is_empty() && p.stroke_width > 0.0;
 
-        if has_fill {
-            b.set_opacity(p.fill_opacity);
+        if has_fill && has_stroke {
             if let Some(fill) = Color::try_new(&p.fill) {
                 b.set_fill_color(fill);
             }
-        }
-        if has_stroke {
-            b.set_opacity(1.0);
             if let Some(stroke) = Color::try_new(&p.stroke) {
                 b.set_stroke_color(stroke);
             }
             let _ = write!(b.out, "{:.2} w\n", px_to_pt(p.stroke_width));
             b.set_dasharray(&p.stroke_dasharray);
-        }
 
-        render_svg_path(&p.d, b.view, &mut b.out);
-        if has_fill && has_stroke {
-            let _ = write!(b.out, "B\n");
+            if (p.fill_opacity - 1.0).abs() > 1e-3 {
+                b.set_opacity(p.fill_opacity * chart_op);
+                render_svg_path(&p.d, b.view, &mut b.out);
+                let _ = write!(b.out, "f\n");
+
+                b.set_opacity(chart_op);
+                render_svg_path(&p.d, b.view, &mut b.out);
+                let _ = write!(b.out, "S\n");
+            } else {
+                b.set_opacity(chart_op);
+                render_svg_path(&p.d, b.view, &mut b.out);
+                let _ = write!(b.out, "B\n");
+            }
         } else if has_fill {
+            b.set_opacity(p.fill_opacity * chart_op);
+            if let Some(fill) = Color::try_new(&p.fill) {
+                b.set_fill_color(fill);
+            }
+            render_svg_path(&p.d, b.view, &mut b.out);
             let _ = write!(b.out, "f\n");
         } else if has_stroke {
+            b.set_opacity(chart_op);
+            if let Some(stroke) = Color::try_new(&p.stroke) {
+                b.set_stroke_color(stroke);
+            }
+            let _ = write!(b.out, "{:.2} w\n", px_to_pt(p.stroke_width));
+            b.set_dasharray(&p.stroke_dasharray);
+            render_svg_path(&p.d, b.view, &mut b.out);
             let _ = write!(b.out, "S\n");
         }
     }
 
     // Circles (scatter/line points, legend dots)
     for ci in sg.circles {
+        b.set_opacity(chart_op);
+        b.set_dasharray("");
         if let Some(fill) = Color::try_new(&ci.fill) {
             b.set_fill_color(fill);
         }
@@ -394,7 +446,7 @@ fn render_chart(c: &Chart, b: &mut PageBuilder) {
 
     // Texts (labels, titles, values)
     for t in sg.texts {
-        b.set_opacity(t.opacity);
+        b.set_opacity(t.opacity * chart_op);
         if let Some(color) = Color::try_new(&t.fill) {
             b.set_fill_color(color);
         }
