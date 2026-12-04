@@ -78,6 +78,7 @@ pub fn ChartDataEditor(
                 let push_for_add = push_snapshot.clone();
                 let push_for_paste = push_snapshot.clone();
                 let chart_import_csv = import_stored.get_value();
+                let notifications = chart_import_csv.doc.notifications;
 
                 view! {
                     <div
@@ -273,7 +274,11 @@ pub fn ChartDataEditor(
                                         _ => None,
                                     });
                                     if let Some(csv) = csv_opt {
-                                        export::download_string(&csv, "chart-data.csv");
+                                        export::deliver_csv(
+                                            csv,
+                                            "chart-data.csv".into(),
+                                            notifications,
+                                        );
                                     }
                                 }
                             >

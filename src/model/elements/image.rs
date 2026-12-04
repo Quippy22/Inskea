@@ -158,37 +158,92 @@ pub(crate) fn display_href(src: &Rc<str>) -> String {
     src.to_string()
 }
 
-#[cfg(target_arch = "wasm32")]
-fn data_url_to_blob_url(data_url: &str) -> Option<String> {
+#[cfg(any(target_arch = "wasm32", test))]
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Percent-decode `%XX` byte sequences per RFC 2397 (`data:` URLs).
+/// Literal `+` and malformed/incomplete `%` sequences (such as `width="100%"`
+/// in unencoded inline SVGs) are preserved verbatim.
+#[cfg(any(target_arch = "wasm32", test))]
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                decode_hex_nibble(bytes[i + 1]),
+                decode_hex_nibble(bytes[i + 2]),
+            ) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn normalize_data_url_mime<'a>(header: &'a str, default_mime: &'static str) -> &'a str {
+    let trimmed = header.trim();
+    if trimmed.is_empty() {
+        return default_mime;
+    }
+    let mut parts = trimmed.split(';');
+    let media_type = parts.next().unwrap_or("").trim();
+    if media_type.is_empty() {
+        return default_mime;
+    }
+    // Strip non-standard bare parameters like `;utf8` so `BlobPropertyBag`
+    // doesn't reject the MIME type, while keeping standard `key=value` params.
+    if parts.all(|param| param.contains('=')) {
+        trimmed
+    } else {
+        media_type
+    }
+}
+
+/// Decode a `data:` URL into its MIME type and raw payload bytes, handling both
+/// `;base64,` and percent-encoded non-base64 payloads.
+#[cfg(any(target_arch = "wasm32", test))]
+fn decode_data_url(data_url: &str) -> Option<(&str, Vec<u8>)> {
     use base64::Engine;
 
     let payload = data_url.strip_prefix("data:")?;
-    if let Some((header, b64_part)) = payload.split_once(";base64,") {
-        let mime = if header.is_empty() {
-            "application/octet-stream"
-        } else {
-            header
-        };
+    let (meta, body) = payload.split_once(',')?;
+    if meta.len() >= 7 && meta[meta.len() - 7..].eq_ignore_ascii_case(";base64") {
+        let header = &meta[..meta.len() - 7];
+        let mime = normalize_data_url_mime(header, "application/octet-stream");
         let bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64_part.trim())
+            .decode(body.trim())
             .ok()?;
-        let uint8 = js_sys::Uint8Array::from(bytes.as_slice());
-        let parts = js_sys::Array::new();
-        parts.push(&uint8);
-        let opts = web_sys::BlobPropertyBag::new();
-        opts.set_type(mime);
-        let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).ok()?;
-        web_sys::Url::create_object_url_with_blob(&blob).ok()
-    } else if let Some((mime, text_part)) = payload.split_once(',') {
-        let parts = js_sys::Array::new();
-        parts.push(&wasm_bindgen::JsValue::from_str(text_part));
-        let opts = web_sys::BlobPropertyBag::new();
-        opts.set_type(mime);
-        let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts).ok()?;
-        web_sys::Url::create_object_url_with_blob(&blob).ok()
+        Some((mime, bytes))
     } else {
-        None
+        let mime = normalize_data_url_mime(meta, "text/plain;charset=US-ASCII");
+        Some((mime, percent_decode_bytes(body)))
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn data_url_to_blob_url(data_url: &str) -> Option<String> {
+    let (mime, bytes) = decode_data_url(data_url)?;
+    let uint8 = js_sys::Uint8Array::from(bytes.as_slice());
+    let parts = js_sys::Array::new();
+    parts.push(&uint8);
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type(mime);
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).ok()?;
+    web_sys::Url::create_object_url_with_blob(&blob).ok()
 }
 
 impl Render for Image {
@@ -323,5 +378,44 @@ mod tests {
             bh: 50.0,
         });
         assert_eq!((image.data.width, image.data.height), (200.0, 100.0));
+    }
+
+    #[test]
+    fn decode_data_url_percent_decodes_non_base64_payloads() {
+        let svg_url = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%E2%9C%93%3c%2fsvg%3e";
+        let (mime, bytes) = decode_data_url(svg_url).expect("should decode percent-encoded SVG");
+        assert_eq!(mime, "image/svg+xml");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\">✓</svg>"
+        );
+
+        // Bare `;utf8` parameter is normalized and literal `%` / `+` are preserved.
+        let unencoded = r#"data:image/svg+xml;utf8,<svg width="100%">a+b%</svg>"#;
+        let (mime, bytes) = decode_data_url(unencoded).expect("should decode inline SVG");
+        assert_eq!(mime, "image/svg+xml");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"<svg width="100%">a+b%</svg>"#
+        );
+
+        // Standard charset parameter is preserved.
+        let with_charset = "data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E";
+        let (mime, bytes) = decode_data_url(with_charset).unwrap();
+        assert_eq!(mime, "image/svg+xml;charset=utf-8");
+        assert_eq!(bytes, b"<svg/>");
+
+        // Empty MIME defaults to RFC 2397 text/plain.
+        let (mime, bytes) = decode_data_url("data:,hello%20world").unwrap();
+        assert_eq!(mime, "text/plain;charset=US-ASCII");
+        assert_eq!(bytes, b"hello world");
+
+        // Base64 payloads continue to decode normally.
+        let (mime, bytes) = decode_data_url("data:image/svg+xml;base64,PHN2Zy8+").unwrap();
+        assert_eq!(mime, "image/svg+xml");
+        assert_eq!(bytes, b"<svg/>");
+
+        assert!(decode_data_url("data:no-comma").is_none());
+        assert!(decode_data_url("https://example.com/img.png").is_none());
     }
 }

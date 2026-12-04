@@ -41,6 +41,53 @@ fn parse_tabular_markdown_table_and_tsv() {
 }
 
 #[test]
+fn parse_tabular_csv_handles_quoted_commas_quotes_and_newlines() {
+    let csv = "Label,\"Revenue, \"\"Net\"\"\"\n\"Q1, North\",\"1,000\"\n\"Line 1\nLine 2\",\"$2,500.50\"\n\"He said \"\"hi\"\"\",42\n";
+    let (title, items) = Chart::parse_tabular_data(csv).expect("should parse quoted CSV");
+    assert_eq!(title.as_deref(), Some("Revenue, \"Net\""));
+    assert_eq!(
+        items,
+        vec![
+            ChartItem::new("Q1, North", 1000.0),
+            ChartItem::new("Line 1\nLine 2", 2500.5),
+            ChartItem::new("He said \"hi\"", 42.0),
+        ]
+    );
+}
+
+#[test]
+fn chart_csv_round_trips_special_characters_in_title_and_labels() {
+    let mut chart = Chart::new_at(
+        Point::new(100.0, 100.0),
+        ChartKind::Bar,
+        Color::new(Color::WHITE),
+    );
+    chart.title = "Revenue, \"Net\"\n2026".to_string();
+    chart.items = vec![
+        ChartItem::new("Simple", 10.0),
+        ChartItem::new("North, East", 1250.5),
+        ChartItem::new("Quote \"A\"", 33.0),
+        ChartItem::new("\"Fully Quoted\"", 44.0),
+        ChartItem::new("Multi\nLine", 55.0),
+        ChartItem::new("Semi;Colon", 66.0),
+        ChartItem::new("Pipe|Label", 77.0),
+    ];
+
+    let csv = chart.to_csv_string();
+    assert!(csv.contains("Label,\"Revenue, \"\"Net\"\"\n2026\"\n"));
+    assert!(csv.contains("Simple,10\n"));
+    assert!(csv.contains("\"North, East\",1250.5\n"));
+    assert!(csv.contains("\"Quote \"\"A\"\"\",33\n"));
+    assert!(csv.contains("\"\"\"Fully Quoted\"\"\",44\n"));
+    assert!(csv.contains("\"Multi\nLine\",55\n"));
+
+    let (parsed_title, parsed_items) =
+        Chart::parse_tabular_data(&csv).expect("exported CSV should round-trip");
+    assert_eq!(parsed_title.as_deref(), Some(chart.title.as_str()));
+    assert_eq!(parsed_items, chart.items);
+}
+
+#[test]
 fn value_handles_match_item_count_and_rotate_with_chart() {
     let mut chart = Chart::new_at(
         Point::new(200.0, 200.0),

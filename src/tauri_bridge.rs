@@ -201,6 +201,11 @@ pub async fn pick_save_path_pdf(default_name: &str, default_dir: Option<&str>) -
     pick_save_path_with_filter(default_name, default_dir, "PDF Document", "pdf").await
 }
 
+/// Open a native save-file dialog for CSV export.
+pub async fn pick_save_path_csv(default_name: &str, default_dir: Option<&str>) -> Option<String> {
+    pick_save_path_with_filter(default_name, default_dir, "CSV File", "csv").await
+}
+
 /// Open a native open-file dialog and return the chosen path, or `None` if cancelled.
 pub async fn pick_open_path(default_dir: Option<&str>) -> Option<String> {
     pick_open_path_with_filter("Inskea Drawing", &["skea"], default_dir).await

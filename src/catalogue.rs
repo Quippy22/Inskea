@@ -3,6 +3,9 @@
 //! snippets are files in the app-data `catalogue` directory (or localStorage
 //! in the browser).
 
+use std::fmt;
+
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::edit_ops;
@@ -68,10 +71,7 @@ struct SnippetFileRef<'a> {
     snippet: &'a Snippet,
 }
 
-#[derive(Deserialize)]
 struct SnippetFile {
-    #[allow(dead_code)]
-    format_version: u32,
     snippet: Snippet,
 }
 
@@ -79,6 +79,67 @@ struct SnippetFile {
 struct VersionProbe {
     #[serde(default)]
     format_version: u32,
+}
+
+struct SnippetFileSeed<'a> {
+    unsupported_version: &'a mut Option<u32>,
+}
+
+impl<'de> DeserializeSeed<'de> for SnippetFileSeed<'_> {
+    type Value = SnippetFile;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for SnippetFileSeed<'_> {
+    type Value = SnippetFile;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a snippet file object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut format_version: Option<u32> = None;
+        let mut snippet: Option<Snippet> = None;
+
+        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            match key.as_ref() {
+                "format_version" => {
+                    if format_version.is_some() {
+                        return Err(de::Error::duplicate_field("format_version"));
+                    }
+                    let version: u32 = map.next_value()?;
+                    if version == 0 || version > FORMAT_VERSION {
+                        *self.unsupported_version = Some(version);
+                        return Err(de::Error::custom("unsupported snippet format version"));
+                    }
+                    format_version = Some(version);
+                }
+                "snippet" => {
+                    if snippet.is_some() {
+                        return Err(de::Error::duplicate_field("snippet"));
+                    }
+                    snippet = Some(map.next_value()?);
+                }
+                _ => {
+                    let _: IgnoredAny = map.next_value()?;
+                }
+            }
+        }
+
+        if format_version.is_none() {
+            *self.unsupported_version = Some(0);
+            return Err(de::Error::custom("unsupported snippet format version"));
+        }
+        let snippet = snippet.ok_or_else(|| de::Error::missing_field("snippet"))?;
+        Ok(SnippetFile { snippet })
+    }
+}
+
+fn unsupported_version_err(version: u32) -> String {
+    format!("unsupported snippet format version: {version} (expected 1 to {FORMAT_VERSION})")
 }
 
 /// Serialize a global snippet with its format header.
@@ -90,19 +151,33 @@ pub fn to_json(snippet: &Snippet) -> Result<String, String> {
     serde_json::to_string_pretty(&file).map_err(|e| format!("failed to serialize the snippet: {e}"))
 }
 
-/// Parse a global snippet file.
+/// Parse a global snippet file in a single JSON pass.
 pub fn from_json(input: &str) -> Result<Snippet, String> {
-    let probe: VersionProbe =
-        serde_json::from_str(input).map_err(|e| format!("failed to parse the snippet: {e}"))?;
-    let version = probe.format_version;
-    if version == 0 || version > FORMAT_VERSION {
-        return Err(format!(
-            "unsupported snippet format version: {version} (expected 1 to {FORMAT_VERSION})"
-        ));
+    let mut unsupported_version = None;
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    let parsed = SnippetFileSeed {
+        unsupported_version: &mut unsupported_version,
     }
-    let file: SnippetFile =
-        serde_json::from_str(input).map_err(|e| format!("failed to parse the snippet: {e}"))?;
-    Ok(file.snippet)
+    .deserialize(&mut deserializer)
+    .and_then(|file| {
+        deserializer.end()?;
+        Ok(file)
+    });
+
+    match parsed {
+        Ok(file) => Ok(file.snippet),
+        Err(err) => {
+            if let Some(version) = unsupported_version {
+                return Err(unsupported_version_err(version));
+            }
+            if let Ok(probe) = serde_json::from_str::<VersionProbe>(input) {
+                if probe.format_version == 0 || probe.format_version > FORMAT_VERSION {
+                    return Err(unsupported_version_err(probe.format_version));
+                }
+            }
+            Err(format!("failed to parse the snippet: {err}"))
+        }
+    }
 }
 
 /// Capture the current selection as a pending snippet. Complete groups are
@@ -316,8 +391,19 @@ mod tests {
     #[test]
     fn rejects_unknown_snippet_versions() {
         let bad = r#"{"format_version":2,"snippet":{"name":"x","elements":[]}}"#;
-        assert!(from_json(bad).is_err());
-        assert!(from_json(r#"{"snippet":{"name":"x","elements":[]}}"#).is_err());
+        let err = from_json(bad).unwrap_err();
+        assert!(err.contains("unsupported snippet format version: 2"));
+        let missing = from_json(r#"{"snippet":{"name":"x","elements":[]}}"#).unwrap_err();
+        assert!(missing.contains("unsupported snippet format version: 0"));
+
+        // Reversed key order with valid version loads in one pass.
+        let reversed_ok = r#"{"snippet":{"name":"x","elements":[]},"format_version":1}"#;
+        assert_eq!(from_json(reversed_ok).unwrap().name, "x");
+
+        // Reversed key order with incompatible future payload still reports unsupported version.
+        let reversed_future = r#"{"snippet":{"future_only":true},"format_version":9}"#;
+        let err = from_json(reversed_future).unwrap_err();
+        assert!(err.contains("unsupported snippet format version: 9"));
     }
 
     #[test]

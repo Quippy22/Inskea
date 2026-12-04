@@ -1101,3 +1101,158 @@ fn spatial_hit_test_marquee_and_point_queries_match_full_scene() {
         vec![2]
     );
 }
+
+#[test]
+fn zero_clone_scene_serialize_matches_materialized_elements_across_chunks() {
+    use crate::model::elements::text::WrappedText;
+
+    let mut scene = Scene::new();
+
+    // Place all 9 element variants across non-zero (positive & negative) chunks
+    // plus chunk (0, 0) so both the direct-ref and translated-ref paths run.
+    let mut rect_data = ElementData::new(0);
+    rect_data.world_point = Point::new(2500.0, -1800.0);
+    rect_data.width = 120.0;
+    rect_data.height = 60.0;
+    rect_data.embedded_text = Some(EmbeddedText::new(
+        Color::new(Color::WHITE),
+        16.0,
+        120.0,
+        60.0,
+    ));
+    scene.add_element(Element::Rectangle(Rectangle { data: rect_data }));
+
+    let mut ellipse_data = ElementData::new(0);
+    ellipse_data.world_point = Point::new(-3100.0, 2200.0);
+    scene.add_element(Element::Ellipse(Ellipse { data: ellipse_data }));
+
+    let mut line_data = ElementData::new(0);
+    line_data.world_point = Point::new(1500.0, 1500.0);
+    scene.add_element(Element::Line(Line {
+        data: line_data,
+        points: vec![Point::new(1500.0, 1500.0), Point::new(1750.0, 1620.0)].into_boxed_slice(),
+        line_style: LineStyle::default(),
+    }));
+
+    // Connector with all optional fields populated in a non-zero chunk, pinned to rect 1.
+    let rect_anchor = connector::connection_points(&scene.element_by_id(1).unwrap()).unwrap()[4];
+    scene.add_element(Element::Connector(Connector {
+        data: ElementData {
+            world_point: rect_anchor,
+            ..ElementData::new(0)
+        },
+        points: vec![
+            rect_anchor,
+            Point::new(rect_anchor.x + 200.0, rect_anchor.y + 150.0),
+        ]
+        .into_boxed_slice(),
+        line_style: LineStyle::default(),
+        variant: ConnectorVariant::Straight,
+        start_binding: Some(ConnectionEnd::new(1, 4)),
+        end_binding: None,
+        curve_bend: Some(0.25),
+        elbow_split: Some(0.5),
+        elbow_bends: vec![Point::new(0.25, 0.0), Point::new(0.25, 0.5)],
+        elbow_angle: 0.75,
+    }));
+
+    // Connector with default/empty optional fields in a non-zero chunk (exercises skip_serializing_if).
+    scene.add_element(Element::Connector(Connector {
+        data: ElementData {
+            world_point: Point::new(4200.0, 4200.0),
+            ..ElementData::new(0)
+        },
+        points: vec![Point::new(4200.0, 4200.0), Point::new(4300.0, 4250.0)].into_boxed_slice(),
+        line_style: LineStyle::default(),
+        variant: ConnectorVariant::Direct,
+        start_binding: None,
+        end_binding: None,
+        curve_bend: None,
+        elbow_split: None,
+        elbow_bends: Vec::new(),
+        elbow_angle: 0.0,
+    }));
+
+    let mut text_data = ElementData::new(0);
+    text_data.world_point = Point::new(2100.0, 3400.0);
+    scene.add_element(Element::Text(Text {
+        data: text_data,
+        wrapped: WrappedText::new("chunk text"),
+        align: TextAlign::Center,
+    }));
+
+    let mut freehand_data = ElementData::new(0);
+    freehand_data.world_point = Point::new(-1600.0, 1200.0);
+    scene.add_element(Element::Freehand(Freehand {
+        data: freehand_data,
+        points: vec![
+            Point::new(-1600.0, 1200.0),
+            Point::new(-1550.0, 1240.0),
+            Point::new(-1500.0, 1210.0),
+        ],
+    }));
+
+    scene.add_element(Element::Image(Image::new(
+        "data:image/svg+xml;base64,PHN2Zy8+".into(),
+        100.0,
+        80.0,
+        Point::new(3200.0, -2400.0),
+    )));
+
+    let mut chart_named = Chart::new_at(
+        Point::new(-4000.0, -3500.0),
+        ChartKind::Donut,
+        Color::new(Color::WHITE),
+    );
+    chart_named.title = "Metrics".into();
+    scene.add_element(Element::Chart(chart_named));
+
+    // Chart with empty title in a non-zero chunk (exercises skip_serializing_if = "str::is_empty").
+    let chart_untitled = Chart::new_at(
+        Point::new(3600.0, 3600.0),
+        ChartKind::Bar,
+        Color::new(Color::WHITE),
+    );
+    scene.add_element(Element::Chart(chart_untitled));
+
+    let mut frame = Frame::from_drag(
+        Point::new(2050.0, 2050.0),
+        Point::new(2400.0, 2300.0),
+        Color::default(),
+        false,
+    );
+    frame.name = "Far Frame".into();
+    scene.add_element(Element::Frame(frame));
+
+    // Origin chunk (0, 0) element to cover the zero-origin fast path too.
+    let mut origin_rect = ElementData::new(0);
+    origin_rect.world_point = Point::new(10.0, 20.0);
+    scene.add_element(Element::Rectangle(Rectangle { data: origin_rect }));
+
+    // Reorder one element so serialization z-order is tested too.
+    scene.reorder_selection(&[1], LayerOrder::Front);
+
+    #[derive(Serialize)]
+    struct ExpectedSceneFile<'a> {
+        elements: Vec<Element>,
+        next_id: u64,
+        groups: &'a [Group],
+        next_group_id: GroupId,
+        #[serde(skip_serializing_if = "<[Snippet]>::is_empty")]
+        catalogue: &'a [Snippet],
+    }
+
+    let expected = serde_json::to_string_pretty(&ExpectedSceneFile {
+        elements: scene.elements(),
+        next_id: scene.next_id,
+        groups: &scene.groups,
+        next_group_id: scene.next_group_id,
+        catalogue: &scene.catalogue,
+    })
+    .unwrap();
+    let actual = serde_json::to_string_pretty(&scene).unwrap();
+    assert_eq!(actual, expected);
+
+    let round_tripped: Scene = serde_json::from_str(&actual).unwrap();
+    assert_eq!(round_tripped, scene);
+}

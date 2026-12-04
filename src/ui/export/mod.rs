@@ -129,6 +129,26 @@ pub fn deliver_svg(svg: String, filename: String, notifications: Notifications) 
     }
 }
 
+/// Deliver a CSV export to disk (Tauri save dialog) or browser download.
+pub fn deliver_csv(csv: String, filename: String, notifications: Notifications) {
+    if tauri_bridge::is_tauri() {
+        spawn_local(async move {
+            let dir = crate::ui::settings::resolve_default_dir().await;
+            let Some(path) = tauri_bridge::pick_save_path_csv(&filename, dir.as_deref()).await
+            else {
+                return;
+            };
+            let path = with_extension(path, "csv");
+            match tauri_bridge::save_file(&path, &csv).await {
+                Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
+                Err(e) => notify::error(notifications, format!("Could not export the CSV: {e}")),
+            }
+        });
+    } else {
+        browser_io::download_text(&csv, &filename);
+    }
+}
+
 /// Deliver a rasterized PNG export to disk (Tauri save dialog) or browser download.
 pub fn deliver_png(svg: String, filename: String, notifications: Notifications) {
     if tauri_bridge::is_tauri() {

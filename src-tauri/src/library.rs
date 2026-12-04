@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,79 @@ use crate::setup;
 
 /// Process-wide lock serializing read-modify-write updates to `canvas_meta.json`.
 static CANVAS_META_LOCK: Mutex<()> = Mutex::new(());
+
+/// Maximum entries retained in the `.skea` element-count cache before clearing.
+const MAX_ELEMENT_COUNT_CACHE_ENTRIES: usize = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CachedElementCount {
+    modified_ms: u64,
+    size_bytes: u64,
+    element_count: usize,
+}
+
+#[derive(Default)]
+struct ElementCountCache {
+    entries: Mutex<HashMap<PathBuf, CachedElementCount>>,
+}
+
+impl ElementCountCache {
+    fn get_or_count(
+        &self,
+        path: &Path,
+        modified_ms: u64,
+        size_bytes: u64,
+        counter: impl FnOnce(&Path) -> usize,
+    ) -> usize {
+        if modified_ms != 0 {
+            let guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = guard.get(path) {
+                if entry.modified_ms == modified_ms && entry.size_bytes == size_bytes {
+                    return entry.element_count;
+                }
+            }
+        }
+
+        let element_count = counter(path);
+
+        if modified_ms != 0 {
+            let mut guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.len() >= MAX_ELEMENT_COUNT_CACHE_ENTRIES && !guard.contains_key(path) {
+                guard.clear();
+            }
+            guard.insert(
+                path.to_path_buf(),
+                CachedElementCount {
+                    modified_ms,
+                    size_bytes,
+                    element_count,
+                },
+            );
+        }
+
+        element_count
+    }
+
+    fn remove(&self, path: &Path) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(path);
+    }
+}
+
+static ELEMENT_COUNT_CACHE: OnceLock<ElementCountCache> = OnceLock::new();
+
+fn element_count_cache() -> &'static ElementCountCache {
+    ELEMENT_COUNT_CACHE.get_or_init(ElementCountCache::default)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanvasFileEntry {
@@ -77,22 +150,64 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn corrupt_meta_backup_path(path: &Path) -> PathBuf {
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".corrupt");
+    PathBuf::from(backup)
+}
+
+/// Move a corrupted metadata file aside to `<file>.corrupt` so future reads
+/// and writes recover cleanly without silently discarding the broken bytes.
+fn quarantine_corrupt_meta(path: &Path) {
+    let backup = corrupt_meta_backup_path(path);
+    let _ = fs::remove_file(&backup);
+    if fs::rename(path, &backup).is_err() {
+        let _ = fs::copy(path, &backup);
+        if fs::remove_file(path).is_err() {
+            let _ = write_meta_to_path(path, &CanvasMetadataStore::default());
+        }
+    }
+}
+
 fn read_meta_from_path(path: &Path) -> Result<CanvasMetadataStore, String> {
-    if !path.exists() {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CanvasMetadataStore::default());
+        }
+        Err(e) => return Err(format!("failed to read canvas metadata: {e}")),
+    };
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(CanvasMetadataStore::default());
     }
-    let raw =
-        fs::read_to_string(path).map_err(|e| format!("failed to read canvas metadata: {e}"))?;
-    if raw.trim().is_empty() {
-        return Ok(CanvasMetadataStore::default());
+    match serde_json::from_slice(&bytes) {
+        Ok(store) => Ok(store),
+        Err(e) => {
+            log::warn!(
+                "corrupted canvas metadata at {}: {e}; backing up and resetting to defaults",
+                path.display()
+            );
+            quarantine_corrupt_meta(path);
+            Ok(CanvasMetadataStore::default())
+        }
     }
-    serde_json::from_str(&raw).map_err(|e| format!("invalid canvas metadata: {e}"))
 }
 
 fn write_meta_to_path(path: &Path, store: &CanvasMetadataStore) -> Result<(), String> {
     let serialized = serde_json::to_string_pretty(store)
         .map_err(|e| format!("failed to serialize metadata: {e}"))?;
     write_atomic(path, serialized.as_bytes())
+}
+
+fn update_meta_at_path(
+    meta_path: &Path,
+    mutate: impl FnOnce(&mut CanvasMetadataStore) -> Result<bool, String>,
+) -> Result<CanvasMetadataStore, String> {
+    let mut store = read_meta_from_path(meta_path)?;
+    if mutate(&mut store)? {
+        write_meta_to_path(meta_path, &store)?;
+    }
+    Ok(store)
 }
 
 /// Synchronously lock, read, mutate, and persist `canvas_meta.json`.
@@ -105,11 +220,7 @@ fn update_canvas_meta(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let meta_path = setup::canvas_meta_file(app_handle)?;
-    let mut store = read_meta_from_path(&meta_path)?;
-    if mutate(&mut store)? {
-        write_meta_to_path(&meta_path, &store)?;
-    }
-    Ok(store)
+    update_meta_at_path(&meta_path, mutate)
 }
 
 fn validate_canvas_rename(old_path: &str, new_name: &str) -> Result<PathBuf, String> {
@@ -187,6 +298,49 @@ fn restore_canvas_meta_in_store(
     }
 }
 
+fn list_canvases_in_dir(
+    folder: &Path,
+    cache: &ElementCountCache,
+) -> Result<Vec<CanvasFileEntry>, String> {
+    let entries = fs::read_dir(folder).map_err(|e| format!("failed to read directory: {e}"))?;
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || !has_extension(&path, "skea") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let size_bytes = meta.len();
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let element_count = cache.get_or_count(&path, modified_ms, size_bytes, count_skea_elements);
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("untitled")
+            .to_string();
+        items.push(CanvasFileEntry {
+            path: path.to_string_lossy().to_string(),
+            name,
+            size_bytes,
+            modified_ms,
+            element_count,
+        });
+    }
+    items.sort_by(|a, b| {
+        b.modified_ms
+            .cmp(&a.modified_ms)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(items)
+}
+
 #[tauri::command]
 pub async fn list_canvases(
     app_handle: tauri::AppHandle,
@@ -194,43 +348,7 @@ pub async fn list_canvases(
 ) -> Result<Vec<CanvasFileEntry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let folder = resolve_save_dir(&app_handle, dir)?;
-        let entries =
-            fs::read_dir(&folder).map_err(|e| format!("failed to read directory: {e}"))?;
-        let mut items = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() || !has_extension(&path, "skea") {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            let element_count = count_skea_elements(&path);
-            let modified_ms = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("untitled")
-                .to_string();
-            items.push(CanvasFileEntry {
-                path: path.to_string_lossy().to_string(),
-                name,
-                size_bytes: meta.len(),
-                modified_ms,
-                element_count,
-            });
-        }
-        items.sort_by(|a, b| {
-            b.modified_ms
-                .cmp(&a.modified_ms)
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        Ok(items)
+        list_canvases_in_dir(&folder, element_count_cache())
     })
     .await
     .map_err(|e| format!("list canvases task failed: {e}"))?
@@ -326,6 +444,7 @@ pub async fn delete_canvas(app_handle: tauri::AppHandle, path: String) -> Result
             return Err("can only delete .skea canvas files".into());
         }
         remove_if_exists(&validated, "canvas")?;
+        element_count_cache().remove(&validated);
         let _ = update_canvas_meta(&app_handle, |store| Ok(remove_canvas_meta(store, &path)));
         Ok(())
     })
@@ -349,6 +468,7 @@ pub async fn rename_canvas(
             return Err("a canvas with that name already exists".into());
         }
         fs::rename(&src, &dest).map_err(|e| format!("failed to rename canvas: {e}"))?;
+        element_count_cache().remove(&src);
         let new_path = dest.to_string_lossy().to_string();
         let _ = update_canvas_meta(&app_handle, |store| {
             Ok(migrate_canvas_meta(store, &old_path, &new_path))
@@ -475,6 +595,108 @@ mod tests {
         .unwrap();
 
         assert_eq!(count_skea_elements(&path), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn corrupted_canvas_metadata_backs_up_and_recovers_for_future_writes() {
+        let dir = std::env::temp_dir().join(format!("inskea-corrupt-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta_path = dir.join("canvas_meta.json");
+        let backup_path = corrupt_meta_backup_path(&meta_path);
+
+        // Corrupt JSON payload should be moved aside to `.corrupt` and allow writes to proceed.
+        std::fs::write(&meta_path, b"{ truncated json").unwrap();
+        let updated = update_meta_at_path(&meta_path, |store| {
+            store.pinned.push("/tmp/recovered.skea".into());
+            Ok(true)
+        })
+        .expect("corrupted metadata should recover cleanly");
+        assert_eq!(updated.pinned, vec!["/tmp/recovered.skea"]);
+        assert_eq!(
+            std::fs::read(&backup_path).unwrap(),
+            b"{ truncated json".to_vec()
+        );
+        assert_eq!(read_meta_from_path(&meta_path).unwrap(), updated);
+
+        // Invalid UTF-8 bytes should also recover without permanently blocking reads or writes.
+        std::fs::write(&meta_path, [0xff, 0xfe, 0x00, 0x01]).unwrap();
+        let loaded = read_meta_from_path(&meta_path).expect("invalid UTF-8 should recover");
+        assert_eq!(loaded, CanvasMetadataStore::default());
+        assert_eq!(
+            std::fs::read(&backup_path).unwrap(),
+            vec![0xff, 0xfe, 0x00, 0x01]
+        );
+        assert!(!meta_path.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn element_count_cache_reuses_unchanged_entries_and_invalidates_on_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = ElementCountCache::default();
+        let calls = AtomicUsize::new(0);
+        let path = Path::new("/tmp/board.skea");
+
+        let count1 = cache.get_or_count(path, 1_000, 256, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            3
+        });
+        assert_eq!(count1, 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Same (path, modified_ms, size_bytes) returns cached value without re-reading.
+        let count2 = cache.get_or_count(path, 1_000, 256, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            99
+        });
+        assert_eq!(count2, 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Changed modified_ms triggers recount.
+        let count3 = cache.get_or_count(path, 2_000, 256, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            5
+        });
+        assert_eq!(count3, 5);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Changed size_bytes triggers recount.
+        let count4 = cache.get_or_count(path, 2_000, 512, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            7
+        });
+        assert_eq!(count4, 7);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // End-to-end directory scan populates and updates via file size change.
+        let dir = std::env::temp_dir().join(format!("inskea-list-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("diagram.skea");
+        std::fs::write(
+            &file,
+            r#"{"format_version":13,"scene":{"elements":[{"type":"Rectangle"}]}}"#,
+        )
+        .unwrap();
+
+        let dir_cache = ElementCountCache::default();
+        let first = list_canvases_in_dir(&dir, &dir_cache).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].element_count, 1);
+
+        std::fs::write(
+            &file,
+            r#"{"format_version":13,"scene":{"elements":[{"type":"Rectangle"},{"type":"Ellipse"}]}}"#,
+        )
+        .unwrap();
+        let second = list_canvases_in_dir(&dir, &dir_cache).unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].element_count, 2);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

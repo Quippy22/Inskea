@@ -1,3 +1,6 @@
+use std::fmt;
+
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::model::Scene;
@@ -22,9 +25,7 @@ struct SkeaFileRef<'a> {
     scene: &'a Scene,
 }
 
-#[derive(Deserialize)]
 struct SkeaFile {
-    #[allow(dead_code)]
     format_version: u32,
     scene: Scene,
 }
@@ -35,6 +36,70 @@ struct VersionProbe {
     format_version: u32,
 }
 
+/// Single-pass deserializer for `.skea` documents. Checks `format_version` as
+/// soon as it is encountered (avoiding a full second JSON parse on load and
+/// bailing out before decoding `scene` when an unsupported version header
+/// comes first).
+struct SkeaFileSeed<'a> {
+    unsupported_version: &'a mut Option<u32>,
+}
+
+impl<'de> DeserializeSeed<'de> for SkeaFileSeed<'_> {
+    type Value = SkeaFile;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for SkeaFileSeed<'_> {
+    type Value = SkeaFile;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a .skea file object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut format_version: Option<u32> = None;
+        let mut scene: Option<Scene> = None;
+
+        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            match key.as_ref() {
+                "format_version" => {
+                    if format_version.is_some() {
+                        return Err(de::Error::duplicate_field("format_version"));
+                    }
+                    let version: u32 = map.next_value()?;
+                    if !(MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&version) {
+                        *self.unsupported_version = Some(version);
+                        return Err(de::Error::custom("unsupported format version"));
+                    }
+                    format_version = Some(version);
+                }
+                "scene" => {
+                    if scene.is_some() {
+                        return Err(de::Error::duplicate_field("scene"));
+                    }
+                    scene = Some(map.next_value()?);
+                }
+                _ => {
+                    let _: IgnoredAny = map.next_value()?;
+                }
+            }
+        }
+
+        let Some(format_version) = format_version else {
+            *self.unsupported_version = Some(0);
+            return Err(de::Error::custom("unsupported format version"));
+        };
+        let scene = scene.ok_or_else(|| de::Error::missing_field("scene"))?;
+        Ok(SkeaFile {
+            format_version,
+            scene,
+        })
+    }
+}
+
 pub fn save_to_string(scene: &Scene) -> Result<String, String> {
     let file = SkeaFileRef {
         format_version: FORMAT_VERSION,
@@ -43,19 +108,43 @@ pub fn save_to_string(scene: &Scene) -> Result<String, String> {
     serde_json::to_string_pretty(&file).map_err(|e| format!("failed to serialize the drawing: {e}"))
 }
 
+fn unsupported_version_err(version: u32) -> String {
+    format!(
+        "unsupported format version: {version} (expected {MIN_FORMAT_VERSION} to {FORMAT_VERSION})"
+    )
+}
+
 pub fn load_from_str(input: &str) -> Result<Scene, String> {
-    let probe: VersionProbe =
-        serde_json::from_str(input).map_err(|e| format!("failed to parse .skea file: {e}"))?;
-    let version = probe.format_version;
-
-    if !(MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&version) {
-        return Err(format!(
-            "unsupported format version: {version} (expected {MIN_FORMAT_VERSION} to {FORMAT_VERSION})"
-        ));
+    let mut unsupported_version = None;
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    let parsed = SkeaFileSeed {
+        unsupported_version: &mut unsupported_version,
     }
+    .deserialize(&mut deserializer)
+    .and_then(|file| {
+        deserializer.end()?;
+        Ok(file)
+    });
 
-    let file: SkeaFile =
-        serde_json::from_str(input).map_err(|e| format!("failed to parse .skea file: {e}"))?;
+    let file = match parsed {
+        Ok(file) => file,
+        Err(err) => {
+            if let Some(version) = unsupported_version {
+                return Err(unsupported_version_err(version));
+            }
+            // If `scene` appeared before `format_version` and failed to decode
+            // (e.g. a future schema with reversed keys), check whether the
+            // version header itself is unsupported.
+            if let Ok(probe) = serde_json::from_str::<VersionProbe>(input) {
+                if !(MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&probe.format_version) {
+                    return Err(unsupported_version_err(probe.format_version));
+                }
+            }
+            return Err(format!("failed to parse .skea file: {err}"));
+        }
+    };
+
+    let version = file.format_version;
     let mut scene = file.scene;
     scene.normalize_groups();
     migrate(&mut scene, version);
@@ -739,5 +828,37 @@ mod tests {
         let input = r#"{"scene":{"elements":[],"next_id":1}}"#;
         let err = load_from_str(input).unwrap_err();
         assert!(err.contains("unsupported format version"));
+    }
+
+    #[test]
+    fn reversed_key_order_loads_and_reports_unsupported_versions() {
+        let valid = format!(
+            r#"{{"scene":{{"elements":[],"next_id":1}},"format_version":{FORMAT_VERSION}}}"#
+        );
+        let loaded = load_from_str(&valid).unwrap();
+        assert!(loaded.is_empty());
+
+        // Future schema with `format_version` first fails immediately on version.
+        let future_first = r#"{"format_version":99,"scene":{"breaking_future_field":true}}"#;
+        let err = load_from_str(future_first).unwrap_err();
+        assert!(err.contains("unsupported format version: 99"));
+
+        // Future schema with `scene` before `format_version` still reports the version error.
+        let future_last = r#"{"scene":{"breaking_future_field":true},"format_version":99}"#;
+        let err = load_from_str(future_last).unwrap_err();
+        assert!(err.contains("unsupported format version: 99"));
+
+        // Trailing characters after valid JSON object are rejected.
+        let trailing = format!(
+            r#"{{"format_version":{FORMAT_VERSION},"scene":{{"elements":[],"next_id":1}}}} garbage"#
+        );
+        let err = load_from_str(&trailing).unwrap_err();
+        assert!(err.contains("failed to parse"));
+
+        // Unknown top-level metadata keys are ignored.
+        let extra_key = format!(
+            r#"{{"meta":{{"author":"test"}},"format_version":{FORMAT_VERSION},"scene":{{"elements":[],"next_id":1}}}}"#
+        );
+        assert!(load_from_str(&extra_key).unwrap().is_empty());
     }
 }

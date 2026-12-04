@@ -13,6 +13,7 @@ pub use history::ChangeSet;
 pub(crate) use history::ElementSnapshot;
 
 use crate::catalogue::Snippet;
+use crate::model::elements::world_serialize::WorldElementRef;
 use crate::model::{
     connector, interaction, Bounds, ConnectionEnd, Connector, Element, ElementId, Frame, Offset,
     Point, Rect,
@@ -23,6 +24,7 @@ use chunks::{
 };
 use groups::default_next_group_id;
 use history::{GroupSnapshot, PendingChange};
+use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
@@ -86,9 +88,24 @@ impl Clone for Scene {
     }
 }
 
+struct SceneElementsRef<'a>(Vec<((i32, i32), &'a StoredElement)>);
+
+impl Serialize for SceneElementsRef<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for &(key, stored) in &self.0 {
+            seq.serialize_element(&WorldElementRef {
+                element: &stored.element,
+                origin: chunk_origin(key),
+            })?;
+        }
+        seq.end()
+    }
+}
+
 #[derive(Serialize)]
 struct SceneFileRef<'a> {
-    elements: Vec<Element>,
+    elements: SceneElementsRef<'a>,
     next_id: u64,
     groups: &'a [Group],
     next_group_id: GroupId,
@@ -111,7 +128,7 @@ struct SceneFile {
 impl Serialize for Scene {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         SceneFileRef {
-            elements: self.elements(),
+            elements: SceneElementsRef(self.ordered_stored()),
             next_id: self.next_id,
             groups: &self.groups,
             next_group_id: self.next_group_id,

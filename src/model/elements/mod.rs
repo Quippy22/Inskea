@@ -10,6 +10,7 @@ pub mod path;
 pub mod rect;
 pub(crate) mod text;
 pub(crate) mod utils;
+pub(crate) mod world_serialize;
 
 pub use chart::{Chart, ChartItem, ChartKind, ChartPalette, ChartStyle};
 pub use connector::{ConnectionEnd, Connector, ConnectorVariant};
