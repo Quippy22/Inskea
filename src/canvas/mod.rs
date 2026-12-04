@@ -127,15 +127,25 @@ pub fn Canvas(
                     if props.export_crop_active.get_untracked() {
                         props.export_crop_active.set(false);
                         props.on_crop_export.set(None);
-                        st.select_anchor.set(None);
-                        st.drag.last_world.set(None);
+                    }
+                    let mut st_mut = st;
+                    let mut props_mut = props.clone();
+                    if st.is_placing.get_untracked() {
+                        st.is_placing.set(false);
+                        selection::clear_drag_state(&mut st_mut);
+                        (props.push_snapshot)();
+                    } else if st.drag.drag_action.get_untracked().is_some()
+                        || st.drag.moving_anchor.get_untracked().is_some()
+                        || st.drag.pending_shift_toggle.get_untracked().is_some()
+                    {
+                        selection::cancel_drag(&mut st_mut, &mut props_mut);
+                    } else {
+                        selection::clear_drag_state(&mut st_mut);
                     }
                     if !st.selected_ids.get_untracked().is_empty() {
                         st.selected_ids.set(Vec::new());
                         st.group_editing.set(None);
                     }
-                    let mut st_mut = st;
-                    let mut props_mut = props.clone();
                     finish_freehand(&mut st_mut, &mut props_mut, None);
                     if st.text_edit.editing_id.get_untracked().is_some() {
                         commit_edit();

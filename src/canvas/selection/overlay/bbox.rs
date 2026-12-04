@@ -1,8 +1,8 @@
 use super::super::utils::{
     frame_focus_badge_rect, selection_bounds, selection_padding, stroke_radius, SELECT_PADDING_PX,
 };
-use crate::model::elements::{Bounds, PathPoints};
-use crate::model::interaction::layout_bounds;
+use crate::model::elements::PathPoints;
+use crate::model::interaction::{layout_bounds, visual_bounds};
 use crate::model::{Element, ElementId, Point, Rect};
 use leptos::*;
 
@@ -89,11 +89,7 @@ pub(super) fn render_multi_select_boxes(
     els.iter()
         .filter(|el| ids.contains(&el.id()) && el.path_points().is_none())
         .map(|el| {
-            let b = if let Element::Text(t) = el {
-                t.visual_bounds()
-            } else {
-                el.bounds()
-            };
+            let b = visual_bounds(el);
             let pad = SELECT_PADDING_PX * wpx + stroke_radius(el);
             let rot = el.data().rotation;
             let rect = view! {

@@ -14,7 +14,7 @@ pub(crate) use drag_ops::{
 use super::MIN_DRAG_DIST;
 use crate::canvas::smart_guides::SmartGuideState;
 use crate::canvas::state::{CanvasInputs, CanvasState, DragOperation};
-use crate::model::elements::Connector;
+use crate::model::elements::{Connector, PathPoints};
 use crate::model::interaction::{CLICK_MARGIN, HIT_MARGIN};
 use crate::model::selection::{expand_ids, normalize_ids, toggle_ids};
 use crate::model::{ElementId, Point, Rect};
@@ -134,6 +134,7 @@ pub fn select_pointer_down(
         scene.with(|scene| scene.elements_for_ids(&ids))
     };
 
+    let mut single_path = false;
     if ids.len() == 1 {
         if let Some(el) = selected_els.first() {
             if hit_test::handle_chart_value_hit(world, st, props, el)
@@ -142,10 +143,13 @@ pub fn select_pointer_down(
             {
                 return;
             }
+            single_path = el.path_points().is_some();
         }
     }
 
-    if !ids.is_empty() && hit_test::handle_selection_handles(world, st, props, &ids, &selected_els)
+    if !ids.is_empty()
+        && !single_path
+        && hit_test::handle_selection_handles(world, st, props, &ids, &selected_els)
     {
         return;
     }
@@ -253,6 +257,7 @@ fn finish_shift_click(st: &mut CanvasState, props: &mut CanvasInputs) {
         }
         drag_ops::refresh_bound_connectors(s, &originals);
     });
+    (props.discard_snapshot)();
     if st.shift_pressed.get() {
         let current = st.selected_ids.get();
         let ids = props.scene.with_untracked(|s| normalize_ids(s, &current));

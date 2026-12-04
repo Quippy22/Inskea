@@ -144,6 +144,29 @@ pub(super) fn register_keyboard_listeners(
             }
         }
     });
+    let _ = window_event_listener(ev::blur, {
+        let sp = st.shift_pressed;
+        let ap = st.alt_pressed;
+        move |_| {
+            sp.set(false);
+            ap.set(false);
+        }
+    });
+    #[cfg(target_arch = "wasm32")]
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        use wasm_bindgen::JsCast;
+        let sp = st.shift_pressed;
+        let ap = st.alt_pressed;
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |_ev: web_sys::Event| {
+            sp.set(false);
+            ap.set(false);
+        }) as Box<dyn FnMut(web_sys::Event)>)
+        .into_js_value();
+        let _ = doc.add_event_listener_with_callback("visibilitychange", cb.unchecked_ref());
+        on_cleanup(move || {
+            let _ = doc.remove_event_listener_with_callback("visibilitychange", cb.unchecked_ref());
+        });
+    }
 
     // Ctrl+T: open text / embedded-label editor on the selected or hovered element.
     {
@@ -347,7 +370,7 @@ pub(super) fn make_on_pointer_down(
                 st.select_anchor.set(None);
                 st.drag.last_world.set(None);
                 if st.drag.moving_anchor.get().is_some() {
-                    clear_drag_state(&mut st);
+                    cancel_drag(&mut st, &mut props);
                 }
                 return;
             }
@@ -575,7 +598,7 @@ pub(super) fn make_on_pointer_cancel(
         st.select_anchor.set(None);
         st.drag.last_world.set(None);
         if st.drag.moving_anchor.get().is_some() {
-            clear_drag_state(&mut st);
+            cancel_drag(&mut st, &mut props);
         }
         cancel_drawing(&mut st, &mut props);
     }

@@ -374,3 +374,27 @@ fn dragging_a_rotated_elbow_section_reshapes_in_the_rotated_frame() {
     assert!((route[2].x - 0.0).abs() < 1e-9);
     assert!((route[2].y - 20.0).abs() < 1e-9);
 }
+
+#[test]
+fn connection_normal_returns_none_for_chart_data_point_bindings() {
+    // 3x3 perimeter bindings have unit normals; centre (4) has none.
+    assert!(Connector::connection_normal(ConnectionEnd::new(1, 1)).is_some());
+    assert!(Connector::connection_normal(ConnectionEnd::new(1, 4)).is_none());
+
+    // Chart data-point bindings start at CONNECTION_POINT_COUNT (9) and must not
+    // synthesize bogus grid normals.
+    for idx in CONNECTION_POINT_COUNT..(CONNECTION_POINT_COUNT + 6) {
+        assert_eq!(
+            Connector::connection_normal(ConnectionEnd::new(1, idx)),
+            None,
+            "binding index {idx} should have no connection normal"
+        );
+    }
+
+    // A curved connector bound to chart data points falls back to the unbound default bow.
+    let unbound = curved(Point::new(0.0, 0.0), Point::new(200.0, 0.0));
+    let mut chart_bound = unbound.clone();
+    chart_bound.start_binding = Some(ConnectionEnd::new(1, CONNECTION_POINT_COUNT));
+    chart_bound.end_binding = Some(ConnectionEnd::new(2, CONNECTION_POINT_COUNT + 1));
+    assert_eq!(chart_bound.curve_handle(), unbound.curve_handle());
+}

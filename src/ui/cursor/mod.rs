@@ -12,6 +12,25 @@ fn to_cursor(svg: &str, x: u32, y: u32, fallback: &str, stroke: &str) -> String 
     )
 }
 
+fn handle_cursor(handle: DragOperation, active: bool) -> &'static str {
+    match handle {
+        DragOperation::Resize(rh) => rh.css_cursor(),
+        DragOperation::Move => "move",
+        DragOperation::Rotate => {
+            if active {
+                "grabbing"
+            } else {
+                "grab"
+            }
+        }
+        DragOperation::PathPoint(_)
+        | DragOperation::PathMidpoint(_)
+        | DragOperation::CurveBend
+        | DragOperation::ElbowSection(_) => "pointer",
+        DragOperation::ChartValue(_) => "ns-resize",
+    }
+}
+
 pub fn cursor_style(
     mode: CanvasMode,
     tool: Tool,
@@ -31,41 +50,19 @@ pub fn cursor_style(
         return to_cursor(svgs::CROSSHAIR, 16, 16, "crosshair", stroke);
     }
 
-    if mode == CanvasMode::Erase {
-        return to_cursor(svgs::ERASER_CURSOR, 4, 18, "default", stroke);
-    }
-
-    if let Some(handle) = drag_action {
-        return match handle {
-            DragOperation::Resize(rh) => rh.css_cursor().to_string(),
-            DragOperation::Move => "move".to_string(),
-            DragOperation::Rotate => "grabbing".to_string(),
-            DragOperation::PathPoint(_)
-            | DragOperation::PathMidpoint(_)
-            | DragOperation::CurveBend
-            | DragOperation::ElbowSection(_) => "pointer".to_string(),
-            DragOperation::ChartValue(_) => "ns-resize".to_string(),
-        };
-    }
-
-    if let Some(handle) = hovered_handle {
-        return match handle {
-            DragOperation::Resize(rh) => rh.css_cursor().to_string(),
-            DragOperation::Move => "move".to_string(),
-            DragOperation::Rotate => "grab".to_string(),
-            DragOperation::PathPoint(_)
-            | DragOperation::PathMidpoint(_)
-            | DragOperation::CurveBend
-            | DragOperation::ElbowSection(_) => "pointer".to_string(),
-            DragOperation::ChartValue(_) => "ns-resize".to_string(),
-        };
-    }
-
     match mode {
-        CanvasMode::Select => "default".to_string(),
+        CanvasMode::Erase => to_cursor(svgs::ERASER_CURSOR, 4, 18, "default", stroke),
+        CanvasMode::Select => {
+            if let Some(handle) = drag_action {
+                handle_cursor(handle, true).to_string()
+            } else if let Some(handle) = hovered_handle {
+                handle_cursor(handle, false).to_string()
+            } else {
+                "default".to_string()
+            }
+        }
         CanvasMode::Pan => "grab".to_string(),
         CanvasMode::Draw => draw_cursor(tool, stroke),
-        CanvasMode::Erase => to_cursor(svgs::ERASER_CURSOR, 4, 18, "default", stroke),
     }
 }
 

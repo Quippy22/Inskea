@@ -123,8 +123,7 @@ pub(super) fn do_resize(world: Point, st: &mut CanvasState, props: &mut CanvasIn
             return;
         };
         st.drag.last_world.set(Some(world));
-        let ids = st.selected_ids.get();
-        let multi = ids.len() > 1;
+        let multi = st.selected_ids.with_untracked(|ids| ids.len() > 1);
         let alt = st.alt_pressed.get();
         let shift = st.shift_pressed.get();
         let handle = match st.drag.drag_action.get() {
@@ -348,6 +347,11 @@ pub(crate) fn translate_moving_shape_and_camera(
             ));
         }
     });
+    st.drag.smart_guide_frame.update(|frame| {
+        if let Some(f) = frame {
+            *frame = Some(f.translated(scroll_dx, scroll_dy));
+        }
+    });
     if let Some(last) = st.drag.last_world.get_untracked() {
         st.drag
             .last_world
@@ -357,6 +361,11 @@ pub(crate) fn translate_moving_shape_and_camera(
         w.x += scroll_dx;
         w.y += scroll_dy;
     });
+    let excluded_ids: Vec<ElementId> = st
+        .drag
+        .drag_originals
+        .with_untracked(|originals| originals.iter().map(Element::id).collect());
+    capture_smart_guide_targets(st, props, &excluded_ids);
 }
 
 /// Move the drag's world-space reference points by a viewport pan delta.

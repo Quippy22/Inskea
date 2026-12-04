@@ -73,14 +73,22 @@ impl ResizeHandle {
     }
 }
 
-pub fn rotate_point_around(p: Point, center: Point, angle: f64) -> Point {
-    let dx = p.x - center.x;
-    let dy = p.y - center.y;
-    let (cos_a, sin_a) = (angle.cos(), angle.sin());
-    Point::new(
-        center.x + dx * cos_a - dy * sin_a,
-        center.y + dx * sin_a + dy * cos_a,
-    )
+pub fn rotate_point_around(mut p: Point, center: Point, angle: f64) -> Point {
+    p.rotate_around(center, angle);
+    p
+}
+
+fn lock_aspect_ratio(orig_w: f64, orig_h: f64, new_w: &mut f64, new_h: &mut f64) {
+    if orig_w <= 0.0 || orig_h <= 0.0 || *new_h <= 0.0 {
+        return;
+    }
+    let ratio = orig_w / orig_h;
+    let nratio = *new_w / *new_h;
+    if nratio > ratio {
+        *new_h = *new_w / ratio;
+    } else {
+        *new_w = *new_h * ratio;
+    }
 }
 
 pub fn resize_from_handle(
@@ -115,6 +123,9 @@ pub fn resize_from_handle(
             let half_h = (local_pointer.y - cy).abs().max(MIN_ELEMENT_SIZE / 2.0);
             new_h = 2.0 * half_h;
         }
+        if shift && free_x && free_y {
+            lock_aspect_ratio(original.width, original.height, &mut new_w, &mut new_h);
+        }
     } else {
         if free_x {
             let delta = local_pointer.x - anchor.x;
@@ -127,14 +138,8 @@ pub fn resize_from_handle(
             new_h = delta.abs().max(MIN_ELEMENT_SIZE);
         }
 
-        if shift {
-            let ratio = original.width / original.height;
-            let nratio = new_w / new_h;
-            if nratio > ratio {
-                new_h = new_w / ratio;
-            } else {
-                new_w = new_h * ratio;
-            }
+        if shift && free_x && free_y {
+            lock_aspect_ratio(original.width, original.height, &mut new_w, &mut new_h);
         }
 
         // Keep the opposite edge fixed. Once the pointer crosses it, the
@@ -228,6 +233,11 @@ pub fn resize_bbox(
             let half_h = (pointer_world.y - cy).abs().max(MIN_ELEMENT_SIZE / 2.0);
             nh = 2.0 * half_h;
         }
+        if shift && free_x && free_y {
+            lock_aspect_ratio(bw, bh, &mut nw, &mut nh);
+        }
+        nx = cx - nw / 2.0;
+        ny = cy - nh / 2.0;
     } else {
         match handle {
             ResizeHandle::Nw => {
@@ -270,14 +280,8 @@ pub fn resize_bbox(
             return None;
         }
 
-        if shift {
-            let ratio = bw / bh;
-            let nratio = nw / nh;
-            if nratio > ratio {
-                nh = nw / ratio;
-            } else {
-                nw = nh * ratio;
-            }
+        if shift && free_x && free_y {
+            lock_aspect_ratio(bw, bh, &mut nw, &mut nh);
             match handle {
                 ResizeHandle::Nw => {
                     nx = bx + bw - nw;
@@ -633,5 +637,108 @@ mod tests {
         );
         assert!((data.width - 200.0).abs() < 0.01);
         assert!((data.height - 50.0).abs() < 0.01); // unchanged
+    }
+
+    #[test]
+    fn resize_bbox_alt_centers_around_original_center() {
+        let pos = Point::new(100.0, 50.0);
+        let size = Point::new(100.0, 60.0);
+        // Original center is (150, 80). Drag SE to (250, 140) => half_w=100, half_h=60 => 200x120.
+        let (new_pos, new_size) = resize_bbox(
+            pos,
+            size,
+            Point::new(250.0, 140.0),
+            ResizeHandle::Se,
+            false,
+            true,
+        )
+        .expect("alt resize should succeed");
+        assert!((new_size.x - 200.0).abs() < 1e-9);
+        assert!((new_size.y - 120.0).abs() < 1e-9);
+        assert!((new_pos.x - 50.0).abs() < 1e-9);
+        assert!((new_pos.y - 20.0).abs() < 1e-9);
+        assert!((new_pos.x + new_size.x / 2.0 - 150.0).abs() < 1e-9);
+        assert!((new_pos.y + new_size.y / 2.0 - 80.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn resize_bbox_alt_shift_locks_aspect_ratio_and_center() {
+        let pos = Point::new(100.0, 50.0);
+        let size = Point::new(200.0, 100.0); // 2:1 ratio, center (200, 100)
+        let (new_pos, new_size) = resize_bbox(
+            pos,
+            size,
+            Point::new(350.0, 120.0), // half_w=150 -> nw=300, half_h=20 -> nh=40
+            ResizeHandle::Se,
+            true,
+            true,
+        )
+        .expect("alt+shift resize should succeed");
+        assert!((new_size.x - 300.0).abs() < 1e-9);
+        assert!((new_size.y - 150.0).abs() < 1e-9);
+        assert!((new_pos.x + new_size.x / 2.0 - 200.0).abs() < 1e-9);
+        assert!((new_pos.y + new_size.y / 2.0 - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn resize_from_handle_alt_shift_locks_aspect_ratio_and_center() {
+        let original = ElementData {
+            world_point: Point::new(0.0, 0.0),
+            width: 200.0,
+            height: 100.0,
+            ..default_data()
+        };
+        let result = resize_from_handle(
+            &original,
+            ResizeHandle::Se,
+            Point::new(250.0, 70.0),
+            true,
+            true,
+        );
+        assert!((result.width / result.height - 2.0).abs() < 1e-9);
+        assert!((result.world_point.x + result.width / 2.0 - 100.0).abs() < 1e-9);
+        assert!((result.world_point.y + result.height / 2.0 - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn resize_shift_with_zero_height_does_not_produce_nan() {
+        let (pos, size) = resize_bbox(
+            Point::new(0.0, 0.0),
+            Point::new(100.0, 0.0),
+            Point::new(150.0, 40.0),
+            ResizeHandle::Se,
+            true,
+            false,
+        )
+        .expect("zero-height bbox resize should remain valid");
+        assert!(pos.x.is_finite() && pos.y.is_finite());
+        assert!(size.x.is_finite() && size.y.is_finite());
+
+        let (alt_pos, alt_size) = resize_bbox(
+            Point::new(0.0, 0.0),
+            Point::new(100.0, 0.0),
+            Point::new(150.0, 40.0),
+            ResizeHandle::Se,
+            true,
+            true,
+        )
+        .expect("zero-height alt bbox resize should remain valid");
+        assert!(alt_pos.x.is_finite() && alt_pos.y.is_finite());
+        assert!(alt_size.x.is_finite() && alt_size.y.is_finite());
+
+        let zero_h = ElementData {
+            width: 100.0,
+            height: 0.0,
+            ..default_data()
+        };
+        let res = resize_from_handle(
+            &zero_h,
+            ResizeHandle::Se,
+            Point::new(150.0, 40.0),
+            true,
+            false,
+        );
+        assert!(res.width.is_finite() && res.height.is_finite());
+        assert!(res.world_point.x.is_finite() && res.world_point.y.is_finite());
     }
 }

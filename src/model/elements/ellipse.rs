@@ -116,11 +116,19 @@ impl HitTest for Ellipse {
     fn hit_test(&self, point: Point, margin: f64) -> bool {
         let center = self.data.center();
         let pt = Point::unrotate(point, center.x, center.y, self.data.rotation);
+        let hw = (self.data.width / 2.0).max(0.0);
+        let hh = (self.data.height / 2.0).max(0.0);
         if self.data.style.fill_color.is_some() {
-            return self.data.bounds().padded(margin).contains_point(pt);
+            let pad = margin + self.data.style.stroke_width.max(0.0) / 2.0;
+            let rx = hw + pad;
+            let ry = hh + pad;
+            if rx <= 0.0 || ry <= 0.0 {
+                return false;
+            }
+            let dx = (pt.x - center.x) / rx;
+            let dy = (pt.y - center.y) / ry;
+            return dx.hypot(dy) <= 1.0;
         }
-        let hw = self.data.width / 2.0;
-        let hh = self.data.height / 2.0;
         let dx = (pt.x - center.x) / hw.max(1.0);
         let dy = (pt.y - center.y) / hh.max(1.0);
         let dist = dx.hypot(dy);
@@ -150,5 +158,56 @@ impl Rotate for Ellipse {
 impl Resize for Ellipse {
     fn resize(&mut self, ctx: &ResizeContext) {
         resize_box(&mut self.data, ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ellipse(filled: bool, rotation: f64) -> Ellipse {
+        let mut data = ElementData::new(1);
+        data.world_point = Point::new(0.0, 0.0);
+        data.width = 200.0;
+        data.height = 100.0;
+        data.rotation = rotation;
+        data.style.stroke_width = 2.0;
+        data.style.fill_color = filled.then(|| Color::new(Color::BLUE));
+        Ellipse { data }
+    }
+
+    #[test]
+    fn filled_ellipse_rejects_bbox_corner_and_hits_interior() {
+        let e = ellipse(true, 0.0);
+        // Center and points along axes are inside.
+        assert!(e.hit_test(Point::new(100.0, 50.0), 4.0));
+        assert!(e.hit_test(Point::new(199.0, 50.0), 4.0));
+        // Bounding-box corner (0, 0) lies well outside the ellipse interior.
+        assert!(!e.hit_test(Point::new(0.0, 0.0), 4.0));
+        assert!(!e.hit_test(Point::new(10.0, 5.0), 4.0));
+    }
+
+    #[test]
+    fn rotated_filled_and_unfilled_ellipse_hit_test() {
+        // 90-degree rotation swaps visual major/minor axes around center (100, 50):
+        // visual semi-axes become rx=50 (horizontal), ry=100 (vertical).
+        let filled = ellipse(true, std::f64::consts::FRAC_PI_2);
+        assert!(filled.hit_test(Point::new(100.0, 50.0), 4.0));
+        // Along rotated vertical major axis (y = 50 + 95 = 145): inside.
+        assert!(filled.hit_test(Point::new(100.0, 145.0), 4.0));
+        // Along unrotated horizontal major axis (x = 195, y = 50): outside rotated ellipse.
+        assert!(!filled.hit_test(Point::new(195.0, 50.0), 4.0));
+        // Corner of rotated bbox (150, 150): outside ellipse.
+        assert!(!filled.hit_test(Point::new(150.0, 150.0), 4.0));
+
+        let unfilled = ellipse(false, std::f64::consts::FRAC_PI_2);
+        // Center is empty on an unfilled ellipse.
+        assert!(!unfilled.hit_test(Point::new(100.0, 50.0), 4.0));
+        // Perimeter along rotated vertical axis (y = 50 + 100 = 150) hits.
+        assert!(unfilled.hit_test(Point::new(100.0, 150.0), 4.0));
+        // Perimeter along rotated horizontal axis (x = 100 + 50 = 150) hits.
+        assert!(unfilled.hit_test(Point::new(150.0, 50.0), 4.0));
+        // Unrotated right edge (200, 50) misses.
+        assert!(!unfilled.hit_test(Point::new(200.0, 50.0), 4.0));
     }
 }

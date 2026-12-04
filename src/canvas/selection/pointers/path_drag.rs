@@ -26,8 +26,9 @@ pub(super) fn do_path_point_drag(
     } else {
         world
     };
-    let ids = st.selected_ids.get();
-    let id = ids[0];
+    let Some(&id) = st.selected_ids.get().first() else {
+        return;
+    };
     // A line endpoint becomes a connector when it lands on a connection point;
     // an attached connector re-binds when dragged onto another point and
     // detaches as soon as it leaves the snap radius.
@@ -101,10 +102,12 @@ pub(super) fn do_path_midpoint_drag(
     if let Some(click) = st.drag.moving_anchor.get() {
         let dist = (world.x - click.x).hypot(world.y - click.y);
         if dist >= MIN_DRAG_DIST {
-            let ids = st.selected_ids.get();
+            let Some(&id) = st.selected_ids.get().first() else {
+                return;
+            };
             let new_idx = i + 1;
             let (mx, my) = props.scene.with(|s| {
-                s.element_by_id(ids[0])
+                s.element_by_id(id)
                     .and_then(|el| {
                         let pts = el.path_points()?;
                         let cm = el.curve_mode();
@@ -114,7 +117,7 @@ pub(super) fn do_path_midpoint_drag(
             });
             (props.push_snapshot)();
             props.scene.update(|s| {
-                if let Some(mut target) = s.element_by_id_mut(ids[0]) {
+                if let Some(mut target) = s.element_by_id_mut(id) {
                     if let Some(pts) = target.path_points_mut() {
                         pts.insert(new_idx, Point { x: mx, y: my });
                         if let Some(point) = pts.get_mut(new_idx) {
@@ -190,9 +193,11 @@ pub(super) fn do_elbow_drag(
 /// On pointer-up, collapse a path point if it sits too close to its chord.
 #[inline]
 pub(super) fn finish_path_point_drag(st: &mut CanvasState, props: &mut CanvasInputs, idx: usize) {
-    let ids = st.selected_ids.get();
+    let Some(&id) = st.selected_ids.get().first() else {
+        return;
+    };
     let editable = props.scene.with(|s| {
-        s.element_by_id(ids[0])
+        s.element_by_id(id)
             .map(|el| el.editable_midpoints())
             .unwrap_or(false)
     });
@@ -202,7 +207,7 @@ pub(super) fn finish_path_point_drag(st: &mut CanvasState, props: &mut CanvasInp
     let merged = props
         .scene
         .with(|s| {
-            let el = s.element_by_id(ids[0])?;
+            let el = s.element_by_id(id)?;
             let pts = el.path_points()?;
             if idx == 0 || idx + 1 >= pts.len() {
                 return Some(false);
@@ -215,7 +220,7 @@ pub(super) fn finish_path_point_drag(st: &mut CanvasState, props: &mut CanvasInp
     if merged {
         (props.push_snapshot)();
         props.scene.update(|s| {
-            if let Some(mut el) = s.element_by_id_mut(ids[0]) {
+            if let Some(mut el) = s.element_by_id_mut(id) {
                 if let Some(pts) = el.path_points_mut() {
                     if idx < pts.len() {
                         let _ = pts.remove(idx);

@@ -1,10 +1,15 @@
 use super::*;
 
 impl Connector {
-    /// position. The centre has no direction.
-    fn connection_normal(binding: ConnectionEnd) -> Option<Point> {
-        let x = (binding.index() % 3) as f64 - 1.0;
-        let y = (binding.index() / 3) as f64 - 1.0;
+    /// Outward normal for a 3×3 shape connection point (`0..CONNECTION_POINT_COUNT`).
+    /// The centre and non-grid bindings (such as chart data points) have no direction.
+    pub(super) fn connection_normal(binding: ConnectionEnd) -> Option<Point> {
+        let index = binding.index();
+        if index >= CONNECTION_POINT_COUNT {
+            return None;
+        }
+        let x = (index % 3) as f64 - 1.0;
+        let y = (index / 3) as f64 - 1.0;
         let len = x.hypot(y);
         (len > 0.0).then(|| Point::new(x / len, y / len))
     }

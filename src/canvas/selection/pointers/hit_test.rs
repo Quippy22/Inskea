@@ -174,6 +174,15 @@ pub(super) fn handle_selection_handles(
     ids: &[ElementId],
     els: &[Element],
 ) -> bool {
+    if ids.len() == 1
+        && els
+            .iter()
+            .find(|e| e.id() == ids[0])
+            .is_some_and(|el| el.path_points().is_some())
+    {
+        return false;
+    }
+
     let test = if ids.len() == 1 {
         els.iter()
             .find(|e| e.id() == ids[0])
@@ -300,15 +309,27 @@ pub(super) fn detect_hovered_handle(
                         if let Some(kind) = route_handle_at(el, local, resize_radius) {
                             return Some(route_drag_operation(kind));
                         }
+                        if el.editable_midpoints() {
+                            let cm = el.curve_mode();
+                            for i in 0..points.len().saturating_sub(1) {
+                                if let Some((mx, my)) = segment_midpoint(points, cm, i) {
+                                    if within_radius(local, Point::new(mx, my), resize_radius) {
+                                        return Some(DragOperation::PathMidpoint(i));
+                                    }
+                                }
+                            }
+                        }
                         let b = el.bounds();
                         let icon = Point::new(b.x + b.w / 2.0, b.y - ROTATE_HANDLE_OFFSET_PX * wpx);
                         if within_radius(local, icon, move_radius) {
                             return Some(DragOperation::Move);
                         }
+                        return None;
                     }
+                    let test = unrotate_for_element(local, el);
                     let padded =
                         visual_bounds(el).padded(SELECT_PADDING_PX * wpx + stroke_radius(el));
-                    bbox_handle_at(padded, local, wpx)
+                    bbox_handle_at(padded, test, wpx)
                 })
                 .flatten();
         }

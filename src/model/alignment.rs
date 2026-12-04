@@ -122,7 +122,7 @@ pub fn find_enclosing_frame(scene: &Scene, ids: &[ElementId]) -> Option<Frame> {
         .collect();
 
     let non_frame_count = ids.len() - selected_frames.len();
-    if !selected_frames.is_empty() && non_frame_count > 0 {
+    if selected_frames.len() == 1 && non_frame_count > 0 {
         return selected_frames.into_iter().next();
     }
 
@@ -134,7 +134,10 @@ pub fn find_enclosing_frame(scene: &Scene, ids: &[ElementId]) -> Option<Frame> {
 
     frames
         .into_iter()
-        .filter(|f| f.bounds().contains_point(center) || f.bounds().contains_rect(&all_bounds))
+        .filter(|f| {
+            !ids.contains(&f.data.id)
+                && (f.bounds().contains_point(center) || f.bounds().contains_rect(&all_bounds))
+        })
         .min_by(|a, b| {
             let area_a = a.bounds().w * a.bounds().h;
             let area_b = b.bounds().w * b.bounds().h;
@@ -203,11 +206,12 @@ pub fn align_selection(scene: &mut Scene, ids: &[ElementId], alignment: Alignmen
         return;
     }
 
-    let has_frame_in_selection = ids
+    let selected_frame_count = ids
         .iter()
-        .any(|id| matches!(scene.element_by_id(*id), Some(Element::Frame(_))));
+        .filter(|id| matches!(scene.element_by_id(**id), Some(Element::Frame(_))))
+        .count();
 
-    if has_frame_in_selection {
+    if selected_frame_count == 1 {
         if let Some(frame) = find_enclosing_frame(scene, ids) {
             align_items_to_frame(scene, &items, &frame, alignment);
             return;
@@ -560,5 +564,31 @@ mod tests {
 
         assert_eq!(scene.element_by_id(frame_id).unwrap().bounds().x, 100.0);
         assert_eq!(scene.element_by_id(rect_id).unwrap().bounds().x, 100.0);
+    }
+
+    #[test]
+    fn find_enclosing_frame_excludes_selected_frames_and_aligns_against_union() {
+        let mut scene = Scene::new();
+        // Frame 1 is large enough that the union center of [frame 1, frame 2] lands inside it.
+        scene.add_element(test_frame(0, 100.0, 100.0, 500.0, 400.0, "Frame 1"));
+        scene.add_element(test_frame(0, 200.0, 150.0, 100.0, 100.0, "Frame 2"));
+
+        let f1 = 1;
+        let f2 = 2;
+
+        assert!(find_enclosing_frame(&scene, &[f1, f2]).is_none());
+
+        // Align Right should move Frame 2 to Frame 1's right edge (600 - 100 = 500),
+        // and Align Top on two offset frames should move both to the union's top/left edge.
+        align_selection(&mut scene, &[f1, f2], Alignment::Right);
+        assert_eq!(scene.element_by_id(f1).unwrap().bounds().x, 100.0);
+        assert_eq!(scene.element_by_id(f2).unwrap().bounds().x, 500.0);
+
+        // Even when an unselected outer frame encloses both selected frames,
+        // aligning 2+ selected frames uses their union bounds rather than pinning any frame.
+        scene.add_element(test_frame(0, 0.0, 0.0, 1000.0, 1000.0, "Outer"));
+        align_selection(&mut scene, &[f1, f2], Alignment::Left);
+        assert_eq!(scene.element_by_id(f1).unwrap().bounds().x, 100.0);
+        assert_eq!(scene.element_by_id(f2).unwrap().bounds().x, 100.0);
     }
 }

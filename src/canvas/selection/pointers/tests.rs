@@ -335,3 +335,163 @@ fn multi_select_rotate_and_cancel_carry_multipoint_connector_when_only_shapes_se
 
     runtime.dispose();
 }
+
+#[test]
+fn detect_hovered_handle_unrotates_rotated_element() {
+    use crate::model::resize::ResizeHandle;
+    use crate::model::{ElementData, Rectangle};
+
+    let runtime = leptos::create_runtime();
+    let mut scene = Scene::new();
+    let mut rd = ElementData::new(0);
+    rd.world_point = Point::new(100.0, 100.0);
+    rd.width = 100.0;
+    rd.height = 100.0;
+    rd.rotation = std::f64::consts::FRAC_PI_2;
+    scene.add_element(Element::Rectangle(Rectangle { data: rd }));
+
+    let scene_sig = create_rw_signal(scene);
+    let selected_ids = create_rw_signal(vec![1]);
+    let (st, props) = make_test_inputs(scene_sig, selected_ids);
+
+    let els = scene_sig.get_untracked().elements_for_ids(&[1]);
+    let wpx = props.viewport.get_untracked().world_per_px();
+    let bounds = super::super::utils::selection_bounds(&[1], &els).unwrap();
+    let padded = bounds.padded(super::super::utils::selection_padding(&[1], &els, wpx));
+    let pivot = bounds.center();
+    let hpos = super::super::utils::handle_positions(
+        padded.x,
+        padded.y,
+        padded.w,
+        padded.h,
+        super::super::utils::ROTATE_HANDLE_OFFSET_PX * wpx,
+    );
+
+    // Unrotated rotate handle (above top) should NOT match when rotated 90 degrees.
+    assert_eq!(hit_test::detect_hovered_handle(hpos[9], &st, &props), None);
+
+    // Rotated rotate handle (to the right) MUST match DragOperation::Rotate.
+    let mut rotated_rotate = hpos[9];
+    rotated_rotate.rotate_around(pivot, std::f64::consts::FRAC_PI_2);
+    assert_eq!(
+        hit_test::detect_hovered_handle(rotated_rotate, &st, &props),
+        Some(DragOperation::Rotate)
+    );
+
+    // Rotated NW corner (now at top-right) MUST match Resize(Nw).
+    let mut rotated_nw = hpos[0];
+    rotated_nw.rotate_around(pivot, std::f64::consts::FRAC_PI_2);
+    assert_eq!(
+        hit_test::detect_hovered_handle(rotated_nw, &st, &props),
+        Some(DragOperation::Resize(ResizeHandle::Nw))
+    );
+
+    runtime.dispose();
+}
+
+#[test]
+fn single_path_element_does_not_expose_phantom_bbox_handles() {
+    let runtime = leptos::create_runtime();
+    let mut scene = Scene::new();
+    // Diagonal line from (0, 0) to (100, 100): its bbox corners (100, 0) and (0, 100)
+    // are far from the endpoints and midpoint (50, 50).
+    scene.add_element(line(&[Point::new(0.0, 0.0), Point::new(100.0, 100.0)]));
+
+    let scene_sig = create_rw_signal(scene);
+    let selected_ids = create_rw_signal(vec![1]);
+    let (mut st, mut props) = make_test_inputs(scene_sig, selected_ids);
+
+    // Midpoint ghost handle hovers as PathMidpoint(0).
+    assert_eq!(
+        hit_test::detect_hovered_handle(Point::new(50.0, 50.0), &st, &props),
+        Some(DragOperation::PathMidpoint(0))
+    );
+
+    // Padded NE bbox corner of the line's bounds must NOT trigger a phantom Resize handle.
+    let els = scene_sig.get_untracked().elements_for_ids(&[1]);
+    let wpx = props.viewport.get_untracked().world_per_px();
+    let padded = super::super::utils::selection_bounds(&[1], &els)
+        .unwrap()
+        .padded(super::super::utils::selection_padding(&[1], &els, wpx));
+    let phantom_ne = Point::new(padded.x + padded.w, padded.y);
+    assert_eq!(
+        hit_test::detect_hovered_handle(phantom_ne, &st, &props),
+        None
+    );
+    assert!(!hit_test::handle_selection_handles(
+        phantom_ne,
+        &mut st,
+        &props,
+        &[1],
+        &els
+    ));
+
+    // Clicking the phantom NE corner via select_pointer_down must not start a Resize drag.
+    select_pointer_down(1, phantom_ne, &mut st, &mut props);
+    assert_eq!(st.drag.drag_action.get_untracked(), None);
+
+    runtime.dispose();
+}
+
+#[test]
+fn path_drags_do_not_panic_when_selection_is_cleared_mid_drag() {
+    let runtime = leptos::create_runtime();
+    let mut scene = Scene::new();
+    scene.add_element(line(&[Point::new(0.0, 0.0), Point::new(100.0, 0.0)]));
+    let scene_sig = create_rw_signal(scene);
+    let selected_ids = create_rw_signal(Vec::new());
+    let (mut st, mut props) = make_test_inputs(scene_sig, selected_ids);
+
+    st.drag.moving_anchor.set(Some(Point::new(0.0, 0.0)));
+    path_drag::do_path_point_drag(Point::new(20.0, 20.0), &mut st, &mut props, 0);
+    path_drag::do_path_midpoint_drag(Point::new(50.0, 20.0), &mut st, &mut props, 0);
+    path_drag::finish_path_point_drag(&mut st, &mut props, 0);
+
+    runtime.dispose();
+}
+
+#[test]
+fn edge_follow_updates_smart_guide_frame_and_targets() {
+    use crate::model::{ElementData, Rectangle};
+
+    let runtime = leptos::create_runtime();
+    let mut scene = Scene::new();
+    let mut r1 = ElementData::new(0);
+    r1.world_point = Point::new(0.0, 0.0);
+    r1.width = 50.0;
+    r1.height = 50.0;
+    scene.add_element(Element::Rectangle(Rectangle { data: r1 }));
+
+    let mut r2 = ElementData::new(0);
+    r2.world_point = Point::new(1500.0, 0.0);
+    r2.width = 50.0;
+    r2.height = 50.0;
+    scene.add_element(Element::Rectangle(Rectangle { data: r2 }));
+
+    let scene_sig = create_rw_signal(scene);
+    let selected_ids = create_rw_signal(vec![1]);
+    let (mut st, mut props) = make_test_inputs(scene_sig, selected_ids);
+    st.screen_size.set(Point::new(800.0, 600.0));
+
+    let els = scene_sig.get_untracked().elements_for_ids(&[1]);
+    drag_ops::begin_move_drag(Point::new(25.0, 25.0), &mut st, &props, els, &[1]);
+
+    // Initially r2 at x=1500 is off-screen so not in smart_guide_targets.
+    assert!(st
+        .drag
+        .smart_guide_targets
+        .with_untracked(|t| t.iter().all(|g| g.id != 2)));
+    let before_frame = st.drag.smart_guide_frame.get_untracked().unwrap();
+
+    // Edge-scroll right by 1400 world units so r2 enters the viewport.
+    drag_ops::translate_moving_shape_and_camera(&mut st, &mut props, 1400.0, 20.0);
+
+    let after_frame = st.drag.smart_guide_frame.get_untracked().unwrap();
+    assert_eq!(after_frame, before_frame.translated(1400.0, 20.0));
+    assert!(st
+        .drag
+        .smart_guide_targets
+        .with_untracked(|t| t.iter().any(|g| g.id == 2)));
+
+    runtime.dispose();
+}
