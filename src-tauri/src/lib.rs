@@ -54,22 +54,19 @@ fn is_skea_arg(arg: &str) -> bool {
     if arg.starts_with('-') {
         return false;
     }
-    arg.strip_prefix("file://")
-        .unwrap_or(arg)
+    fs_ops::decode_file_uri(arg)
         .to_ascii_lowercase()
         .ends_with(".skea")
 }
 
 /// Turn an OS argument into an absolute path.
 fn resolve_arg(arg: &str, cwd: Option<&Path>) -> Option<String> {
-    let arg = arg.strip_prefix("file://").unwrap_or(arg);
-    let path = Path::new(arg);
-    let full = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd?.join(path)
-    };
-    full.to_str().map(str::to_string)
+    let decoded = fs_ops::decode_file_uri(arg);
+    let path = Path::new(&decoded);
+    if path.is_absolute() || fs_ops::is_windows_drive_path(&decoded) {
+        return Some(decoded);
+    }
+    cwd?.join(path).to_str().map(str::to_string)
 }
 
 fn find_skea_arg<'a>(args: impl Iterator<Item = &'a str>, cwd: Option<&Path>) -> Option<String> {
@@ -88,8 +85,12 @@ fn startup_file() -> Option<String> {
 }
 
 #[tauri::command]
-fn get_documents_dir(app_handle: tauri::AppHandle) -> Result<String, String> {
-    setup::documents_dir(&app_handle).map(|p| p.to_string_lossy().to_string())
+async fn get_documents_dir(app_handle: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        setup::documents_dir(&app_handle).map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("documents dir task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -156,21 +157,34 @@ async fn check_for_update() -> Result<updater::UpdateCheck, String> {
 
 #[tauri::command]
 async fn install_update(
+    app_handle: tauri::AppHandle,
     release_url: String,
     asset_name: Option<String>,
     asset_url: Option<String>,
 ) -> Result<updater::UpdateOutcome, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        updater::install_or_open(&release_url, asset_name.as_deref(), asset_url.as_deref())
+        updater::install_or_open(
+            &app_handle,
+            &release_url,
+            asset_name.as_deref(),
+            asset_url.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("update task failed: {e}"))?
 }
 
 #[tauri::command]
-fn relaunch_app(app_handle: tauri::AppHandle, state: tauri::State<CloseGuard>) {
+fn relaunch_app(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<CloseGuard>,
+) -> Result<(), String> {
     state.confirmed.store(true, Ordering::SeqCst);
-    updater::relaunch(&app_handle);
+    if let Err(err) = updater::relaunch(&app_handle) {
+        state.confirmed.store(false, Ordering::SeqCst);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -276,6 +290,8 @@ mod tests {
     fn command_line_drawing_arguments_are_recognized() {
         assert!(is_skea_arg("drawing.skea"));
         assert!(is_skea_arg("file:///tmp/drawing.skea"));
+        assert!(is_skea_arg("file:///tmp/my%20drawing.skea"));
+        assert!(is_skea_arg("file:///C:/Users/Alice%20Smith/plan.SKEA"));
         assert!(is_skea_arg("DRAWING.SKEA"));
         assert!(!is_skea_arg("--autosave"));
         assert!(!is_skea_arg("notes.txt"));
@@ -290,6 +306,14 @@ mod tests {
         assert_eq!(
             resolve_arg("file:///tmp/drawing.skea", None).as_deref(),
             Some("/tmp/drawing.skea")
+        );
+        assert_eq!(
+            resolve_arg("file:///tmp/my%20drawing.skea", None).as_deref(),
+            Some("/tmp/my drawing.skea")
+        );
+        assert_eq!(
+            resolve_arg("file:///C:/Users/Alice%20Smith/plan.skea", None).as_deref(),
+            Some("C:/Users/Alice Smith/plan.skea")
         );
     }
 }

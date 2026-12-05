@@ -67,20 +67,17 @@ async fn svg_with_fonts(svg: String) -> String {
         return svg;
     }
     if let Some(css) = CACHED_FONT_CSS.with(|c| c.borrow().clone()) {
-        return if css.is_empty() {
-            svg
-        } else {
-            inject_styles(svg, &css)
-        };
+        return inject_styles(svg, &css);
     }
     let Ok(fonts) = crate::tauri_bridge::get_font_data().await else {
         return svg;
     };
     let css = font_face_css(&fonts);
-    CACHED_FONT_CSS.with(|c| *c.borrow_mut() = Some(css.clone()));
     if css.is_empty() {
+        // Fonts may still be installing in the background on desktop; retry on the next call.
         return svg;
     }
+    CACHED_FONT_CSS.with(|c| *c.borrow_mut() = Some(css.clone()));
     inject_styles(svg, &css)
 }
 

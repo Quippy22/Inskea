@@ -8,16 +8,16 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"], catch)]
-    pub async fn invoke(cmd: &str, args: JsValue) -> Result<JsValue, JsValue>;
+    async fn invoke(cmd: &str, args: JsValue) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"])]
-    pub fn convert_file_src(path: &str) -> String;
+    fn convert_file_src(path: &str) -> String;
 
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "dialog"], catch)]
-    pub async fn save(options: JsValue) -> Result<JsValue, JsValue>;
+    async fn save(options: JsValue) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "dialog"], catch)]
-    pub async fn open(options: JsValue) -> Result<JsValue, JsValue>;
+    async fn open(options: JsValue) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "event"], catch)]
     async fn listen(event: &str, handler: &JsValue) -> Result<JsValue, JsValue>;
@@ -131,13 +131,85 @@ struct OpenDialogOptions<'a> {
     multiple: bool,
 }
 
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_uri_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+/// Decode a `file://` URI returned by native dialogs into a filesystem path.
+/// Non-`file://` paths are returned unchanged.
+pub(crate) fn decode_file_uri(raw: &str) -> String {
+    if raw.len() < 7 || !raw[..7].eq_ignore_ascii_case("file://") {
+        return raw.to_string();
+    }
+    let mut rest = &raw[7..];
+    if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+        rest = &rest[9..];
+    }
+    let decoded = percent_decode_uri_path(rest);
+    if decoded.starts_with('/') && is_windows_drive_path(&decoded[1..]) {
+        return decoded[1..].to_string();
+    }
+    if !decoded.starts_with('/') && !is_windows_drive_path(&decoded) {
+        return format!("//{decoded}");
+    }
+    decoded
+}
+
+/// Join a default directory and filename without doubling slashes or mixing separators.
+pub(crate) fn join_default_path(default_dir: Option<&str>, default_name: &str) -> String {
+    let Some(dir) = default_dir.filter(|d| !d.is_empty()) else {
+        return default_name.to_string();
+    };
+    let sep = if dir.ends_with('\\') || (dir.contains('\\') && !dir.contains('/')) {
+        '\\'
+    } else {
+        '/'
+    };
+    let trimmed = dir.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return format!("{sep}{default_name}");
+    }
+    format!("{trimmed}{sep}{default_name}")
+}
+
 fn extract_dialog_path(result: JsValue) -> Option<String> {
     let raw = result.as_string().or_else(|| {
         js_sys::Reflect::get(&result, &JsValue::from_str("path"))
             .ok()
             .and_then(|v| v.as_string())
     })?;
-    Some(raw.strip_prefix("file://").unwrap_or(&raw).to_string())
+    Some(decode_file_uri(&raw))
 }
 
 async fn pick_save_path_with_filter(
@@ -146,10 +218,7 @@ async fn pick_save_path_with_filter(
     filter_name: &str,
     ext: &str,
 ) -> Option<String> {
-    let default_path = match default_dir {
-        Some(dir) => format!("{dir}/{default_name}"),
-        None => default_name.to_string(),
-    };
+    let default_path = join_default_path(default_dir, default_name);
     let opts = SaveDialogOptions {
         default_path,
         filters: [DialogFilter {
@@ -505,7 +574,13 @@ pub async fn install_update(check: &UpdateCheck) -> Result<UpdateOutcome, String
 
 /// Restart the desktop app into the newly installed binary.
 pub fn relaunch_app() {
-    invoke_detached_no_args("relaunch_app");
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(err) = invoke_unit_no_args("relaunch_app").await {
+            web_sys::console::error_1(&JsValue::from_str(&format!(
+                "Inskea relaunch failed: {err}"
+            )));
+        }
+    });
 }
 
 // ── Main Menu / Canvas Library (desktop only) ───────────────────────────────
@@ -550,8 +625,8 @@ pub async fn set_canvas_pinned(path: &str, pinned: bool) -> Result<CanvasMetadat
 }
 
 /// Record the current timestamp as `last_opened_ms` for a canvas path.
-pub async fn record_canvas_opened(path: &str) -> Result<CanvasMetadataStore, String> {
-    invoke_cmd("record_canvas_opened", &PathArg { path }).await
+pub async fn record_canvas_opened(path: &str) -> Result<(), String> {
+    invoke_unit("record_canvas_opened", &PathArg { path }).await
 }
 
 /// Set or clear a custom preview image path for a canvas.
@@ -625,12 +700,78 @@ pub async fn restore_canvas_meta(
 
 #[cfg(test)]
 mod tests {
-    use super::with_skea_extension;
+    use super::{decode_file_uri, join_default_path, with_skea_extension};
 
     #[test]
     fn appends_skea_extension_only_when_missing() {
         assert_eq!(with_skea_extension("drawing"), "drawing.skea");
         assert_eq!(with_skea_extension("drawing.skea"), "drawing.skea");
         assert_eq!(with_skea_extension("drawing.SKEA"), "drawing.SKEA");
+    }
+
+    #[test]
+    fn decodes_file_uris_for_posix_and_windows() {
+        assert_eq!(
+            decode_file_uri("/home/user/100%20done.skea"),
+            "/home/user/100%20done.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file:///home/user/my%20drawing.skea"),
+            "/home/user/my drawing.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file:///home/user/caf%C3%A9.skea"),
+            "/home/user/café.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file://localhost/tmp/plan%201.skea"),
+            "/tmp/plan 1.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file:///C:/Users/Alice%20Smith/plan.skea"),
+            "C:/Users/Alice Smith/plan.skea"
+        );
+        assert_eq!(
+            decode_file_uri("FILE:///D%3A/Work/board.skea"),
+            "D:/Work/board.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file://fileserver/share/my%20doc.skea"),
+            "//fileserver/share/my doc.skea"
+        );
+    }
+
+    #[test]
+    fn joins_default_save_paths_without_doubling_or_mixing_separators() {
+        assert_eq!(join_default_path(None, "untitled.skea"), "untitled.skea");
+        assert_eq!(
+            join_default_path(Some(""), "untitled.skea"),
+            "untitled.skea"
+        );
+        assert_eq!(
+            join_default_path(Some("/home/user/Drawings"), "plan.skea"),
+            "/home/user/Drawings/plan.skea"
+        );
+        assert_eq!(
+            join_default_path(Some("/home/user/Drawings/"), "plan.skea"),
+            "/home/user/Drawings/plan.skea"
+        );
+        assert_eq!(join_default_path(Some("/"), "plan.skea"), "/plan.skea");
+        assert_eq!(
+            join_default_path(Some("C:\\Users\\Alice\\Drawings"), "plan.skea"),
+            "C:\\Users\\Alice\\Drawings\\plan.skea"
+        );
+        assert_eq!(
+            join_default_path(Some("C:\\Users\\Alice\\Drawings\\"), "plan.skea"),
+            "C:\\Users\\Alice\\Drawings\\plan.skea"
+        );
+        assert_eq!(
+            join_default_path(Some("C:\\"), "plan.skea"),
+            "C:\\plan.skea"
+        );
+        assert_eq!(
+            join_default_path(Some("C:/Users/Alice/Drawings/"), "plan.skea"),
+            "C:/Users/Alice/Drawings/plan.skea"
+        );
     }
 }

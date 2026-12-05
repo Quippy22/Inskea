@@ -74,9 +74,13 @@ pub async fn delete_catalogue_snippet(
 
 /// Show the global catalogue folder in the system file manager.
 #[tauri::command]
-pub fn open_catalogue_dir(app_handle: tauri::AppHandle) -> Result<(), String> {
-    let dir = setup::catalogue_dir(&app_handle)?;
-    open_folder_in_file_manager(&dir)
+pub async fn open_catalogue_dir(app_handle: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = setup::catalogue_dir(&app_handle)?;
+        open_folder_in_file_manager(&dir)
+    })
+    .await
+    .map_err(|e| format!("catalogue task failed: {e}"))?
 }
 
 #[cfg(test)]

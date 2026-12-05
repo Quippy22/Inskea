@@ -39,9 +39,19 @@ pub fn ensure_fonts_installed() {
             let _ = head.append_child(&style);
         }
 
-        // Text measured before this point used the fallback face, so ask the
-        // engine to finish loading and then drop those measurements.
-        if let Ok(ready) = doc.fonts().ready() {
+        // Actively trigger font loading before awaiting `ready`, since browsers
+        // lazily skip `@font-face` fetches when no text using the family has
+        // been painted yet.
+        let fonts = doc.fonts();
+        let _ =
+            wasm_bindgen_futures::JsFuture::from(fonts.load(&format!("16px \"{family}\""))).await;
+        if paths.len() > 1 {
+            let _ = wasm_bindgen_futures::JsFuture::from(
+                fonts.load(&format!("italic 16px \"{family}\"")),
+            )
+            .await;
+        }
+        if let Ok(ready) = fonts.ready() {
             let _ = wasm_bindgen_futures::JsFuture::from(ready).await;
         }
         crate::model::elements::text::invalidate_metrics_cache();

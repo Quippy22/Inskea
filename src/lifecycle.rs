@@ -93,6 +93,21 @@ pub fn register_close_and_open_guards(
     }
 }
 
+/// Extract the filename segment from a POSIX or Windows path (safe in WASM where
+/// `std::path::Path` does not recognize `\` as a separator).
+fn file_name_from_path(path: &str) -> Option<&str> {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let name = trimmed.rsplit(['/', '\\']).next()?;
+    let bytes = name.as_bytes();
+    if name.is_empty() || (bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':') {
+        return None;
+    }
+    Some(name)
+}
+
 /// Keep the window title synchronized with the active filename and dirty state,
 /// and debounce dirty-flag recomputation after scene edits.
 pub fn register_window_title_and_dirty_check(doc: DocContext) {
@@ -105,8 +120,7 @@ pub fn register_window_title_and_dirty_check(doc: DocContext) {
         let name = saved_path
             .get()
             .as_deref()
-            .and_then(|path| std::path::Path::new(path).file_name())
-            .and_then(|name| name.to_str())
+            .and_then(file_name_from_path)
             .unwrap_or("Untitled")
             .to_string();
         let title = format!("{name}{} - Inskea", if is_dirty { " *" } else { "" });
@@ -342,4 +356,34 @@ pub fn register_autosave(is_tauri: bool, doc: DocContext, settings: RwSignal<Can
             Duration::from_millis(800),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_name_from_path;
+
+    #[test]
+    fn extracts_filename_across_posix_and_windows_paths() {
+        assert_eq!(
+            file_name_from_path("/home/user/Drawings/plan.skea"),
+            Some("plan.skea")
+        );
+        assert_eq!(
+            file_name_from_path("C:\\Users\\Alice\\Drawings\\plan.skea"),
+            Some("plan.skea")
+        );
+        assert_eq!(
+            file_name_from_path("C:/Users/Alice/Drawings/plan.skea"),
+            Some("plan.skea")
+        );
+        assert_eq!(file_name_from_path("plan.skea"), Some("plan.skea"));
+        assert_eq!(
+            file_name_from_path("/home/user/plan.skea/"),
+            Some("plan.skea")
+        );
+        assert_eq!(file_name_from_path(""), None);
+        assert_eq!(file_name_from_path("/"), None);
+        assert_eq!(file_name_from_path("C:\\"), None);
+        assert_eq!(file_name_from_path("C:/"), None);
+    }
 }

@@ -17,9 +17,11 @@ const IMAGE_MIME_TYPES: &[(&str, &str)] = &[
     ("avif", "image/avif"),
 ];
 
-/// Write a file through a sibling temp file so an interrupted save cannot
-/// truncate the previous contents.
-pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+/// Maximum image file size read into memory for canvas embedding (50 MiB).
+pub const MAX_IMAGE_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Build a unique sibling temp path in the same directory as `path`.
+pub fn temp_sibling_path(path: &Path) -> Result<PathBuf, String> {
     let parent = path
         .parent()
         .ok_or_else(|| "file path must have a parent directory".to_string())?;
@@ -28,28 +30,100 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
         .and_then(|name| name.to_str())
         .ok_or_else(|| "file path must name a UTF-8 file".to_string())?;
     let id = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{name}.{}.{id}.tmp", std::process::id()));
+    Ok(parent.join(format!(".{name}.{}.{id}.tmp", std::process::id())))
+}
 
-    fs::write(&tmp, data).map_err(|e| format!("failed to write file: {e}"))?;
+/// Write a file through a sibling temp file so an interrupted save cannot
+/// truncate the previous contents.
+pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    let tmp = temp_sibling_path(path)?;
+
+    if let Err(e) = fs::write(&tmp, data) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed to write file: {e}"));
+    }
     rename_replace(&tmp, path)
 }
 
-/// Rename `src` over `dest`, falling back to removing `dest` first on Windows.
+/// Rename `src` over `dest`, falling back to removing `dest` first only on Windows.
+///
+/// On Unix, `rename(2)` already atomically replaces an existing file at `dest`, so
+/// deleting `dest` on a rename error (such as `EXDEV` or permission failures) would
+/// destroy existing user data.
 pub fn rename_replace(src: &Path, dest: &Path) -> Result<(), String> {
-    if let Err(first_error) = fs::rename(src, dest) {
-        if dest.exists() {
-            let _ = fs::remove_file(dest);
-            fs::rename(src, dest).map_err(|e| {
-                let _ = fs::remove_file(src);
-                format!("failed to write file: {e}")
-            })
-        } else {
+    match fs::rename(src, dest) {
+        Ok(()) => Ok(()),
+        Err(first_error) => {
+            #[cfg(windows)]
+            if dest.is_file() {
+                let _ = fs::remove_file(dest);
+                return fs::rename(src, dest).map_err(|e| {
+                    let _ = fs::remove_file(src);
+                    format!("failed to write file: {e}")
+                });
+            }
             let _ = fs::remove_file(src);
             Err(format!("failed to write file: {first_error}"))
         }
-    } else {
-        Ok(())
     }
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_uri_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// Return `true` when `path` starts with a Windows drive prefix such as `C:/` or `C:\`.
+pub fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+/// Decode a `file://` URI into a filesystem path (percent-decoding `%XX` escapes
+/// and normalizing Windows drive-letter URIs like `file:///C:/...` -> `C:/...`).
+/// Non-`file://` inputs are returned verbatim.
+pub fn decode_file_uri(raw: &str) -> String {
+    if raw.len() < 7 || !raw[..7].eq_ignore_ascii_case("file://") {
+        return raw.to_string();
+    }
+    let mut rest = &raw[7..];
+    if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+        rest = &rest[9..];
+    }
+    let decoded = percent_decode_uri_path(rest);
+    if decoded.starts_with('/') && is_windows_drive_path(&decoded[1..]) {
+        return decoded[1..].to_string();
+    }
+    if !decoded.starts_with('/') && !is_windows_drive_path(&decoded) {
+        // UNC path such as `file://server/share/file.skea` -> `//server/share/file.skea`
+        return format!("//{decoded}");
+    }
+    decoded
 }
 
 pub fn has_extension(path: &Path, expected: &str) -> bool {
@@ -162,26 +236,54 @@ pub async fn load_skea(path: String) -> Result<String, String> {
     .map_err(|e| format!("load task failed: {e}"))?
 }
 
-#[tauri::command]
-pub fn file_exists(path: String) -> bool {
-    validate_file_path(&path)
+fn file_exists_sync(path: &str) -> bool {
+    validate_file_path(path)
         .map(|p| p.is_file())
         .unwrap_or(false)
+}
+
+#[tauri::command]
+pub async fn file_exists(path: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || file_exists_sync(&path))
+        .await
+        .unwrap_or(false)
+}
+
+fn read_image_data_with_limit(path: &str, max_bytes: u64) -> Result<String, String> {
+    use base64::Engine;
+    use std::io::Read;
+
+    let path = validate_file_path(path)?;
+    let mime = image_mime(&path).ok_or_else(|| {
+        "unsupported image type (expected PNG, JPEG, GIF, WebP, SVG, BMP, or AVIF)".to_string()
+    })?;
+    let meta = fs::metadata(&path).map_err(|e| format!("failed to read image: {e}"))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "image file exceeds maximum supported size ({} bytes)",
+            max_bytes
+        ));
+    }
+    let file = fs::File::open(&path).map_err(|e| format!("failed to read image: {e}"))?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(max_bytes as usize));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("failed to read image: {e}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "image file exceeds maximum supported size ({} bytes)",
+            max_bytes
+        ));
+    }
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{data}"))
 }
 
 /// Read an image file and return it as a data URL the canvas can render.
 #[tauri::command]
 pub async fn read_image_data(path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        use base64::Engine;
-
-        let path = validate_file_path(&path)?;
-        let mime = image_mime(&path).ok_or_else(|| {
-            "unsupported image type (expected PNG, JPEG, GIF, WebP, SVG, BMP, or AVIF)".to_string()
-        })?;
-        let bytes = fs::read(path).map_err(|e| format!("failed to read image: {e}"))?;
-        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-        Ok(format!("data:{mime};base64,{data}"))
+        read_image_data_with_limit(&path, MAX_IMAGE_FILE_BYTES)
     })
     .await
     .map_err(|e| format!("image read task failed: {e}"))?
@@ -201,8 +303,8 @@ mod tests {
 
     #[test]
     fn file_exists_checks_existing_files() {
-        assert!(!file_exists("drawing.skea".into()));
-        assert!(!file_exists("/nonexistent/file/path/test.skea".into()));
+        assert!(!file_exists_sync("drawing.skea"));
+        assert!(!file_exists_sync("/nonexistent/file/path/test.skea"));
     }
 
     #[test]
@@ -227,6 +329,7 @@ mod tests {
     #[test]
     fn atomic_write_replaces_existing_contents() {
         let dir = std::env::temp_dir().join(format!("inskea-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("drawing.skea");
 
@@ -236,5 +339,77 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"second");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_replace_preserves_destination_when_rename_fails() {
+        let dir = std::env::temp_dir().join(format!("inskea-rename-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("important.skea");
+        let missing_src = dir.join("does-not-exist.tmp");
+        std::fs::write(&dest, b"keep-me").unwrap();
+
+        let result = rename_replace(&missing_src, &dest);
+        assert!(result.is_err());
+        #[cfg(not(windows))]
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            b"keep-me",
+            "failed rename_replace must not delete existing destination on Unix"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_image_data_enforces_size_limit() {
+        let dir = std::env::temp_dir().join(format!("inskea-img-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("sample.png");
+        std::fs::write(&img, vec![0u8; 64]).unwrap();
+
+        let path_str = img.to_str().unwrap();
+        assert!(read_image_data_with_limit(path_str, 64).is_ok());
+        assert!(read_image_data_with_limit(path_str, 63).is_err());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn decodes_file_uris_with_percent_encoding_and_windows_drives() {
+        assert_eq!(
+            decode_file_uri("/tmp/plain%20path.skea"),
+            "/tmp/plain%20path.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file:///tmp/my%20drawing.skea"),
+            "/tmp/my drawing.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file:///tmp/caf%C3%A9.skea"),
+            "/tmp/café.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file://localhost/home/user/board%201.skea"),
+            "/home/user/board 1.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file:///C:/Users/Alice%20Smith/plan.skea"),
+            "C:/Users/Alice Smith/plan.skea"
+        );
+        assert_eq!(
+            decode_file_uri("FILE:///d%3A/Drawings/plan.skea"),
+            "d:/Drawings/plan.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file://fileserver/share/my%20doc.skea"),
+            "//fileserver/share/my doc.skea"
+        );
+        assert_eq!(
+            decode_file_uri("file:///tmp/100%ZZ.skea"),
+            "/tmp/100%ZZ.skea"
+        );
     }
 }

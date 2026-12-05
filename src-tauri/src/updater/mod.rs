@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::setup::http_agent;
-use npm::{is_npm_installation, try_npm_update};
+use crate::setup::{http_agent, update_staging_dir};
+use npm::{can_npm_update, is_npm_installation, try_npm_update};
 use package::{can_install_asset, try_install_package, STAGED_WINDOWS_INSTALLER};
 
 const GITHUB_LATEST_RELEASE_URL: &str =
@@ -109,12 +109,47 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     }
 }
 
+fn has_unsafe_url_tail(rest: &str) -> bool {
+    if rest
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '\\')
+    {
+        return true;
+    }
+    let path = rest.split(['?', '#']).next().unwrap_or(rest);
+    path.split('/').any(|seg| {
+        seg == ".."
+            || seg.eq_ignore_ascii_case("%2e%2e")
+            || seg.eq_ignore_ascii_case(".%2e")
+            || seg.eq_ignore_ascii_case("%2e.")
+    })
+}
+
 pub(super) fn is_valid_github_url(url: &str) -> bool {
-    url.starts_with(ALLOWED_GITHUB_PREFIX)
+    let Some(rest) = url.strip_prefix(ALLOWED_GITHUB_PREFIX) else {
+        return false;
+    };
+    !has_unsafe_url_tail(rest)
 }
 
 fn is_valid_npm_url(url: &str) -> bool {
-    url.starts_with(ALLOWED_NPM_PREFIX)
+    let Some(rest) = url.strip_prefix(ALLOWED_NPM_PREFIX) else {
+        return false;
+    };
+    if !rest.is_empty() && !rest.starts_with(['/', '?', '#']) {
+        return false;
+    }
+    !has_unsafe_url_tail(rest)
+}
+
+fn resolve_release_url(url: &str, is_npm: bool) -> &str {
+    if is_valid_npm_url(url) || is_valid_github_url(url) {
+        url
+    } else if is_npm {
+        NPM_PACKAGE_PAGE
+    } else {
+        GITHUB_LATEST_RELEASE_PAGE
+    }
 }
 
 pub(super) fn is_safe_asset_name(name: &str) -> bool {
@@ -273,7 +308,7 @@ pub fn check_for_update() -> Result<UpdateCheck, String> {
             release_url: NPM_PACKAGE_PAGE.to_string(),
             asset_name: None,
             asset_url: None,
-            can_install: command_exists("npm"),
+            can_install: can_npm_update(),
         });
     }
 
@@ -310,11 +345,7 @@ pub fn check_for_update() -> Result<UpdateCheck, String> {
 
 /// Open the release or npm package page in the system browser.
 pub fn open_release_url(url: &str) -> Result<(), String> {
-    let target = if is_valid_npm_url(url) || is_valid_github_url(url) {
-        url
-    } else {
-        NPM_PACKAGE_PAGE
-    };
+    let target = resolve_release_url(url, is_npm_installation());
 
     #[cfg(target_os = "windows")]
     let mut cmd = {
@@ -344,6 +375,7 @@ pub fn open_release_url(url: &str) -> Result<(), String> {
 
 /// Install the update in place if supported, otherwise open its release page.
 pub fn install_or_open(
+    app_handle: &tauri::AppHandle,
     release_url: &str,
     asset_name: Option<&str>,
     asset_url: Option<&str>,
@@ -361,7 +393,9 @@ pub fn install_or_open(
 
     if let (Some(name), Some(url)) = (asset_name, asset_url) {
         if can_install_asset(name) {
-            match try_install_package(name, url) {
+            match update_staging_dir(app_handle)
+                .and_then(|staging_dir| try_install_package(&staging_dir, name, url))
+            {
                 Ok(outcome) => return Ok(outcome),
                 Err(err) => {
                     log::warn!("direct update install failed, opening release page instead: {err}");
@@ -377,25 +411,47 @@ pub fn install_or_open(
 /// Restart into the newly installed version. On Windows, runs the staged NSIS
 /// installer in passive update-and-relaunch mode (`/P /UPDATE /R`) and exits so
 /// the existing installation is overwritten cleanly in place.
-pub fn relaunch(app_handle: &tauri::AppHandle) {
-    if let Ok(mut guard) = STAGED_WINDOWS_INSTALLER.lock() {
-        if let Some(installer) = guard.take() {
-            let _ = Command::new(&installer)
-                .args(["/P", "/UPDATE", "/R"])
-                .spawn();
-            app_handle.exit(0);
-            return;
+pub fn relaunch(app_handle: &tauri::AppHandle) -> Result<(), String> {
+    let staged = {
+        let mut guard = match STAGED_WINDOWS_INSTALLER.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                log::warn!("staged Windows installer mutex was poisoned; recovering");
+                poisoned.into_inner()
+            }
+        };
+        guard.take()
+    };
+
+    if let Some(installer) = staged {
+        if let Err(err) = Command::new(&installer)
+            .args(["/P", "/UPDATE", "/R"])
+            .spawn()
+        {
+            log::error!(
+                "failed to launch staged installer {}: {err}",
+                installer.display()
+            );
+            let mut guard = STAGED_WINDOWS_INSTALLER
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = Some(installer);
+            return Err(format!("failed to launch staged installer: {err}"));
         }
+        app_handle.exit(0);
+        return Ok(());
     }
+
     app_handle.restart();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::npm::is_npm_path;
+    use super::npm::{can_npm_update_for_os, is_npm_path};
     use super::{
         is_newer_version, is_safe_asset_name, is_valid_github_url, is_valid_npm_url,
-        normalize_version, select_asset_for_platform, GithubAsset,
+        normalize_version, resolve_release_url, select_asset_for_platform, GithubAsset,
+        GITHUB_LATEST_RELEASE_PAGE, NPM_PACKAGE_PAGE,
     };
     use std::path::Path;
 
@@ -408,12 +464,30 @@ mod tests {
             "/home/user/.nvm/versions/node/v20.0.0/lib/node_modules/inskea/bin/inskea"
         )));
         assert!(is_npm_path(Path::new(
+            "/home/user/.npm/_npx/1234/bin/inskea"
+        )));
+        assert!(is_npm_path(Path::new(
             "C:\\Users\\User\\AppData\\Roaming\\npm\\node_modules\\@quippy\\inskea-win32-x64\\bin\\inskea.exe"
         )));
         assert!(!is_npm_path(Path::new("/usr/bin/inskea")));
         assert!(!is_npm_path(Path::new(
             "C:\\Program Files\\Inskea\\Inskea.exe"
         )));
+        // Arbitrary substrings that are not actual path components must not match.
+        assert!(!is_npm_path(Path::new(
+            "/home/user/my_node_modules_backup/inskea"
+        )));
+        assert!(!is_npm_path(Path::new("/home/user/project.npmrc/inskea")));
+        assert!(!is_npm_path(Path::new("/home/user/not.npm/inskea")));
+    }
+
+    #[test]
+    fn npm_can_install_matches_supported_platforms() {
+        assert!(!can_npm_update_for_os("macos", true, || true));
+        assert!(!can_npm_update_for_os("windows", false, || true));
+        assert!(can_npm_update_for_os("windows", true, || false));
+        assert!(can_npm_update_for_os("linux", true, || true));
+        assert!(!can_npm_update_for_os("linux", true, || false));
     }
 
     #[test]
@@ -440,12 +514,57 @@ mod tests {
         assert!(is_safe_asset_name("Inskea_2.0.0_x64-setup.exe"));
         assert!(!is_safe_asset_name("../escape.exe"));
         assert!(!is_safe_asset_name("bad/name.deb"));
+
         assert!(is_valid_github_url(
             "https://github.com/Quippy22/Inskea/releases/tag/v2.0.0"
         ));
-        assert!(is_valid_npm_url("https://www.npmjs.com/package/inskea"));
         assert!(!is_valid_github_url("https://example.com/evil.exe"));
+        assert!(!is_valid_github_url(
+            "https://github.com/Quippy22/Inskea/../../evil/repo"
+        ));
+        assert!(!is_valid_github_url(
+            "https://github.com/Quippy22/Inskea/%2e%2e/evil"
+        ));
+        assert!(!is_valid_github_url(
+            "https://github.com/Quippy22/Inskea/releases\\..\\evil"
+        ));
+
+        assert!(is_valid_npm_url("https://www.npmjs.com/package/inskea"));
+        assert!(is_valid_npm_url(
+            "https://www.npmjs.com/package/inskea/v/3.5.0"
+        ));
+        assert!(is_valid_npm_url(
+            "https://www.npmjs.com/package/inskea?activeTab=versions"
+        ));
+        assert!(is_valid_npm_url(
+            "https://www.npmjs.com/package/inskea#readme"
+        ));
+        assert!(!is_valid_npm_url(
+            "https://www.npmjs.com/package/inskea-malicious"
+        ));
+        assert!(!is_valid_npm_url(
+            "https://www.npmjs.com/package/inskea/../evil"
+        ));
         assert!(!is_valid_npm_url("https://example.com/evil.exe"));
+    }
+
+    #[test]
+    fn release_url_fallback_matches_install_kind() {
+        assert_eq!(
+            resolve_release_url("https://evil.example/payload", false),
+            GITHUB_LATEST_RELEASE_PAGE
+        );
+        assert_eq!(
+            resolve_release_url("https://evil.example/payload", true),
+            NPM_PACKAGE_PAGE
+        );
+        assert_eq!(
+            resolve_release_url(
+                "https://github.com/Quippy22/Inskea/releases/tag/v3.5.0",
+                false
+            ),
+            "https://github.com/Quippy22/Inskea/releases/tag/v3.5.0"
+        );
     }
 
     #[test]

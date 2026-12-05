@@ -223,26 +223,115 @@ fn update_canvas_meta(
     update_meta_at_path(&meta_path, mutate)
 }
 
-fn validate_canvas_rename(old_path: &str, new_name: &str) -> Result<PathBuf, String> {
+fn is_reserved_windows_name(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem);
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn validate_canvas_rename(old_path: &str, new_name: &str) -> Result<(PathBuf, PathBuf), String> {
     let src = validate_file_path(old_path)?;
-    let trimmed = new_name.trim();
-    if trimmed.is_empty()
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed.eq_ignore_ascii_case(".skea")
-        || trimmed.contains(['/', '\\'])
+    if !has_extension(&src, "skea") {
+        return Err("can only rename .skea canvas files".into());
+    }
+    if new_name.is_empty()
+        || new_name.trim().is_empty()
+        || new_name.ends_with(['.', ' '])
+        || new_name.chars().any(|ch| {
+            ch == '\0'
+                || ch.is_control()
+                || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
     {
         return Err("invalid canvas name".into());
     }
-    let file_name = if trimmed.to_ascii_lowercase().ends_with(".skea") {
-        trimmed.to_string()
+    let (stem, file_name) = if new_name.len() >= 5
+        && new_name.as_bytes()[new_name.len() - 5..].eq_ignore_ascii_case(b".skea")
+    {
+        (&new_name[..new_name.len() - 5], new_name.to_string())
     } else {
-        format!("{trimmed}.skea")
+        (new_name, format!("{new_name}.skea"))
     };
-    let parent = src
+    if stem.is_empty()
+        || stem.trim().is_empty()
+        || stem == "."
+        || stem == ".."
+        || stem.ends_with(['.', ' '])
+        || is_reserved_windows_name(stem)
+    {
+        return Err("invalid canvas name".into());
+    }
+    let dest = src
         .parent()
-        .ok_or_else(|| "canvas path must have a parent directory".to_string())?;
-    Ok(parent.join(file_name))
+        .ok_or_else(|| "canvas path must have a parent directory".to_string())?
+        .join(file_name);
+    Ok((src, dest))
+}
+
+fn is_case_only_rename(src: &Path, dest: &Path) -> bool {
+    if src.parent() != dest.parent() {
+        return false;
+    }
+    let (Some(src_name), Some(dest_name)) = (
+        src.file_name().and_then(|n| n.to_str()),
+        dest.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return false;
+    };
+    src_name != dest_name && src_name.to_lowercase() == dest_name.to_lowercase()
+}
+
+fn same_existing_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match (fs::canonicalize(a), fs::canonicalize(b)) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => false,
+        }
+    }
+}
+
+fn rename_canvas_file(old_path: &str, new_name: &str) -> Result<(PathBuf, PathBuf), String> {
+    let (src, dest) = validate_canvas_rename(old_path, new_name)?;
+    if dest == src {
+        return Ok((src, dest));
+    }
+    if dest.exists() && !(is_case_only_rename(&src, &dest) && same_existing_file(&src, &dest)) {
+        return Err("a canvas with that name already exists".into());
+    }
+    fs::rename(&src, &dest).map_err(|e| format!("failed to rename canvas: {e}"))?;
+    Ok((src, dest))
 }
 
 /// Remove a deleted canvas path from persisted pin, timestamp, and cover metadata.
@@ -306,12 +395,15 @@ fn list_canvases_in_dir(
     let mut items = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() || !has_extension(&path, "skea") {
+        if !has_extension(&path, "skea") {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = fs::metadata(&path) else {
             continue;
         };
+        if !meta.is_file() {
+            continue;
+        }
         let size_bytes = meta.len();
         let modified_ms = meta
             .modified()
@@ -391,13 +483,14 @@ pub async fn set_canvas_pinned(
 pub async fn record_canvas_opened(
     app_handle: tauri::AppHandle,
     path: String,
-) -> Result<CanvasMetadataStore, String> {
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _ = validate_file_path(&path)?;
         update_canvas_meta(&app_handle, |store| {
             store.last_opened_ms.insert(path, now_unix_ms());
             Ok(true)
         })
+        .map(|_| ())
     })
     .await
     .map_err(|e| format!("canvas meta task failed: {e}"))?
@@ -431,9 +524,16 @@ pub async fn set_canvas_custom_preview(
 }
 
 #[tauri::command]
-pub fn open_directory(app_handle: tauri::AppHandle, dir: Option<String>) -> Result<(), String> {
-    let folder = resolve_save_dir(&app_handle, dir)?;
-    open_folder_in_file_manager(&folder)
+pub async fn open_directory(
+    app_handle: tauri::AppHandle,
+    dir: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = resolve_save_dir(&app_handle, dir)?;
+        open_folder_in_file_manager(&folder)
+    })
+    .await
+    .map_err(|e| format!("open directory task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -445,7 +545,11 @@ pub async fn delete_canvas(app_handle: tauri::AppHandle, path: String) -> Result
         }
         remove_if_exists(&validated, "canvas")?;
         element_count_cache().remove(&validated);
-        let _ = update_canvas_meta(&app_handle, |store| Ok(remove_canvas_meta(store, &path)));
+        if let Err(err) =
+            update_canvas_meta(&app_handle, |store| Ok(remove_canvas_meta(store, &path)))
+        {
+            log::warn!("deleted canvas {path}, but failed to update canvas metadata: {err}");
+        }
         Ok(())
     })
     .await
@@ -459,20 +563,19 @@ pub async fn rename_canvas(
     new_name: String,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let src = validate_file_path(&old_path)?;
-        let dest = validate_canvas_rename(&old_path, &new_name)?;
+        let (src, dest) = rename_canvas_file(&old_path, &new_name)?;
         if dest == src {
             return Ok(dest.to_string_lossy().to_string());
         }
-        if dest.exists() {
-            return Err("a canvas with that name already exists".into());
-        }
-        fs::rename(&src, &dest).map_err(|e| format!("failed to rename canvas: {e}"))?;
         element_count_cache().remove(&src);
         let new_path = dest.to_string_lossy().to_string();
-        let _ = update_canvas_meta(&app_handle, |store| {
+        if let Err(err) = update_canvas_meta(&app_handle, |store| {
             Ok(migrate_canvas_meta(store, &old_path, &new_path))
-        });
+        }) {
+            log::warn!(
+                "renamed canvas {old_path} to {new_path}, but failed to update canvas metadata: {err}"
+            );
+        }
         Ok(new_path)
     })
     .await
@@ -508,17 +611,138 @@ mod tests {
     #[test]
     fn canvas_rename_validates_name_and_appends_extension() {
         assert!(validate_canvas_rename("/tmp/a.skea", "").is_err());
+        assert!(validate_canvas_rename("/tmp/a.skea", "   ").is_err());
         assert!(validate_canvas_rename("/tmp/a.skea", ".skea").is_err());
+        assert!(validate_canvas_rename("/tmp/a.skea", ".").is_err());
+        assert!(validate_canvas_rename("/tmp/a.skea", "..").is_err());
         assert!(validate_canvas_rename("/tmp/a.skea", "../evil").is_err());
         assert!(validate_canvas_rename("/tmp/a.skea", "sub/name").is_err());
+        assert!(validate_canvas_rename("/tmp/a.skea", "sub\\name").is_err());
+
+        // Must enforce `.skea` extension on old_path.
+        assert!(validate_canvas_rename("/tmp/notes.txt", "renamed").is_err());
+        assert!(validate_canvas_rename("/tmp/secret", "renamed").is_err());
+
+        // Windows-illegal characters, NUL bytes, and control characters.
+        for bad in [
+            "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "a\0b", "a\nb", "a\tb",
+        ] {
+            assert!(
+                validate_canvas_rename("/tmp/a.skea", bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+
+        // Trailing dots and spaces (raw and before `.skea`).
+        for bad in ["name.", "name ", "name..", "name .skea", "name..skea"] {
+            assert!(
+                validate_canvas_rename("/tmp/a.skea", bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+
+        // Reserved Windows device names (case-insensitive, with or without extension).
+        for bad in [
+            "CON",
+            "con",
+            "CON.skea",
+            "PRN",
+            "AUX",
+            "NUL",
+            "nul.backup",
+            "COM1",
+            "com9",
+            "LPT1",
+            "lpt9.skea",
+        ] {
+            assert!(
+                validate_canvas_rename("/tmp/a.skea", bad).is_err(),
+                "expected reserved name {bad:?} to be rejected"
+            );
+        }
+
+        // Non-reserved names and valid unicode/spaces are allowed.
         assert_eq!(
-            validate_canvas_rename("/tmp/a.skea", "renamed").unwrap(),
+            validate_canvas_rename("/tmp/a.skea", "renamed").unwrap().1,
             Path::new("/tmp/renamed.skea")
         );
         assert_eq!(
-            validate_canvas_rename("/tmp/a.skea", "renamed.SKEA").unwrap(),
+            validate_canvas_rename("/tmp/a.skea", "renamed.SKEA")
+                .unwrap()
+                .1,
             Path::new("/tmp/renamed.SKEA")
         );
+        assert_eq!(
+            validate_canvas_rename("/tmp/a.skea", "COM10").unwrap().1,
+            Path::new("/tmp/COM10.skea")
+        );
+        assert_eq!(
+            validate_canvas_rename("/tmp/a.skea", "My Canvas 2")
+                .unwrap()
+                .1,
+            Path::new("/tmp/My Canvas 2.skea")
+        );
+    }
+
+    #[test]
+    fn rename_canvas_file_enforces_extension_and_supports_case_only_rename() {
+        let dir = std::env::temp_dir().join(format!("inskea-rename-canvas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let txt = dir.join("notes.txt");
+        std::fs::write(&txt, b"hello").unwrap();
+        assert!(rename_canvas_file(txt.to_str().unwrap(), "other").is_err());
+
+        let foo = dir.join("foo.skea");
+        std::fs::write(&foo, b"canvas-data").unwrap();
+        let (_, renamed) = rename_canvas_file(foo.to_str().unwrap(), "Foo").unwrap();
+        assert_eq!(renamed, dir.join("Foo.skea"));
+        assert_eq!(std::fs::read(&renamed).unwrap(), b"canvas-data");
+
+        // Renaming to an existing distinct file must fail.
+        let other = dir.join("bar.skea");
+        std::fs::write(&other, b"other-data").unwrap();
+        assert!(rename_canvas_file(renamed.to_str().unwrap(), "bar").is_err());
+        assert_eq!(std::fs::read(&other).unwrap(), b"other-data");
+
+        // On case-sensitive filesystems, renaming over a distinct case-variant file must fail.
+        let lower = dir.join("foo.skea");
+        if !lower.exists() {
+            std::fs::write(&lower, b"distinct-lower").unwrap();
+            assert!(rename_canvas_file(renamed.to_str().unwrap(), "foo").is_err());
+            assert_eq!(std::fs::read(&lower).unwrap(), b"distinct-lower");
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_canvases_follows_symlinks_for_metadata() {
+        let base = std::env::temp_dir().join(format!("inskea-symlink-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let target_dir = base.join("targets");
+        let list_dir = base.join("library");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::create_dir_all(&list_dir).unwrap();
+
+        let payload = format!(
+            r#"{{"format_version":13,"scene":{{"elements":[{{"type":"Rectangle","pad":"{}"}}]}}}}"#,
+            "x".repeat(512)
+        );
+        let target = target_dir.join("real.skea");
+        std::fs::write(&target, payload.as_bytes()).unwrap();
+        let link = list_dir.join("linked.skea");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let entries = list_canvases_in_dir(&list_dir, &ElementCountCache::default()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "linked");
+        assert_eq!(entries[0].size_bytes, payload.len() as u64);
+        assert_eq!(entries[0].element_count, 1);
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

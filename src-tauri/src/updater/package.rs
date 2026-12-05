@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,7 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::fs_ops::rename_replace;
-use crate::setup::http_agent;
+use crate::setup::{ensure_private_dir, http_agent};
 
 use super::{
     can_overwrite_current_exe, command_exists, is_safe_asset_name, is_valid_github_url,
@@ -47,7 +48,7 @@ pub(super) fn can_install_asset(asset_name: &str) -> bool {
     }
 }
 
-fn download_asset(url: &str, name: &str) -> Result<PathBuf, String> {
+fn download_asset(staging_dir: &Path, url: &str, name: &str) -> Result<PathBuf, String> {
     if !is_valid_github_url(url) {
         return Err("refusing to download from an untrusted URL".into());
     }
@@ -55,10 +56,9 @@ fn download_asset(url: &str, name: &str) -> Result<PathBuf, String> {
         return Err("invalid asset file name".into());
     }
 
-    let dir = env::temp_dir().join("inskea-update");
-    fs::create_dir_all(&dir).map_err(|e| format!("failed to create temp dir: {e}"))?;
-    let dest = dir.join(name);
-    let tmp = dir.join(format!(".{name}.{}.part", std::process::id()));
+    ensure_private_dir(staging_dir)?;
+    let dest = staging_dir.join(name);
+    let tmp = staging_dir.join(format!(".{name}.{}.part", std::process::id()));
 
     let agent = http_agent(Duration::from_secs(120));
     let mut resp = agent
@@ -67,10 +67,17 @@ fn download_asset(url: &str, name: &str) -> Result<PathBuf, String> {
         .call()
         .map_err(|e| format!("download failed: {e}"))?;
 
-    let mut out = fs::File::create(&tmp).map_err(|e| format!("failed to create temp file: {e}"))?;
-    std::io::copy(&mut resp.body_mut().as_reader(), &mut out)
-        .map_err(|e| format!("failed to write update package: {e}"))?;
-    drop(out);
+    let write_result = (|| -> Result<(), String> {
+        let mut out =
+            fs::File::create(&tmp).map_err(|e| format!("failed to create temp file: {e}"))?;
+        std::io::copy(&mut resp.body_mut().as_reader(), &mut out)
+            .map_err(|e| format!("failed to write update package: {e}"))?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
 
     rename_replace(&tmp, &dest)?;
     Ok(dest)
@@ -144,16 +151,18 @@ fn replace_current_exe_from_package(package_path: &Path, asset_name: &str) -> Re
 }
 
 pub(super) fn try_install_package(
+    staging_dir: &Path,
     asset_name: &str,
     asset_url: &str,
 ) -> Result<UpdateOutcome, String> {
-    let path = download_asset(asset_url, asset_name)?;
+    let path = download_asset(staging_dir, asset_url, asset_name)?;
     let lower = asset_name.to_ascii_lowercase();
 
     if cfg!(target_os = "windows") && lower.ends_with(".exe") {
-        if let Ok(mut staged) = STAGED_WINDOWS_INSTALLER.lock() {
-            *staged = Some(path);
-        }
+        let mut staged = STAGED_WINDOWS_INSTALLER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *staged = Some(path);
         return Ok(UpdateOutcome::ReadyToRelaunch);
     }
 

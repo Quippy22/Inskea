@@ -1,14 +1,21 @@
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use super::{can_overwrite_current_exe, command_exists, UpdateOutcome};
 
 /// Check whether a file path points to an npm installation directory.
 pub(super) fn is_npm_path(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    s.contains("node_modules") || s.contains(".npm")
+    path.components().any(|component| {
+        let Component::Normal(segment) = component else {
+            return false;
+        };
+        let segment = segment.to_string_lossy();
+        segment.split('\\').any(|part| {
+            part.eq_ignore_ascii_case("node_modules") || part.eq_ignore_ascii_case(".npm")
+        })
+    })
 }
 
 /// Check if the currently running executable lives inside an npm installation.
@@ -17,6 +24,28 @@ pub(super) fn is_npm_installation() -> bool {
         return false;
     };
     is_npm_path(&exe)
+}
+
+/// Whether `try_npm_update` is supported on the given OS and environment.
+pub(super) fn can_npm_update_for_os(
+    os: &str,
+    has_npm: bool,
+    linux_can_install: impl FnOnce() -> bool,
+) -> bool {
+    if !has_npm {
+        return false;
+    }
+    match os {
+        "windows" => true,
+        "linux" => linux_can_install(),
+        _ => false,
+    }
+}
+
+pub(super) fn can_npm_update() -> bool {
+    can_npm_update_for_os(env::consts::OS, command_exists("npm"), || {
+        can_overwrite_current_exe() || command_exists("pkexec")
+    })
 }
 
 /// Locate the global `node_modules` root containing this executable so
