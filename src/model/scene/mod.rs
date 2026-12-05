@@ -293,6 +293,17 @@ impl Scene {
         selected.into_iter().map(|(_, element)| element).collect()
     }
 
+    /// Return the subset of `ids` present in the scene in canvas z-order,
+    /// without cloning element geometry.
+    pub(crate) fn ordered_ids_for(&self, ids: &[ElementId]) -> Vec<ElementId> {
+        let mut selected: Vec<(u64, ElementId)> = ids
+            .iter()
+            .filter_map(|&id| self.element_order(id).map(|order| (order, id)))
+            .collect();
+        selected.sort_by_key(|(order, _)| *order);
+        selected.into_iter().map(|(_, id)| id).collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.locations.is_empty()
     }
@@ -598,14 +609,15 @@ impl Scene {
         if ids.is_empty() {
             return;
         }
+        let removed_set: HashSet<ElementId> = ids.iter().copied().collect();
         self.record_groups_before();
         for id in ids {
             let _ = self.take_element(*id);
         }
         for group in &mut self.groups {
-            group.members.retain(|member| !ids.contains(member));
+            group.members.retain(|member| !removed_set.contains(member));
         }
-        self.detach_connectors_from(ids);
+        self.detach_connectors_from(ids, &removed_set);
         self.normalize_groups();
     }
 
@@ -621,14 +633,17 @@ impl Scene {
         self.next_id += 1;
         let is_frame = matches!(element, Element::Frame(_));
         if is_frame {
-            let next_order = self.next_frame_order();
-            let next_num = self.next_frame_number();
+            let needs_order = matches!(&element, Element::Frame(frame) if frame.frame_order == 0);
+            let needs_name =
+                matches!(&element, Element::Frame(frame) if frame.name.trim().is_empty());
+            let next_order = needs_order.then(|| self.next_frame_order());
+            let next_num = needs_name.then(|| self.next_frame_number());
             if let Element::Frame(frame) = &mut element {
-                if frame.frame_order == 0 {
-                    frame.frame_order = next_order;
+                if let Some(order) = next_order {
+                    frame.frame_order = order;
                 }
-                if frame.name.trim().is_empty() {
-                    frame.name = format!("Frame {next_num}");
+                if let Some(num) = next_num {
+                    frame.name = format!("Frame {num}");
                 }
             }
         }
@@ -642,15 +657,15 @@ impl Scene {
 
     /// Move a selection as one z-order block while preserving internal order.
     pub fn reorder_selection(&mut self, ids: &[ElementId], direction: LayerOrder) {
-        let selected_ids = self.expand_to_groups(ids);
-        if selected_ids.is_empty() {
+        let selected_set: HashSet<ElementId> = self.expand_to_groups(ids).into_iter().collect();
+        if selected_set.is_empty() {
             return;
         }
 
         let elements = self.ordered();
         let selected: Vec<_> = elements
             .iter()
-            .filter(|(_, id)| selected_ids.contains(id))
+            .filter(|(_, id)| selected_set.contains(id))
             .map(|(_, id)| *id)
             .collect();
         if selected.is_empty() {
@@ -659,15 +674,15 @@ impl Scene {
 
         let first_selected_index = elements
             .iter()
-            .position(|(_, id)| selected_ids.contains(id))
+            .position(|(_, id)| selected_set.contains(id))
             .unwrap_or(0);
         let elements_before = elements[..first_selected_index]
             .iter()
-            .filter(|(_, id)| !selected_ids.contains(id))
+            .filter(|(_, id)| !selected_set.contains(id))
             .count();
         let mut remaining: Vec<_> = elements
             .iter()
-            .filter(|(_, id)| !selected_ids.contains(id))
+            .filter(|(_, id)| !selected_set.contains(id))
             .map(|(_, id)| *id)
             .collect();
 

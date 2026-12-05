@@ -6,9 +6,9 @@ use crate::model::{
 use leptos::{
     RwSignal, SignalGet, SignalGetUntracked, SignalSet, SignalUpdate, SignalWithUntracked,
 };
+use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Copied elements plus the group structure they carried.
 /// Copied elements plus the group structure they carried.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Clipboard {
@@ -23,6 +23,14 @@ pub struct ClipboardPayload {
     pub inskea_clipboard: bool,
     pub elements: Vec<Element>,
     pub groups: Vec<Group>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(serde::Serialize)]
+struct ClipboardPayloadRef<'a> {
+    inskea_clipboard: bool,
+    elements: &'a [Element],
+    groups: &'a [Group],
 }
 
 /// Apply one scene mutation at the standard undo boundary.
@@ -51,67 +59,44 @@ pub fn copy_selection(
     if ids.is_empty() {
         return false;
     }
-    let (els, groups) = scene.with_untracked(|s| {
-        let els = s.elements_for_ids(&ids);
-        let groups: Vec<Group> = s
-            .groups
-            .iter()
-            .filter_map(|g| {
-                let members = g
-                    .members
-                    .iter()
-                    .filter(|m| ids.contains(m))
-                    .copied()
-                    .collect::<Vec<_>>();
-                (members.len() >= 2).then_some(Group { id: g.id, members })
-            })
-            .collect();
-        (els, groups)
-    });
+    let (els, groups) =
+        scene.with_untracked(|s| (s.elements_for_ids(&ids), s.groups_for_ids(&ids)));
     if els.is_empty() {
         return false;
     }
-    clipboard.set(Clipboard {
-        elements: els.clone(),
-        groups: groups.clone(),
-    });
 
     #[cfg(target_arch = "wasm32")]
     {
-        let text_to_write = if els.len() == 1 {
-            if let Some(Element::Text(t)) = els.first() {
-                Some(t.wrapped.raw.to_string())
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        let payload_str = serde_json::to_string(&ClipboardPayload {
-            inskea_clipboard: true,
-            elements: els,
-            groups,
-        });
-
         if let Some(w) = web_sys::window() {
-            if let Some(text) = text_to_write {
+            let clipboard_text = match els.as_slice() {
+                [Element::Text(t)] => Some(t.wrapped.raw.to_string()),
+                _ => serde_json::to_string(&ClipboardPayloadRef {
+                    inskea_clipboard: true,
+                    elements: &els,
+                    groups: &groups,
+                })
+                .ok(),
+            };
+            if let Some(text) = clipboard_text {
                 let _ = w.navigator().clipboard().write_text(&text);
-            } else if let Ok(json) = payload_str {
-                let _ = w.navigator().clipboard().write_text(&json);
             }
         }
     }
+
+    clipboard.set(Clipboard {
+        elements: els,
+        groups,
+    });
     true
 }
 
 /// Remap a copied/seeded group's original member ids to their new clones.
-fn regroup_clones(scene: &mut Scene, groups: &[Group], id_map: &[(ElementId, ElementId)]) {
+fn regroup_clones(scene: &mut Scene, groups: &[Group], id_map: &HashMap<ElementId, ElementId>) {
     for g in groups {
         let members = g
             .members
             .iter()
-            .filter_map(|m| id_map.iter().find(|(old, _)| old == m).map(|&(_, new)| new))
+            .filter_map(|m| id_map.get(m).copied())
             .collect::<Vec<_>>();
         if members.len() >= 2 {
             scene.create_group(&members);
@@ -139,19 +124,16 @@ fn take_connector_bindings(element: &mut Element) -> ConnectorBindings {
 fn restore_connector_bindings(
     element: &mut Element,
     bindings: ConnectorBindings,
-    id_map: &[(ElementId, ElementId)],
+    id_map: &HashMap<ElementId, ElementId>,
 ) {
     let Element::Connector(connector) = element else {
         return;
     };
     let remap = |binding: ConnectionEnd| {
-        id_map
-            .iter()
-            .find(|(old, _)| *old == binding.element)
-            .map(|&(_, new)| ConnectionEnd {
-                element: new,
-                point: binding.point,
-            })
+        id_map.get(&binding.element).map(|&new| ConnectionEnd {
+            element: new,
+            point: binding.point,
+        })
     };
     connector.start_binding = bindings.0.and_then(remap);
     connector.end_binding = bindings.1.and_then(remap);
@@ -168,8 +150,8 @@ pub(crate) fn insert_elements(
     dx: f64,
     dy: f64,
 ) -> Vec<ElementId> {
-    let mut new_ids = Vec::new();
-    let mut id_map = Vec::new();
+    let mut new_ids = Vec::with_capacity(elements.len());
+    let mut id_map = HashMap::with_capacity(elements.len());
     let mut pending_bindings = Vec::new();
     for mut element in elements {
         let old_id = element.id();
@@ -188,8 +170,10 @@ pub(crate) fn insert_elements(
         }
         let new_id = scene.add_element(element);
         new_ids.push(new_id);
-        id_map.push((old_id, new_id));
-        pending_bindings.push((new_id, bindings));
+        id_map.insert(old_id, new_id);
+        if bindings.0.is_some() || bindings.1.is_some() {
+            pending_bindings.push((new_id, bindings));
+        }
     }
     for (new_id, bindings) in pending_bindings {
         if let Some(mut element) = scene.element_by_id_mut(new_id) {
@@ -214,7 +198,7 @@ pub fn duplicate_selection(
     let mut new_ids = Vec::new();
     mutate_scene(scene, push_snapshot, |s| {
         let elements = s.elements_for_ids(&ids);
-        let groups = s.groups.clone();
+        let groups = s.groups_for_ids(&ids);
         new_ids = insert_elements(s, elements, &groups, 20.0, 20.0);
     });
     selected_ids.set(new_ids);
@@ -253,7 +237,16 @@ pub fn ungroup_selection(
     removed
 }
 
-/// Insert elements centred on `target`, restoring groups among them.
+/// Union bounds of `elements`, or `None` when the slice is empty.
+pub(crate) fn elements_bounds(elements: &[Element]) -> Option<Rect> {
+    elements
+        .iter()
+        .map(Bounds::bounds)
+        .reduce(|left, right| left.union(&right))
+}
+
+/// Insert elements centred on `target`, restoring groups among them, and select
+/// the inserted elements. Returns the new element ids in insertion order.
 pub fn paste_elements(
     scene: RwSignal<Scene>,
     elements: Vec<Element>,
@@ -261,17 +254,10 @@ pub fn paste_elements(
     selected_ids: RwSignal<Vec<ElementId>>,
     push_snapshot: &Rc<dyn Fn()>,
     target: Point,
-) {
-    if elements.is_empty() {
-        return;
-    }
-    let bounds = elements
-        .iter()
-        .fold(None::<Rect>, |acc, el| match acc {
-            Some(rect) => Some(rect.union(&el.bounds())),
-            None => Some(el.bounds()),
-        })
-        .expect("elements is non-empty");
+) -> Vec<ElementId> {
+    let Some(bounds) = elements_bounds(&elements) else {
+        return Vec::new();
+    };
     let center = bounds.center();
     let dx = target.x - center.x;
     let dy = target.y - center.y;
@@ -279,7 +265,8 @@ pub fn paste_elements(
     mutate_scene(scene, push_snapshot, |s| {
         new_ids = insert_elements(s, elements, groups, dx, dy);
     });
-    selected_ids.set(new_ids);
+    selected_ids.set(new_ids.clone());
+    new_ids
 }
 
 /// Insert all clipboard elements centred on the cursor and select the new
@@ -421,7 +408,7 @@ mod tests {
             id: 1,
             members: vec![1, 2],
         }];
-        let id_map = vec![(1, 4), (2, 5)];
+        let id_map = HashMap::from([(1, 4), (2, 5)]);
         regroup_clones(&mut s, &groups, &id_map);
         assert_eq!(s.groups.len(), 1);
         assert_eq!(s.groups[0].members, vec![4, 5]);
@@ -434,7 +421,7 @@ mod tests {
             id: 1,
             members: vec![2, 3],
         }];
-        let id_map = vec![(2, 4)];
+        let id_map = HashMap::from([(2, 4)]);
         regroup_clones(&mut s, &groups, &id_map);
         assert!(s.groups.is_empty());
     }
@@ -467,7 +454,8 @@ mod tests {
         assert_eq!(connector.points[0], Point::new(20.0, 20.0));
         assert_eq!(connector.points[1], Point::new(70.0, 20.0));
 
-        restore_connector_bindings(&mut element, bindings, &[(1, 10)]);
+        let id_map = HashMap::from([(1, 10)]);
+        restore_connector_bindings(&mut element, bindings, &id_map);
         let Element::Connector(connector) = &element else {
             panic!("expected connector");
         };
@@ -487,7 +475,7 @@ mod tests {
         let mut s = scene_with_three();
         s.create_group(&[1, 2, 3]);
         let groups = s.groups.clone();
-        let id_map = vec![(1, 4), (2, 5)];
+        let id_map = HashMap::from([(1, 4), (2, 5)]);
         regroup_clones(&mut s, &groups, &id_map);
         assert_eq!(s.groups.len(), 2);
         let new_group = s.groups.iter().find(|g| !g.members.contains(&1)).unwrap();

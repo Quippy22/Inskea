@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 // ── Layout & Scene Graph Primitives ────────────────────────────────────────
 
@@ -9,11 +10,11 @@ pub struct ChartRectPrimitive {
     pub w: f64,
     pub h: f64,
     pub rx: f64,
-    pub fill: String,
+    pub fill: Cow<'static, str>,
     pub fill_opacity: f64,
-    pub stroke: String,
+    pub stroke: Cow<'static, str>,
     pub stroke_width: f64,
-    pub stroke_dasharray: String,
+    pub stroke_dasharray: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,18 +25,18 @@ pub struct ChartLinePrimitive {
     pub y2: f64,
     pub stroke: String,
     pub stroke_width: f64,
-    pub stroke_dasharray: String,
+    pub stroke_dasharray: &'static str,
     pub opacity: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartPathPrimitive {
     pub d: String,
-    pub fill: String,
+    pub fill: Cow<'static, str>,
     pub fill_opacity: f64,
-    pub stroke: String,
+    pub stroke: Cow<'static, str>,
     pub stroke_width: f64,
-    pub stroke_dasharray: String,
+    pub stroke_dasharray: &'static str,
     pub linecap: &'static str,
     pub linejoin: &'static str,
 }
@@ -45,8 +46,8 @@ pub struct ChartCirclePrimitive {
     pub cx: f64,
     pub cy: f64,
     pub r: f64,
-    pub fill: String,
-    pub stroke: String,
+    pub fill: Cow<'static, str>,
+    pub stroke: Cow<'static, str>,
     pub stroke_width: f64,
 }
 
@@ -294,7 +295,7 @@ impl Chart {
         let h = self.data.height.max(MIN_CHART_SIZE);
         let sw = self.data.style.stroke_width;
         let stroke_hex = self.data.style.stroke_color.to_hex();
-        let dash = self.data.style.stroke_style.stroke_dasharray().to_string();
+        let dash = self.data.style.stroke_style.stroke_dasharray();
         let rounded = self.data.style.edge_style == EdgeStyle::Rounded;
         let rx = if rounded {
             self.data.style.roundness
@@ -311,11 +312,11 @@ impl Chart {
                 w,
                 h,
                 rx,
-                fill: fill.to_hex(),
+                fill: Cow::Owned(fill.to_hex()),
                 fill_opacity: 0.18,
-                stroke: stroke_hex.clone(),
+                stroke: Cow::Owned(stroke_hex.clone()),
                 stroke_width: (sw * 0.6).max(1.0),
-                stroke_dasharray: dash.clone(),
+                stroke_dasharray: dash,
             });
         }
 
@@ -361,11 +362,7 @@ impl Chart {
                     } else {
                         1.0
                     },
-                    stroke_dasharray: if is_baseline {
-                        "none".to_string()
-                    } else {
-                        "3 3".to_string()
-                    },
+                    stroke_dasharray: if is_baseline { "none" } else { "3 3" },
                     opacity: if is_baseline { 0.45 } else { 0.2 },
                 });
 
@@ -425,7 +422,7 @@ impl Chart {
                         fill_opacity,
                         stroke: color,
                         stroke_width: (sw * 0.75).max(1.0),
-                        stroke_dasharray: dash.clone(),
+                        stroke_dasharray: dash,
                     });
 
                     if self.show_values {
@@ -483,9 +480,9 @@ impl Chart {
                         } else {
                             0.24
                         },
-                        stroke: "none".to_string(),
+                        stroke: Cow::Borrowed("none"),
                         stroke_width: 0.0,
-                        stroke_dasharray: "none".to_string(),
+                        stroke_dasharray: "none",
                         linecap: "round",
                         linejoin: "round",
                     });
@@ -494,11 +491,11 @@ impl Chart {
                 if !line_d.is_empty() {
                     graph.paths.push(ChartPathPrimitive {
                         d: line_d,
-                        fill: "none".to_string(),
+                        fill: Cow::Borrowed("none"),
                         fill_opacity: 0.0,
                         stroke: primary_color.clone(),
                         stroke_width: sw.max(1.5),
-                        stroke_dasharray: dash.clone(),
+                        stroke_dasharray: dash,
                         linecap: "round",
                         linejoin: "round",
                     });
@@ -521,7 +518,7 @@ impl Chart {
                         cy: pt.y,
                         r: dot_r,
                         fill: node_color,
-                        stroke: stroke_hex.clone(),
+                        stroke: Cow::Owned(stroke_hex.clone()),
                         stroke_width: 1.2,
                     });
 
@@ -581,9 +578,9 @@ impl Chart {
                         d,
                         fill: color,
                         fill_opacity,
-                        stroke: stroke_hex.clone(),
+                        stroke: Cow::Owned(stroke_hex.clone()),
                         stroke_width: (sw * 0.6).max(1.0),
-                        stroke_dasharray: dash.clone(),
+                        stroke_dasharray: dash,
                         linecap: "round",
                         linejoin: "round",
                     });
@@ -650,7 +647,7 @@ impl Chart {
                     cy: ly - legend_fs * 0.32,
                     r: 3.5,
                     fill: color,
-                    stroke: "none".to_string(),
+                    stroke: Cow::Borrowed("none"),
                     stroke_width: 0.0,
                 });
                 graph.texts.push(ChartTextPrimitive {

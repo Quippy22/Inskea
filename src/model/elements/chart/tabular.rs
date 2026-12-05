@@ -277,7 +277,7 @@ fn parse_delimited_fields(record: &str, delim: char, max_fields: Option<usize>) 
             }
             // Consume any trailing characters up to the next delimiter.
             let mut trailing = String::new();
-            while let Some(ch) = chars.next() {
+            for ch in chars.by_ref() {
                 if split_on_delim && ch == delim {
                     saw_delim = true;
                     break;
@@ -291,7 +291,7 @@ fn parse_delimited_fields(record: &str, delim: char, max_fields: Option<usize>) 
             fields.push(field);
         } else {
             field.push_str(&leading_ws);
-            while let Some(ch) = chars.next() {
+            for ch in chars.by_ref() {
                 if split_on_delim && ch == delim {
                     saw_delim = true;
                     break;

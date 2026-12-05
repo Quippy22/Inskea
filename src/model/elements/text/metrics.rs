@@ -33,9 +33,11 @@ pub(super) struct GlyphMetrics {
 
 /// Keeps repeated layout and bounds passes from crossing into `canvas 2d` for
 /// the same words over and over (text bounds are recomputed on every edit and
-/// the selection outline measures each line). Bounded so a document with many
-/// unique strings cannot grow it without limit; a full bucket is simply dropped.
+/// the selection outline measures each line). Bounded per bucket and across
+/// distinct `(family, font_size)` buckets so corner-resizing or large documents
+/// cannot grow the cache without limit.
 const METRICS_CACHE_LIMIT: usize = 8192;
+pub(super) const METRICS_BUCKET_LIMIT: usize = 64;
 
 thread_local! {
     /// Family name to a small integer, so a cache hit never has to clone the
@@ -72,15 +74,26 @@ fn family_id(font_family: &str) -> u16 {
     })
 }
 
+#[cfg(test)]
+pub(super) fn metrics_cache_bucket_count() -> usize {
+    METRICS_CACHE.with(|cache| cache.borrow().len())
+}
+
 pub(super) fn cached_metrics(text: &str, font_size: f64, font_family: &str) -> GlyphMetrics {
     let family = family_id(font_family);
+    let key = (family, font_size.to_bits());
     METRICS_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let by_size = cache.entry((family, font_size.to_bits())).or_default();
-        if let Some(metrics) = by_size.get(text) {
-            return *metrics;
+        if let Some(by_size) = cache.get(&key) {
+            if let Some(metrics) = by_size.get(text) {
+                return *metrics;
+            }
         }
         let metrics = measure_uncached(text, font_size, font_family);
+        if !cache.contains_key(&key) && cache.len() >= METRICS_BUCKET_LIMIT {
+            cache.clear();
+        }
+        let by_size = cache.entry(key).or_default();
         if by_size.len() >= METRICS_CACHE_LIMIT {
             by_size.clear();
         }

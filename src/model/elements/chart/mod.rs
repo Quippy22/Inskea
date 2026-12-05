@@ -121,12 +121,12 @@ impl ChartPalette {
         }
     }
 
-    pub fn color_at(&self, index: usize, stroke_color: &Color) -> String {
+    pub fn color_at(&self, index: usize, stroke_color: &Color) -> std::borrow::Cow<'static, str> {
         if *self == ChartPalette::Monochrome {
-            return stroke_color.to_hex();
+            return std::borrow::Cow::Owned(stroke_color.to_hex());
         }
         let palette = self.swatches();
-        palette[index % palette.len()].to_string()
+        std::borrow::Cow::Borrowed(palette[index % palette.len()])
     }
 }
 

@@ -1,26 +1,38 @@
 use super::{ElementId, Scene};
+use std::collections::HashSet;
 
 /// Keep only existing IDs, preserving the caller's order and removing duplicates.
 pub fn normalize_ids(scene: &Scene, ids: &[ElementId]) -> Vec<ElementId> {
+    let mut seen = HashSet::with_capacity(ids.len());
     ids.iter()
         .copied()
-        .filter(|id| scene.contains_element(*id))
-        .fold(Vec::new(), |mut out, id| {
-            if !out.contains(&id) {
-                out.push(id);
-            }
-            out
-        })
+        .filter(|&id| scene.contains_element(id) && seen.insert(id))
+        .collect()
 }
 
 /// Toggle a set of IDs in the current selection without introducing duplicates.
 pub fn toggle_ids(current: &[ElementId], ids: &[ElementId]) -> Vec<ElementId> {
-    let mut out = current.to_vec();
-    for id in ids {
-        if let Some(index) = out.iter().position(|selected| selected == id) {
-            out.remove(index);
-        } else {
-            out.push(*id);
+    if ids.is_empty() {
+        return current.to_vec();
+    }
+    let mut flipped = HashSet::with_capacity(ids.len());
+    let mut add_order = Vec::new();
+    for &id in ids {
+        if !flipped.remove(&id) {
+            flipped.insert(id);
+            add_order.push(id);
+        }
+    }
+    let current_set: HashSet<ElementId> = current.iter().copied().collect();
+    let mut out: Vec<ElementId> = current
+        .iter()
+        .copied()
+        .filter(|id| !flipped.contains(id))
+        .collect();
+    let mut added = HashSet::new();
+    for id in add_order {
+        if flipped.contains(&id) && !current_set.contains(&id) && added.insert(id) {
+            out.push(id);
         }
     }
     out

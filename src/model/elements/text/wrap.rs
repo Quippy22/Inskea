@@ -114,9 +114,10 @@ impl WrappedText {
         if max_width <= 0.0 {
             self.lines = Self::split_lines(&self.raw).into_boxed_slice();
         } else {
-            self.lines = Self::split_lines(&self.raw)
-                .into_iter()
-                .flat_map(|line| soft_wrap_line(&line, max_width, font_size, font_family))
+            self.lines = self
+                .raw
+                .split('\n')
+                .flat_map(|line| soft_wrap_line(line, max_width, font_size, font_family))
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
         }

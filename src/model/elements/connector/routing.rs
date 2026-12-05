@@ -399,6 +399,17 @@ impl Connector {
         route
     }
 
+    /// Borrow or compute the polyline approximation of the rendered route.
+    /// Direct connectors borrow `self.points` without allocating.
+    pub(super) fn route_cow(&self) -> std::borrow::Cow<'_, [Point]> {
+        match self.variant {
+            ConnectorVariant::Direct => std::borrow::Cow::Borrowed(&self.points),
+            ConnectorVariant::Curved | ConnectorVariant::Straight => {
+                std::borrow::Cow::Owned(self.route_points())
+            }
+        }
+    }
+
     /// A polyline approximation of the rendered route.
     pub fn route_points(&self) -> Vec<Point> {
         match self.variant {
@@ -428,8 +439,9 @@ impl Connector {
         }
     }
 
-    /// SVG path data for this connector.
-    pub fn path_d(&self) -> String {
+    /// SVG path data for this connector, reusing an already computed route when
+    /// available so elbow routes are not rebuilt twice.
+    pub(super) fn path_d_for_route(&self, route: Option<&[Point]>) -> String {
         match self.variant {
             ConnectorVariant::Direct => path_d(&self.points, CurveMode::Straight),
             ConnectorVariant::Curved if self.points.len() <= 2 => {
@@ -454,25 +466,16 @@ impl Connector {
                 d
             }
             ConnectorVariant::Curved => path_d(&self.points, CurveMode::Curved),
-            ConnectorVariant::Straight => {
-                let route = self.elbow_route();
-                if route.is_empty() {
-                    return String::new();
-                }
-                let mut d = String::with_capacity(route.len() * 20);
-                d.push('M');
-                write_coord(&mut d, route[0].x);
-                d.push(' ');
-                write_coord(&mut d, route[0].y);
-                for p in &route[1..] {
-                    d.push_str(" L");
-                    write_coord(&mut d, p.x);
-                    d.push(' ');
-                    write_coord(&mut d, p.y);
-                }
-                d
-            }
+            ConnectorVariant::Straight => match route {
+                Some(route) => path_d(route, CurveMode::Straight),
+                None => path_d(&self.elbow_route(), CurveMode::Straight),
+            },
         }
+    }
+
+    /// SVG path data for this connector.
+    pub fn path_d(&self) -> String {
+        self.path_d_for_route(None)
     }
 
     /// Arrowhead point triplets `[left_wing, tip, right_wing]` for the start and end of the route.

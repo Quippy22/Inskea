@@ -3,13 +3,13 @@
 //! snippets are files in the app-data `catalogue` directory (or localStorage
 //! in the browser).
 
+use std::collections::HashSet;
 use std::fmt;
 
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::edit_ops;
-use crate::model::elements::Bounds;
 use crate::model::{Element, ElementId, Group, Point, Rect, Scene};
 use leptos::*;
 use std::rc::Rc;
@@ -191,32 +191,13 @@ pub fn capture_selection(scene: &Scene, ids: &[ElementId]) -> Option<PendingSnip
     if elements.is_empty() {
         return None;
     }
-    let groups = scene
-        .groups
-        .iter()
-        .filter_map(|group| {
-            let members = group
-                .members
-                .iter()
-                .filter(|member| ids.contains(member))
-                .copied()
-                .collect::<Vec<_>>();
-            (members.len() >= 2).then_some(Group {
-                id: group.id,
-                members,
-            })
-        })
-        .collect();
+    let groups = scene.groups_for_ids(&ids);
     Some(PendingSnippet { elements, groups })
 }
 
 /// The union bounds of a snippet, if it has any elements.
 pub fn bounds(snippet: &Snippet) -> Option<Rect> {
-    snippet
-        .elements
-        .iter()
-        .map(|element| element.bounds())
-        .reduce(|left, right| left.union(&right))
+    edit_ops::elements_bounds(&snippet.elements)
 }
 
 /// Insert a snippet centred on `target`, keeping its group structure.
@@ -230,19 +211,14 @@ pub fn apply(
     if snippet.is_empty() {
         return Vec::new();
     }
-    let Some(bounds) = bounds(snippet) else {
-        return Vec::new();
-    };
-    let center = bounds.center();
-    let dx = target.x - center.x;
-    let dy = target.y - center.y;
-    let mut new_ids = Vec::new();
-    edit_ops::mutate_scene(scene, push_snapshot, |scene| {
-        new_ids =
-            edit_ops::insert_elements(scene, snippet.elements.clone(), &snippet.groups, dx, dy);
-    });
-    selected_ids.set(new_ids.clone());
-    new_ids
+    edit_ops::paste_elements(
+        scene,
+        snippet.elements.clone(),
+        &snippet.groups,
+        selected_ids,
+        push_snapshot,
+        target,
+    )
 }
 
 // ── Global catalogue storage ───────────────────────────────────────────────
@@ -323,13 +299,13 @@ fn slug(name: &str) -> String {
 /// A unique id derived from `name`, avoiding existing catalogue ids.
 pub fn unique_id<'a>(name: &str, existing: impl IntoIterator<Item = &'a str>) -> String {
     let base = slug(name);
-    let taken: Vec<&str> = existing.into_iter().collect();
-    if !taken.contains(&base.as_str()) {
+    let taken: HashSet<&str> = existing.into_iter().collect();
+    if !taken.contains(base.as_str()) {
         return base;
     }
     for suffix in 2.. {
         let candidate = format!("{base}-{suffix}");
-        if !taken.contains(&candidate.as_str()) {
+        if !taken.contains(candidate.as_str()) {
             return candidate;
         }
     }
@@ -339,6 +315,7 @@ pub fn unique_id<'a>(name: &str, existing: impl IntoIterator<Item = &'a str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::elements::Bounds;
     use crate::model::{ElementData, Rectangle};
 
     fn rectangle(id: ElementId) -> Element {

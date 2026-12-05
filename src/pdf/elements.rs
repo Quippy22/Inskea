@@ -336,7 +336,7 @@ fn render_chart(c: &Chart, b: &mut PageBuilder) {
             r.fill_opacity,
             &r.stroke,
             r.stroke_width,
-            &r.stroke_dasharray,
+            r.stroke_dasharray,
         );
     }
 
@@ -347,7 +347,7 @@ fn render_chart(c: &Chart, b: &mut PageBuilder) {
             b.set_stroke_color(stroke);
         }
         let _ = write!(b.out, "{:.2} w\n", px_to_pt(l.stroke_width));
-        b.set_dasharray(&l.stroke_dasharray);
+        b.set_dasharray(l.stroke_dasharray);
         let _ = write!(
             b.out,
             "{:.2} {:.2} m\n{:.2} {:.2} l\nS\n",
@@ -371,7 +371,7 @@ fn render_chart(c: &Chart, b: &mut PageBuilder) {
             r.fill_opacity,
             &r.stroke,
             r.stroke_width,
-            &r.stroke_dasharray,
+            r.stroke_dasharray,
         );
     }
 
@@ -388,7 +388,7 @@ fn render_chart(c: &Chart, b: &mut PageBuilder) {
                 b.set_stroke_color(stroke);
             }
             let _ = write!(b.out, "{:.2} w\n", px_to_pt(p.stroke_width));
-            b.set_dasharray(&p.stroke_dasharray);
+            b.set_dasharray(p.stroke_dasharray);
 
             if (p.fill_opacity - 1.0).abs() > 1e-3 {
                 b.set_opacity(p.fill_opacity * chart_op);
@@ -416,7 +416,7 @@ fn render_chart(c: &Chart, b: &mut PageBuilder) {
                 b.set_stroke_color(stroke);
             }
             let _ = write!(b.out, "{:.2} w\n", px_to_pt(p.stroke_width));
-            b.set_dasharray(&p.stroke_dasharray);
+            b.set_dasharray(p.stroke_dasharray);
             render_svg_path(&p.d, b.view, &mut b.out);
             let _ = write!(b.out, "S\n");
         }

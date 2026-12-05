@@ -199,7 +199,18 @@ impl Scene {
 
         let mut elements = Vec::new();
         for change in pending {
-            let after = self.element_state(change.id);
+            let after = match &change.before {
+                ElementSnapshot::Present { element: None, .. } => {
+                    match self.element_order(change.id) {
+                        Some(order) => ElementSnapshot::Present {
+                            element: None,
+                            order,
+                        },
+                        None => ElementSnapshot::Absent,
+                    }
+                }
+                _ => self.element_state(change.id),
+            };
             if change.before == after {
                 continue;
             }

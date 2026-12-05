@@ -37,6 +37,7 @@ impl Scene {
 
     /// Connectors attached to `shape_id`, found through the binding index
     /// without cloning their geometry or scanning the document.
+    #[cfg(test)]
     pub(super) fn connector_ids_bound_to(&self, shape_id: ElementId) -> Vec<ElementId> {
         self.bindings.get(&shape_id).cloned().unwrap_or_default()
     }
@@ -45,40 +46,72 @@ impl Scene {
     /// in `ids`. Transforming those shapes together as a rigid selection
     /// carries these connectors' interior bends and elbow orientation along.
     pub fn doubly_bound_connectors(&self, ids: &[ElementId]) -> Vec<Element> {
-        let mut seen = Vec::new();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let id_set: HashSet<ElementId> = ids.iter().copied().collect();
+        let mut seen = HashSet::new();
         let mut result = Vec::new();
         for &shape_id in ids {
-            for cid in self.connector_ids_bound_to(shape_id) {
-                if ids.contains(&cid) || seen.contains(&cid) {
+            let Some(bound) = self.bindings.get(&shape_id) else {
+                continue;
+            };
+            for &cid in bound {
+                if id_set.contains(&cid) || !seen.insert(cid) {
                     continue;
                 }
-                seen.push(cid);
-                if let Some(el) = self.element_by_id(cid) {
-                    if let Element::Connector(ref c) = el {
-                        let both_selected =
-                            c.start_binding.is_some_and(|b| ids.contains(&b.element))
-                                && c.end_binding.is_some_and(|b| ids.contains(&b.element));
-                        if both_selected {
-                            result.push(el);
-                        }
-                    }
+                if let Some(Some(el)) = self.with_element(cid, |el, origin| {
+                    let Element::Connector(c) = el else {
+                        return None;
+                    };
+                    let both_selected =
+                        c.start_binding.is_some_and(|b| id_set.contains(&b.element))
+                            && c.end_binding.is_some_and(|b| id_set.contains(&b.element));
+                    both_selected.then(|| {
+                        let mut cloned = el.clone();
+                        cloned.translate_storage(origin.x, origin.y);
+                        cloned
+                    })
+                }) {
+                    result.push(el);
                 }
             }
         }
         result
     }
 
-    /// Re-pin both endpoints of a connector to the shapes they name, dropping
-    /// bindings whose shape or point is gone. `None` when nothing moved.
-    ///
-    /// Each endpoint resolves against its own binding: a connector between two
-    /// shapes must keep one end on each, even when only one of them moved.
-    fn repinned(&self, connector: Connector) -> Option<Connector> {
-        let mut updated = connector;
+    /// Inspect a connector without cloning to determine whether either bound
+    /// endpoint moved or lost its target shape. Returns `None` when nothing
+    /// changed so callers skip cloning and mutating untouched connectors.
+    fn compute_repin(&self, id: ElementId) -> Option<RepinUpdate> {
+        let (start_binding, end_binding, first_world, last_world) =
+            self.with_element(id, |el, origin| {
+                let Element::Connector(connector) = el else {
+                    return None;
+                };
+                let first = connector
+                    .points
+                    .first()
+                    .map(|p| Point::new(p.x + origin.x, p.y + origin.y));
+                let last = connector
+                    .points
+                    .last()
+                    .map(|p| Point::new(p.x + origin.x, p.y + origin.y));
+                Some((connector.start_binding, connector.end_binding, first, last))
+            })??;
+
+        if start_binding.is_none() && end_binding.is_none() {
+            return None;
+        }
+
+        let mut update = RepinUpdate::default();
         let mut changed = false;
 
-        for start in [true, false] {
-            let Some(binding) = updated.binding(start) else {
+        for (start, binding, current_pt) in [
+            (true, start_binding, first_world),
+            (false, end_binding, last_world),
+        ] {
+            let Some(binding) = binding else {
                 continue;
             };
             let point = self
@@ -89,26 +122,29 @@ impl Scene {
                 .flatten();
             match point {
                 Some(point) => {
-                    let slot = if start {
-                        updated.points.first_mut()
-                    } else {
-                        updated.points.last_mut()
-                    };
-                    if let Some(slot) = slot {
-                        if *slot != point {
-                            *slot = point;
+                    if let Some(current) = current_pt {
+                        if current != point {
+                            if start {
+                                update.start_point = Some(point);
+                            } else {
+                                update.end_point = Some(point);
+                            }
                             changed = true;
                         }
                     }
                 }
                 None => {
-                    updated.set_binding(start, None);
+                    if start {
+                        update.clear_start_binding = true;
+                    } else {
+                        update.clear_end_binding = true;
+                    }
                     changed = true;
                 }
             }
         }
 
-        changed.then_some(updated)
+        changed.then_some(update)
     }
 
     /// Move every connector endpoint attached to `shape_id` onto its current
@@ -116,15 +152,17 @@ impl Scene {
     /// Detaches endpoints whose shape or point no longer exists. Changes go
     /// through the journal so undo sees them.
     pub fn refresh_connectors_for(&mut self, shape_id: ElementId) {
-        for id in self.connector_ids_bound_to(shape_id) {
-            let Some(Element::Connector(current)) = self.element_by_id(id) else {
-                continue;
-            };
-            let Some(updated) = self.repinned(current) else {
+        let Some(ids) = self.bindings.get(&shape_id).cloned() else {
+            return;
+        };
+        for id in ids {
+            let Some(update) = self.compute_repin(id) else {
                 continue;
             };
             if let Some(mut element) = self.element_by_id_mut(id) {
-                *element = Element::Connector(updated);
+                if let Element::Connector(connector) = &mut *element {
+                    update.apply(connector);
+                }
             }
         }
     }
@@ -145,15 +183,16 @@ impl Scene {
         connector_ids.sort_by_key(|(order, _)| *order);
 
         for (_, id) in connector_ids {
-            let Some(Element::Connector(current)) = self.element_by_id(id) else {
-                continue;
-            };
-            let Some(updated) = self.repinned(current) else {
+            let Some(update) = self.compute_repin(id) else {
                 continue;
             };
             if let Some(order) = self.element_order(id) {
-                let _ = self.take_element_raw(id);
-                self.put_element_raw(Element::Connector(updated), order);
+                if let Some(mut element) = self.take_element_raw(id) {
+                    if let Element::Connector(connector) = &mut element {
+                        update.apply(connector);
+                    }
+                    self.put_element_raw(element, order);
+                }
             }
         }
     }
@@ -310,12 +349,17 @@ impl Scene {
 
     /// Drop bindings that point at elements that are about to disappear, using
     /// the O(1) `bindings` index instead of scanning every element in the scene.
-    pub(super) fn detach_connectors_from(&mut self, removed: &[ElementId]) {
+    pub(super) fn detach_connectors_from(
+        &mut self,
+        removed: &[ElementId],
+        removed_set: &HashSet<ElementId>,
+    ) {
+        let mut seen = HashSet::new();
         let mut connector_ids = Vec::new();
         for shape_id in removed {
             if let Some(bound) = self.bindings.get(shape_id) {
                 for &cid in bound {
-                    if !connector_ids.contains(&cid) {
+                    if seen.insert(cid) {
                         connector_ids.push(cid);
                     }
                 }
@@ -323,20 +367,48 @@ impl Scene {
         }
 
         for id in connector_ids {
-            let Some(Element::Connector(mut connector)) = self.element_by_id(id) else {
+            let Some(mut element) = self.element_by_id_mut(id) else {
                 continue;
             };
-            for start in [true, false] {
-                if connector
-                    .binding(start)
-                    .is_some_and(|binding| removed.contains(&binding.element))
-                {
-                    connector.set_binding(start, None);
+            if let Element::Connector(connector) = &mut *element {
+                for start in [true, false] {
+                    if connector
+                        .binding(start)
+                        .is_some_and(|binding| removed_set.contains(&binding.element))
+                    {
+                        connector.set_binding(start, None);
+                    }
                 }
             }
-            if let Some(mut element) = self.element_by_id_mut(id) {
-                *element = Element::Connector(connector);
+        }
+    }
+}
+
+#[derive(Default)]
+struct RepinUpdate {
+    start_point: Option<Point>,
+    clear_start_binding: bool,
+    end_point: Option<Point>,
+    clear_end_binding: bool,
+}
+
+impl RepinUpdate {
+    fn apply(self, connector: &mut Connector) {
+        if let Some(point) = self.start_point {
+            if let Some(slot) = connector.points.first_mut() {
+                *slot = point;
             }
+        }
+        if self.clear_start_binding {
+            connector.set_binding(true, None);
+        }
+        if let Some(point) = self.end_point {
+            if let Some(slot) = connector.points.last_mut() {
+                *slot = point;
+            }
+        }
+        if self.clear_end_binding {
+            connector.set_binding(false, None);
         }
     }
 }

@@ -26,24 +26,32 @@ impl Scene {
 
     /// Next unused default number `N` for `"Frame N"`.
     pub fn next_frame_number(&self) -> u32 {
-        let mut n = (self.frame_count() as u32).saturating_add(1);
-        loop {
-            let candidate = format!("Frame {n}");
-            let taken = self
-                .chunks
-                .values()
-                .flat_map(|chunk| chunk.elements.iter())
-                .any(|stored| {
-                    matches!(
-                        &stored.element,
-                        Element::Frame(f) if f.name.eq_ignore_ascii_case(&candidate)
-                    )
-                });
-            if !taken {
-                return n;
+        let mut frame_count = 0u32;
+        let mut taken = HashSet::new();
+        for stored in self.chunks.values().flat_map(|chunk| chunk.elements.iter()) {
+            let Element::Frame(f) = &stored.element else {
+                continue;
+            };
+            frame_count = frame_count.saturating_add(1);
+            let bytes = f.name.as_bytes();
+            if bytes.len() > 6 && bytes[..6].eq_ignore_ascii_case(b"frame ") {
+                let rest = &bytes[6..];
+                if rest[0].is_ascii_digit()
+                    && (rest.len() == 1 || rest[0] != b'0')
+                    && rest.iter().all(u8::is_ascii_digit)
+                {
+                    if let Ok(num) = std::str::from_utf8(rest).unwrap_or("").parse::<u32>() {
+                        taken.insert(num);
+                    }
+                }
             }
+        }
+
+        let mut n = frame_count.saturating_add(1);
+        while taken.contains(&n) {
             n = n.saturating_add(1);
         }
+        n
     }
 
     /// All [`Frame`] elements in the scene sorted by their page order (`frame_order`, then `id`),
@@ -84,11 +92,17 @@ impl Scene {
     /// Move `frame_id` to `new_index` (0-based) in the document's ordered frame list,
     /// renumbering `frame_order` (`1..=N`) across all frames.
     pub fn reorder_frame(&mut self, frame_id: ElementId, new_index: usize) {
-        let mut ordered_ids: Vec<ElementId> = self
-            .frames_ordered()
-            .into_iter()
-            .map(|f| f.data.id)
+        let mut frame_keys: Vec<(u32, ElementId)> = self
+            .chunks
+            .values()
+            .flat_map(|chunk| chunk.elements.iter())
+            .filter_map(|stored| match &stored.element {
+                Element::Frame(f) => Some((f.frame_order, f.data.id)),
+                _ => None,
+            })
             .collect();
+        frame_keys.sort_unstable();
+        let mut ordered_ids: Vec<ElementId> = frame_keys.into_iter().map(|(_, id)| id).collect();
         let Some(cur_index) = ordered_ids.iter().position(|&id| id == frame_id) else {
             return;
         };

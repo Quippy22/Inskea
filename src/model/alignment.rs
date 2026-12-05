@@ -1,6 +1,7 @@
 use super::elements::Bounds;
 use super::interaction::{distribution_bounds, layout_bounds};
 use super::{Element, ElementId, Frame, Offset, Rect, Scene};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alignment {
@@ -32,49 +33,60 @@ fn distribution_items(scene: &Scene, ids: &[ElementId]) -> Vec<SelectionItem> {
     selection_items_with_bounds(scene, ids, distribution_bounds)
 }
 
+fn world_bounds_for(
+    scene: &Scene,
+    id: ElementId,
+    bounds_for: fn(&Element) -> Rect,
+) -> Option<Rect> {
+    scene.with_element(id, |el, origin| {
+        let b = bounds_for(el);
+        Rect::new(b.x + origin.x, b.y + origin.y, b.w, b.h)
+    })
+}
+
 fn selection_items_with_bounds(
     scene: &Scene,
     ids: &[ElementId],
     bounds_for: fn(&super::Element) -> Rect,
 ) -> Vec<SelectionItem> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let id_set: HashSet<ElementId> = ids.iter().copied().collect();
+    let ordered_ids = scene.ordered_ids_for(ids);
     let mut items = Vec::new();
-    let mut grouped_ids = Vec::new();
+    let mut visited = HashSet::with_capacity(ordered_ids.len());
 
-    for element in scene.elements_for_ids(ids) {
-        let id = element.id();
-        if grouped_ids.contains(&id) {
+    for id in ordered_ids {
+        if !visited.insert(id) {
             continue;
         }
 
-        let Some(group) = scene.group_containing(id) else {
-            items.push(SelectionItem {
-                ids: vec![id],
-                bounds: bounds_for(&element),
-            });
-            continue;
-        };
-
-        if !group.members.iter().all(|member| ids.contains(member)) {
-            items.push(SelectionItem {
-                ids: vec![id],
-                bounds: bounds_for(&element),
-            });
-            continue;
-        }
-
-        let mut bounds: Option<Rect> = None;
-        for member in &group.members {
-            if let Some(element) = scene.element_by_id(*member) {
-                bounds = Some(match bounds {
-                    Some(current) => current.union(&bounds_for(&element)),
-                    None => bounds_for(&element),
-                });
+        if let Some(group) = scene.group_containing(id) {
+            if group.members.iter().all(|member| id_set.contains(member)) {
+                let mut bounds: Option<Rect> = None;
+                for &member in &group.members {
+                    if let Some(member_bounds) = world_bounds_for(scene, member, bounds_for) {
+                        bounds = Some(match bounds {
+                            Some(current) => current.union(&member_bounds),
+                            None => member_bounds,
+                        });
+                    }
+                }
+                if let Some(bounds) = bounds {
+                    visited.extend(group.members.iter().copied());
+                    items.push(SelectionItem {
+                        ids: group.members.clone(),
+                        bounds,
+                    });
+                }
+                continue;
             }
         }
-        if let Some(bounds) = bounds {
-            grouped_ids.extend(group.members.iter().copied());
+
+        if let Some(bounds) = world_bounds_for(scene, id, bounds_for) {
             items.push(SelectionItem {
-                ids: group.members.clone(),
+                ids: vec![id],
                 bounds,
             });
         }
@@ -99,7 +111,26 @@ fn union_bounds(items: &[SelectionItem]) -> Option<Rect> {
 }
 
 pub fn selection_item_count(scene: &Scene, ids: &[ElementId]) -> usize {
-    selection_items(scene, ids).len()
+    if ids.is_empty() {
+        return 0;
+    }
+    let id_set: HashSet<ElementId> = ids.iter().copied().collect();
+    let mut visited = HashSet::with_capacity(id_set.len());
+    let mut count = 0usize;
+
+    for &id in ids {
+        if !scene.contains_element(id) || !visited.insert(id) {
+            continue;
+        }
+        if let Some(group) = scene.group_containing(id) {
+            if group.members.iter().all(|member| id_set.contains(member)) {
+                visited.extend(group.members.iter().copied());
+            }
+        }
+        count += 1;
+    }
+
+    count
 }
 
 /// Find an enclosing Frame for the given selection, if any.
@@ -115,9 +146,17 @@ pub fn find_enclosing_frame(scene: &Scene, ids: &[ElementId]) -> Option<Frame> {
 
     let selected_frames: Vec<Frame> = ids
         .iter()
-        .filter_map(|id| match scene.element_by_id(*id) {
-            Some(Element::Frame(f)) => Some(f.clone()),
-            _ => None,
+        .filter_map(|&id| {
+            scene
+                .with_element(id, |el, origin| match el {
+                    Element::Frame(f) => {
+                        let mut frame = f.clone();
+                        frame.offset(origin.x, origin.y);
+                        Some(frame)
+                    }
+                    _ => None,
+                })
+                .flatten()
         })
         .collect();
 
@@ -130,12 +169,13 @@ pub fn find_enclosing_frame(scene: &Scene, ids: &[ElementId]) -> Option<Frame> {
     let all_bounds = union_bounds(&items)?;
 
     let center = all_bounds.center();
+    let id_set: HashSet<ElementId> = ids.iter().copied().collect();
     let frames = scene.frames_ordered();
 
     frames
         .into_iter()
         .filter(|f| {
-            !ids.contains(&f.data.id)
+            !id_set.contains(&f.data.id)
                 && (f.bounds().contains_point(center) || f.bounds().contains_rect(&all_bounds))
         })
         .min_by(|a, b| {
@@ -171,17 +211,22 @@ pub fn elements_inside_frame(scene: &Scene, frame: &Frame) -> Vec<ElementId> {
 /// - 2 or more items are selected, OR
 /// - Exactly 1 item is selected, and it is a Frame that contains elements inside it.
 pub fn can_align_selection(scene: &Scene, ids: &[ElementId]) -> bool {
-    let items = selection_items(scene, ids);
-    if items.is_empty() {
+    if ids.is_empty() {
         return false;
     }
     if ids.len() == 1 {
-        if let Some(Element::Frame(frame)) = scene.element_by_id(ids[0]) {
-            return !elements_inside_frame(scene, &frame).is_empty();
-        }
-        return false;
+        return scene
+            .with_element(ids[0], |el, origin| match el {
+                Element::Frame(frame) => {
+                    let mut world_frame = frame.clone();
+                    world_frame.offset(origin.x, origin.y);
+                    !elements_inside_frame(scene, &world_frame).is_empty()
+                }
+                _ => false,
+            })
+            .unwrap_or(false);
     }
-    items.len() >= 2
+    selection_item_count(scene, ids) >= 2
 }
 
 pub fn align_selection(scene: &mut Scene, ids: &[ElementId], alignment: Alignment) {
@@ -208,7 +253,11 @@ pub fn align_selection(scene: &mut Scene, ids: &[ElementId], alignment: Alignmen
 
     let selected_frame_count = ids
         .iter()
-        .filter(|id| matches!(scene.element_by_id(**id), Some(Element::Frame(_))))
+        .filter(|&&id| {
+            scene
+                .with_element(id, |el, _| matches!(el, Element::Frame(_)))
+                .unwrap_or(false)
+        })
         .count();
 
     if selected_frame_count == 1 {
@@ -590,5 +639,35 @@ mod tests {
         align_selection(&mut scene, &[f1, f2], Alignment::Left);
         assert_eq!(scene.element_by_id(f1).unwrap().bounds().x, 100.0);
         assert_eq!(scene.element_by_id(f2).unwrap().bounds().x, 100.0);
+    }
+
+    #[test]
+    fn selection_item_count_handles_groups_partials_duplicates_and_missing_ids() {
+        let mut scene = Scene::new();
+        for i in 0..5 {
+            scene.add_element(rectangle(0, i as f64 * 1000.0, 0.0, 40.0, 20.0));
+        }
+        scene.create_group(&[1, 2]);
+        scene.create_group(&[3, 4]);
+
+        assert_eq!(selection_item_count(&scene, &[]), 0);
+        assert_eq!(selection_item_count(&scene, &[999]), 0);
+        assert_eq!(selection_item_count(&scene, &[5, 5]), 1);
+        // Complete group counts as 1 item (even with duplicate/missing ids).
+        assert_eq!(selection_item_count(&scene, &[1, 2]), 1);
+        assert_eq!(selection_item_count(&scene, &[2, 1, 1, 999]), 1);
+        // Partial group selection counts selected members individually.
+        assert_eq!(selection_item_count(&scene, &[1, 3]), 2);
+        // Two complete groups + one ungrouped element = 3 items.
+        assert_eq!(selection_item_count(&scene, &[1, 2, 3, 4, 5]), 3);
+        assert!(!can_align_selection(&scene, &[1, 2]));
+        assert!(can_align_selection(&scene, &[1, 2, 5]));
+
+        // Aligning across distant chunks translates bounds using chunk origins accurately.
+        align_selection(&mut scene, &[1, 2, 5], Alignment::Left);
+        // Group [1, 2] spans x=0..1040, element 5 was at x=4000 -> moves to x=0.
+        assert_eq!(scene.element_by_id(1).unwrap().bounds().x, 0.0);
+        assert_eq!(scene.element_by_id(2).unwrap().bounds().x, 1000.0);
+        assert_eq!(scene.element_by_id(5).unwrap().bounds().x, 0.0);
     }
 }

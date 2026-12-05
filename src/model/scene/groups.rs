@@ -20,13 +20,13 @@ impl Scene {
     pub fn ensure_group_ids(&mut self) {
         self.record_groups_before();
         let mut next = self.next_group_id.max(1);
-        let mut used = Vec::new();
+        let mut used = HashSet::with_capacity(self.groups.len());
         for group in &mut self.groups {
             if group.id == 0 || used.contains(&group.id) {
                 group.id = next;
                 next += 1;
             }
-            used.push(group.id);
+            used.insert(group.id);
             next = next.max(group.id.saturating_add(1));
         }
         self.next_group_id = next;
@@ -64,18 +64,43 @@ impl Scene {
         self.groups.iter().find(|g| g.members.contains(&id))
     }
 
+    /// Groups restricted to members present in `ids`, keeping only groups with
+    /// at least two selected members.
+    pub fn groups_for_ids(&self, ids: &[ElementId]) -> Vec<Group> {
+        if self.groups.is_empty() || ids.len() < 2 {
+            return Vec::new();
+        }
+        let id_set: HashSet<ElementId> = ids.iter().copied().collect();
+        self.groups
+            .iter()
+            .filter_map(|group| {
+                let members: Vec<ElementId> = group
+                    .members
+                    .iter()
+                    .copied()
+                    .filter(|member| id_set.contains(member))
+                    .collect();
+                (members.len() >= 2).then_some(Group {
+                    id: group.id,
+                    members,
+                })
+            })
+            .collect()
+    }
+
     /// Expand `ids` to full groups: every id belonging to a group brings all its members.
     pub fn expand_to_groups(&self, ids: &[ElementId]) -> Vec<ElementId> {
-        let mut out: Vec<ElementId> = Vec::new();
-        for id in ids {
-            if let Some(g) = self.group_containing(*id) {
-                for m in &g.members {
-                    if !out.contains(m) {
-                        out.push(*m);
+        let mut seen = HashSet::with_capacity(ids.len());
+        let mut out = Vec::with_capacity(ids.len());
+        for &id in ids {
+            if let Some(g) = self.group_containing(id) {
+                for &m in &g.members {
+                    if seen.insert(m) {
+                        out.push(m);
                     }
                 }
-            } else if !out.contains(id) {
-                out.push(*id);
+            } else if seen.insert(id) {
+                out.push(id);
             }
         }
         out
@@ -100,8 +125,9 @@ impl Scene {
         if members.len() < 2 {
             return;
         }
+        let member_set: HashSet<ElementId> = members.iter().copied().collect();
         self.groups
-            .retain(|g| !g.members.iter().any(|m| members.contains(m)));
+            .retain(|g| !g.members.iter().any(|m| member_set.contains(m)));
         let id = self.next_group_id;
         self.next_group_id += 1;
         self.groups.push(Group { id, members });
@@ -110,9 +136,10 @@ impl Scene {
     /// Remove every group containing any of `ids`, returning the affected member ids.
     pub fn remove_groups_containing(&mut self, ids: &[ElementId]) -> Vec<ElementId> {
         self.record_groups_before();
+        let id_set: HashSet<ElementId> = ids.iter().copied().collect();
         let mut removed = Vec::new();
         self.groups.retain(|g| {
-            let hit = ids.iter().any(|id| g.members.contains(id));
+            let hit = g.members.iter().any(|m| id_set.contains(m));
             if hit {
                 removed.extend(g.members.iter().copied());
             }

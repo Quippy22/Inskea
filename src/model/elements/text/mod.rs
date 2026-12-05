@@ -160,9 +160,13 @@ impl Text {
         let after_x = self.visual_bounds().x;
         let local_dx = before_x - after_x;
 
-        // Keep the element's horizontal anchor stable without changing its
-        // existing rotation transform.
-        self.data.world_point.offset(local_dx, 0.0);
+        // Keep the element's visual anchor stable in world space by rotating
+        // the local horizontal shift into the text's rotated frame.
+        let mut delta = Point::new(local_dx, 0.0);
+        if self.data.rotation != 0.0 {
+            delta.rotate_around(Point::new(0.0, 0.0), self.data.rotation);
+        }
+        self.data.world_point.offset(delta.x, delta.y);
     }
 
     /// Recompute the box after the font size changed externally (style panel).

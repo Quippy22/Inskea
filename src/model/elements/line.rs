@@ -90,19 +90,17 @@ impl Line {
         let Some(label) = self.data.embedded_text.as_ref() else {
             return self.shape();
         };
-        if label.wrapped.raw.is_empty()
-            || !super::embedded_text::should_render_label(label.font_size, zoom)
-        {
+        if label.wrapped.raw.is_empty() {
             return self.shape();
         }
-        let Some(layout) =
-            super::embedded_text::layout_line(&self.data, &self.points, self.line_style.curve_mode)
-        else {
+        let Some(layout) = super::embedded_text::layout_line_for_zoom(
+            &self.data,
+            &self.points,
+            self.line_style.curve_mode,
+            zoom,
+        ) else {
             return self.shape();
         };
-        if !super::embedded_text::should_render_label(layout.font_size, zoom) {
-            return self.shape();
-        }
         self.render_masked(&layout, show_label.then_some(label))
     }
 

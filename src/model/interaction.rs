@@ -1,6 +1,7 @@
 #[cfg(test)]
 use super::HitTest;
 use super::{Bounds, Element, ElementId, Point, Rect};
+use std::collections::HashSet;
 
 pub const HIT_MARGIN: f64 = 6.0;
 pub const CLICK_MARGIN: f64 = 12.0;
@@ -118,9 +119,13 @@ pub fn guide_bounds(element: &Element) -> Rect {
 
 /// Union of the boxes smart guides line up for a selection.
 pub fn guide_union_bounds(ids: &[ElementId], elements: &[Element]) -> Option<Rect> {
+    if ids.is_empty() {
+        return None;
+    }
+    let id_set: HashSet<ElementId> = ids.iter().copied().collect();
     elements
         .iter()
-        .filter(|el| ids.contains(&el.id()))
+        .filter(|el| id_set.contains(&el.id()))
         .map(guide_bounds)
         .reduce(|left, right| left.union(&right))
 }
@@ -180,9 +185,13 @@ fn envelope(corners: [Point; 4]) -> Rect {
 
 /// Return the axis-aligned bounds of the selected elements.
 pub fn combined_bounds(ids: &[ElementId], elements: &[Element]) -> Option<Rect> {
+    if ids.is_empty() {
+        return None;
+    }
+    let id_set: HashSet<ElementId> = ids.iter().copied().collect();
     elements
         .iter()
-        .filter(|el| ids.contains(&el.id()))
+        .filter(|el| id_set.contains(&el.id()))
         .map(layout_bounds)
         .reduce(|left, right| left.union(&right))
 }

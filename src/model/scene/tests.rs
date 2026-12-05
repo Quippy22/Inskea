@@ -1256,3 +1256,168 @@ fn zero_clone_scene_serialize_matches_materialized_elements_across_chunks() {
     let round_tripped: Scene = serde_json::from_str(&actual).unwrap();
     assert_eq!(round_tripped, scene);
 }
+
+#[test]
+fn seal_pending_adding_frame_records_order_only_for_existing_elements_and_round_trips() {
+    use crate::model::elements::frame::Frame;
+
+    let mut s = scene_with_three();
+    let original_elements = s.elements();
+
+    let frame = Frame::from_drag(
+        Point::new(0.0, 0.0),
+        Point::new(400.0, 300.0),
+        Color::default(),
+        false,
+    );
+    let frame_id = s.add_element(Element::Frame(frame));
+    let changes = s.seal_pending().expect("adding frame should seal changes");
+
+    // Existing elements (1, 2, 3) were only reordered, so their snapshots must be order-only.
+    for change in &changes.elements {
+        if change.id != frame_id {
+            assert!(
+                matches!(
+                    (&change.before, &change.after),
+                    (
+                        ElementSnapshot::Present { element: None, .. },
+                        ElementSnapshot::Present { element: None, .. }
+                    )
+                ),
+                "existing element {} should remain order-only: {:?}",
+                change.id,
+                change
+            );
+        }
+    }
+
+    assert_eq!(
+        s.elements().iter().map(Element::id).collect::<Vec<_>>(),
+        vec![frame_id, 1, 2, 3]
+    );
+
+    // Undo removes the frame and restores exact original elements and z-order.
+    s.apply_change_set(&changes, false);
+    assert_eq!(s.elements(), original_elements);
+
+    // Redo puts the frame back behind the original elements without corrupting them.
+    s.apply_change_set(&changes, true);
+    let redone = s.elements();
+    assert_eq!(
+        redone.iter().map(Element::id).collect::<Vec<_>>(),
+        vec![frame_id, 1, 2, 3]
+    );
+    assert_eq!(&redone[1..], original_elements.as_slice());
+}
+
+#[test]
+fn next_frame_number_handles_gaps_case_unicode_and_large_counts() {
+    use crate::model::elements::frame::{Frame, FrameOrientation, FramePreset};
+
+    let make_frame = |name: &str| {
+        Element::Frame(Frame {
+            data: ElementData::new(0),
+            name: name.to_string(),
+            preset: FramePreset::Freehand,
+            orientation: FrameOrientation::Portrait,
+            frame_order: 0,
+        })
+    };
+
+    let mut s = Scene::new();
+    assert_eq!(s.next_frame_number(), 1);
+
+    // Non-canonical names (leading zeros, unicode, sign) must not collide or panic.
+    s.add_element(make_frame("frame 1"));
+    s.add_element(make_frame("FRAME 3"));
+    s.add_element(make_frame("Frame 04"));
+    s.add_element(make_frame("Främe 5"));
+    // 4 frames exist -> starts at 5; "Främe 5" does not match "Frame 5" -> returns 5.
+    assert_eq!(s.next_frame_number(), 5);
+
+    // Adding "Frame 5" fills 5 so the next number skips to 6.
+    s.add_element(make_frame("Frame 5"));
+    // 5 frames exist -> starts at 6 -> unused.
+    assert_eq!(s.next_frame_number(), 6);
+
+    // Gap filling: 5 frames exist, if "Frame 7" is taken, next is 6; once 6 is taken, skips 7 -> 8.
+    s.add_element(make_frame("Frame 7"));
+    // Now 6 frames exist -> starts at 7 (taken) -> returns 8.
+    assert_eq!(s.next_frame_number(), 8);
+
+    // Large count: adding 400 unnamed frames assigns unique sequential names without quadratic blowup.
+    let mut big = Scene::new();
+    for expected in 1..=400u32 {
+        let id = big.add_element(make_frame(""));
+        let Some(Element::Frame(f)) = big.element_by_id(id) else {
+            panic!("expected frame");
+        };
+        assert_eq!(f.name, format!("Frame {expected}"));
+    }
+    assert_eq!(big.next_frame_number(), 401);
+}
+
+#[test]
+fn sync_all_connectors_skips_unchanged_and_updates_moved_or_orphaned() {
+    let mut s = Scene::new();
+    for x in [0.0, 2500.0] {
+        let mut rd = ElementData::new(0);
+        rd.world_point = Point::new(x, 0.0);
+        rd.width = 100.0;
+        rd.height = 100.0;
+        s.add_element(Element::Rectangle(Rectangle { data: rd }));
+    }
+    let p1 = connector::connection_points(&s.element_by_id(1).unwrap()).unwrap()[5];
+    let p2 = connector::connection_points(&s.element_by_id(2).unwrap()).unwrap()[3];
+
+    // Connector 3: already accurately pinned to shapes 1 and 2 across chunks.
+    let mut pinned = Connector::new(p1, p2, Color::new(Color::WHITE), ConnectorVariant::Direct);
+    pinned.start_binding = Some(ConnectionEnd::new(1, 5));
+    pinned.end_binding = Some(ConnectionEnd::new(2, 3));
+    let pinned_id = s.add_element(Element::Connector(pinned));
+
+    // Connector 4: bound to shape 1 (stale endpoint) and missing shape 999.
+    let mut stale = Connector::new(
+        Point::new(0.0, 0.0),
+        Point::new(50.0, 50.0),
+        Color::new(Color::WHITE),
+        ConnectorVariant::Direct,
+    );
+    stale.start_binding = Some(ConnectionEnd::new(1, 5));
+    stale.end_binding = Some(ConnectionEnd::new(999, 0));
+    let stale_id = s.add_element(Element::Connector(stale));
+
+    let pinned_rev_before = s.element_revision(pinned_id);
+    let stale_rev_before = s.element_revision(stale_id);
+
+    s.sync_all_connectors();
+
+    // Untouched connector must not be rewritten.
+    assert_eq!(s.element_revision(pinned_id), pinned_rev_before);
+    // Stale connector is repinned on start and detached on missing end.
+    assert_ne!(s.element_revision(stale_id), stale_rev_before);
+    let Some(Element::Connector(synced)) = s.element_by_id(stale_id) else {
+        panic!("expected connector");
+    };
+    assert_eq!(synced.points[0], p1);
+    assert_eq!(synced.start_binding, Some(ConnectionEnd::new(1, 5)));
+    assert_eq!(synced.end_binding, None);
+
+    // Multi-chunk doubly_bound_connectors translates stored coordinates back to world space.
+    let doubly = s.doubly_bound_connectors(&[1, 2]);
+    assert_eq!(doubly.len(), 1);
+    let Element::Connector(ref c) = doubly[0] else {
+        panic!("expected connector");
+    };
+    assert_eq!(c.data.id, pinned_id);
+    assert_eq!(c.points[0], p1);
+    assert_eq!(c.points[1], p2);
+
+    // Removing both shapes in one batch detaches both ends cleanly.
+    s.remove_elements(&[1, 2]);
+    let Some(Element::Connector(detached)) = s.element_by_id(pinned_id) else {
+        panic!("expected surviving connector");
+    };
+    assert_eq!(detached.start_binding, None);
+    assert_eq!(detached.end_binding, None);
+}

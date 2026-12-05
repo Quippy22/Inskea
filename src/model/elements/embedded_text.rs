@@ -1,4 +1,4 @@
-use crate::model::elements::path::{eval_cubic_bezier, segment_cubic_bezier};
+use crate::model::elements::path::{bounds_of_points, eval_cubic_bezier, segment_cubic_bezier};
 use crate::model::elements::text::{
     measure_text_width, EmbeddedText, FONT_FAMILY, FONT_STACK, TEXT_ASCENT_RATIO,
 };
@@ -90,6 +90,20 @@ pub fn layout_line(
     layout_path(data, &line_route(points, mode))
 }
 
+/// Lay out a line's embedded label only when its scaled font size is readable at `zoom`.
+pub fn layout_line_for_zoom(
+    data: &ElementData,
+    points: &[Point],
+    mode: CurveMode,
+    zoom: f64,
+) -> Option<EmbeddedTextLayout> {
+    let label = data.embedded_text.as_ref()?;
+    if label.wrapped.raw.is_empty() || !should_render_label(max_scaled_font_size(label), zoom) {
+        return None;
+    }
+    layout_path_for_zoom(data, &line_route(points, mode), zoom)
+}
+
 /// The route a line's label is laid along: the raw points for a straight line,
 /// a sampled polyline only when the curve mode needs one.
 fn line_route<'a>(points: &'a [Point], mode: CurveMode) -> std::borrow::Cow<'a, [Point]> {
@@ -152,19 +166,36 @@ fn layout_box_raw(
 
 pub fn layout_path(data: &ElementData, points: &[Point]) -> Option<EmbeddedTextLayout> {
     let label = data.embedded_text.as_ref()?;
-    layout_path_raw(label, label.wrapped.raw.as_str(), points)
+    layout_path_raw(label, label.wrapped.raw.as_str(), points, None)
+}
+
+/// Lay out a path's embedded label only when its scaled font size is readable at `zoom`.
+pub fn layout_path_for_zoom(
+    data: &ElementData,
+    points: &[Point],
+    zoom: f64,
+) -> Option<EmbeddedTextLayout> {
+    let label = data.embedded_text.as_ref()?;
+    if label.wrapped.raw.is_empty() {
+        return None;
+    }
+    layout_path_raw(label, label.wrapped.raw.as_str(), points, Some(zoom))
 }
 
 fn layout_path_raw(
     label: &EmbeddedText,
     raw: &str,
     points: &[Point],
+    lod_zoom: Option<f64>,
 ) -> Option<EmbeddedTextLayout> {
     if points.is_empty() {
         return None;
     }
     let route_length = polyline_length(points);
     let font_size = scaled_font_size(label, route_length, route_length);
+    if lod_zoom.is_some_and(|zoom| !should_render_label(font_size, zoom)) {
+        return None;
+    }
     let width = (route_length * 0.5).max(font_size * 2.0);
     let lines = wrap_text(raw, width, font_size);
     let height = lines.len().max(1) as f64 * font_size * 1.2;
@@ -228,8 +259,11 @@ pub fn layout_with_text(element: &Element, text: &str) -> Option<EmbeddedTextLay
             label,
             text,
             &line_route(&line.points, line.line_style.curve_mode),
+            None,
         ),
-        Element::Connector(connector) => layout_path_raw(label, text, &connector.route_points()),
+        Element::Connector(connector) => {
+            layout_path_raw(label, text, &connector.route_points(), None)
+        }
         _ => None,
     }
 }
@@ -284,10 +318,16 @@ fn wrap_line(line: &str, max_width: f64, font_size: f64) -> Vec<String> {
     result
 }
 
+const MAX_FONT_SCALE: f64 = 4.0;
+
 fn scaled_font_size(label: &EmbeddedText, width: f64, height: f64) -> f64 {
     let sx = width.abs() / label.reference_width.max(1.0);
     let sy = height.abs() / label.reference_height.max(1.0);
-    (label.font_size * sx.min(sy).clamp(0.2, 4.0)).max(MIN_EMBEDDED_FONT_SIZE)
+    (label.font_size * sx.min(sy).clamp(0.2, MAX_FONT_SCALE)).max(MIN_EMBEDDED_FONT_SIZE)
+}
+
+fn max_scaled_font_size(label: &EmbeddedText) -> f64 {
+    (label.font_size * MAX_FONT_SCALE).max(MIN_EMBEDDED_FONT_SIZE)
 }
 
 fn sample_path(points: &[Point], mode: CurveMode) -> Vec<Point> {
@@ -332,31 +372,6 @@ fn point_at_distance(points: &[Point], distance: f64) -> Option<Point> {
         remaining -= length;
     }
     points.last().copied()
-}
-
-fn bounds_of_points(points: &[Point]) -> Rect {
-    let (min_x, max_x, min_y, max_y) = points.iter().fold(
-        (
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ),
-        |(min_x, max_x, min_y, max_y), point| {
-            (
-                min_x.min(point.x),
-                max_x.max(point.x),
-                min_y.min(point.y),
-                max_y.max(point.y),
-            )
-        },
-    );
-    Rect::new(
-        min_x,
-        min_y,
-        (max_x - min_x).max(1.0),
-        (max_y - min_y).max(1.0),
-    )
 }
 
 pub fn mask_id(data: &ElementData) -> String {
@@ -512,5 +527,30 @@ mod tests {
             layout.font_size,
             FONT_FAMILY
         ) <= layout.width));
+    }
+
+    #[test]
+    fn path_label_lod_uses_scaled_font_size() {
+        // Base font_size is 12px created on a 100px line, then stretched to 400px (4x => 48px).
+        // At zoom = 0.5, base 12 * 0.5 = 6.0 (< 8.5), but scaled 48 * 0.5 = 24.0 (>= 8.5).
+        let mut stretched = ElementData::new(1);
+        let mut label = EmbeddedText::new(Color::new(Color::WHITE), 12.0, 100.0, 100.0);
+        label.set_content("stretched");
+        stretched.embedded_text = Some(label);
+        let long_pts = [Point::new(0.0, 0.0), Point::new(400.0, 0.0)];
+
+        let layout = layout_line_for_zoom(&stretched, &long_pts, CurveMode::Straight, 0.5)
+            .expect("scaled-up label should not be prematurely hidden by base font_size");
+        assert!((layout.font_size - 48.0).abs() < 1e-6);
+
+        // Conversely, a label shrunk down to 0.25x (24 -> 6px) must be hidden at zoom = 0.5
+        // (6 * 0.5 = 3.0 < 8.5), even though base 24 * 0.5 = 12.0 >= 8.5.
+        let mut shrunk = ElementData::new(2);
+        let mut label = EmbeddedText::new(Color::new(Color::WHITE), 24.0, 400.0, 400.0);
+        label.set_content("shrunk");
+        shrunk.embedded_text = Some(label);
+        let short_pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0)];
+
+        assert!(layout_line_for_zoom(&shrunk, &short_pts, CurveMode::Straight, 0.5).is_none());
     }
 }

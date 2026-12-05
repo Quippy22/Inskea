@@ -315,3 +315,55 @@ fn text_uses_simplified_lod_only_when_zoomed_out_below_readable_height() {
     assert!(!Text::is_culled_lod(16.0, 0.25));
     assert!(Text::is_culled_lod(16.0, 0.12));
 }
+
+#[test]
+fn rotated_set_alignment_keeps_world_visual_corners_anchored() {
+    use crate::model::interaction::guide_corners;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+
+    for angle in [FRAC_PI_2, FRAC_PI_4, -FRAC_PI_4, std::f64::consts::PI] {
+        let mut t = text_elem("aa bb cc", 70.0, 20.0);
+        t.data.world_point = Point::new(120.0, 80.0);
+        t.recalc();
+        t.data.rotation = angle;
+
+        let baseline = guide_corners(&Element::Text(t.clone()));
+
+        for align in [
+            TextAlign::Center,
+            TextAlign::Right,
+            TextAlign::Left,
+            TextAlign::Right,
+            TextAlign::Center,
+        ] {
+            t.set_alignment(align);
+            let after = guide_corners(&Element::Text(t.clone()));
+            for (expected, actual) in baseline.iter().zip(after.iter()) {
+                assert!(
+                    (expected.x - actual.x).abs() < 1e-9 && (expected.y - actual.y).abs() < 1e-9,
+                    "angle={angle}, align={align:?}: expected {expected:?}, got {actual:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn metrics_cache_caps_outer_size_buckets() {
+    use super::metrics::{metrics_cache_bucket_count, METRICS_BUCKET_LIMIT};
+
+    invalidate_metrics_cache();
+    assert_eq!(metrics_cache_bucket_count(), 0);
+
+    for i in 0..(METRICS_BUCKET_LIMIT + 40) {
+        let fs = 12.0 + i as f64 * 0.137;
+        let expected = 5.0 * fs * 0.55;
+        let measured = measure_text_width("hello", fs, FONT_FAMILY);
+        assert!((measured - expected).abs() < 1e-9);
+        assert!(
+            metrics_cache_bucket_count() <= METRICS_BUCKET_LIMIT,
+            "bucket count exceeded limit at iteration {i}: {}",
+            metrics_cache_bucket_count()
+        );
+    }
+}

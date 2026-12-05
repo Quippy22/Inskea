@@ -238,40 +238,60 @@ impl Render for Connector {
         &self,
         layout: &super::embedded_text::EmbeddedTextLayout,
     ) -> leptos::View {
-        self.render_masked(layout, None)
+        let route = self.needs_route_for_shape().then(|| self.route_cow());
+        self.render_masked_with_route(route.as_deref(), layout, None)
     }
 }
 
 impl Connector {
+    fn needs_route_for_shape(&self) -> bool {
+        self.variant == ConnectorVariant::Straight
+            || self.line_style.has_start_arrowhead
+            || self.line_style.has_end_arrowhead
+    }
+
     fn render_inner(&self, show_label: bool, zoom: f64) -> leptos::View {
-        let Some(label) = self.data.embedded_text.as_ref() else {
-            return self.shape();
-        };
-        if label.wrapped.raw.is_empty()
-            || !super::embedded_text::should_render_label(label.font_size, zoom)
-        {
-            return self.shape();
+        let label = self
+            .data
+            .embedded_text
+            .as_ref()
+            .filter(|label| !label.wrapped.raw.is_empty());
+        if label.is_none() && !self.needs_route_for_shape() {
+            return self.shape_with_route(None);
         }
-        let route = self.route_points();
-        let Some(layout) = super::embedded_text::layout_path(&self.data, &route) else {
-            return self.shape();
-        };
-        if !super::embedded_text::should_render_label(layout.font_size, zoom) {
-            return self.shape();
+        let route = self.route_cow();
+        if let Some(label) = label {
+            if let Some(layout) =
+                super::embedded_text::layout_path_for_zoom(&self.data, &route, zoom)
+            {
+                return self.render_masked_with_route(
+                    Some(&route),
+                    &layout,
+                    show_label.then_some(label),
+                );
+            }
         }
-        self.render_masked(&layout, show_label.then_some(label))
+        self.shape_with_route(Some(&route))
     }
 
     /// The bare route and arrowheads, with no label gap.
-    fn shape(&self) -> leptos::View {
+    fn shape_with_route(&self, route: Option<&[Point]>) -> leptos::View {
         let sw = self.data.style.stroke_width;
         let stroke = self.data.style.stroke_color.to_hex();
         let dash = self.data.style.stroke_style.stroke_dasharray();
         let linejoin = self.data.style.edge_style.stroke_linejoin();
         let linecap = self.data.style.edge_style.stroke_linecap();
-        let d = self.path_d();
+        let d = self.path_d_for_route(route);
         let opacity = self.data.style.opacity;
-        let (start_arrow, end_arrow) = self.arrowheads(sw);
+        let (start_arrow, end_arrow) =
+            if self.line_style.has_start_arrowhead || self.line_style.has_end_arrowhead {
+                match route {
+                    Some(route) => self.arrowheads_for_route(route, sw),
+                    None => self.arrowheads(sw),
+                }
+            } else {
+                (None, None)
+            };
 
         leptos::view! {
             <g
@@ -294,13 +314,14 @@ impl Connector {
 
     /// The route with `layout`'s gap cut out, plus the glyphs when `label` is
     /// given.
-    fn render_masked(
+    fn render_masked_with_route(
         &self,
+        route: Option<&[Point]>,
         layout: &super::embedded_text::EmbeddedTextLayout,
         label: Option<&super::text::EmbeddedText>,
     ) -> leptos::View {
         let mask_id = super::embedded_text::mask_id(&self.data);
-        let masked = super::embedded_text::mask_path(self.shape(), layout, mask_id);
+        let masked = super::embedded_text::mask_path(self.shape_with_route(route), layout, mask_id);
         let text = label.map(|label| {
             super::embedded_text::render_label(label, layout, self.data.style.opacity)
         });
@@ -358,9 +379,9 @@ impl Rotate for Connector {
 
 impl Resize for Connector {
     fn resize(&mut self, ctx: &ResizeContext) {
-        let orig = match ctx.orig {
-            Element::Connector(connector) => connector.points.to_vec(),
-            _ => self.points.to_vec(),
+        let orig: std::borrow::Cow<'_, [Point]> = match ctx.orig {
+            Element::Connector(connector) => std::borrow::Cow::Borrowed(&connector.points),
+            _ => std::borrow::Cow::Owned(self.points.to_vec()),
         };
         scale_points(&mut self.points, ctx, &orig);
         let last = self.points.len().saturating_sub(1);
