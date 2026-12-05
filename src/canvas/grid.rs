@@ -10,11 +10,13 @@ pub fn grid_overlay(
 ) -> impl Fn() -> View {
     // Memoize world_per_px so pure viewport pans do not rebuild the grid SVG DOM.
     let wpx = create_memo(move |_| viewport.with(|vp| vp.world_per_px()));
+    // Memoize only grid/center/theme fields so unrelated settings edits do not rebuild the grid SVG.
+    let grid_cfg = create_memo(move |_| {
+        settings.with(|s| (s.grid_style, s.grid_size, s.center_style, s.theme))
+    });
     move || {
-        let settings_state = settings.get();
-        let gs = settings_state.grid_style;
-        let sz = settings_state.grid_size.px();
-        let theme = settings_state.theme;
+        let (gs, grid_size, center_style, theme) = grid_cfg.get();
+        let sz = grid_size.px();
         let half = sz / 2.0;
         let grid_color = theme.grid();
 
@@ -79,7 +81,7 @@ pub fn grid_overlay(
         // The marker lives in world coordinates, so undo the viewport zoom to
         // keep its arms and dot the same size on screen at every zoom level.
         let center_scale = move || format!("scale({})", wpx.get());
-        let center = match settings_state.center_style {
+        let center = match center_style {
             CenterStyle::Crosshair => view! {
                 <g class:hidden=hidden transform=center_scale>
                     <path d="M-12,0 L12,0 M0,-12 L0,12" stroke=theme.accent() stroke-width="2" />

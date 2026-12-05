@@ -90,16 +90,18 @@ pub fn App() -> impl IntoView {
         crate::storage::save_panel_zones(tz, sz, tb);
     });
 
+    let panel_zones =
+        create_memo(move |_| settings.with(|s| (s.tools_zone, s.shapes_zone, s.toolbar_zone)));
     create_effect(move |_| {
-        let s = settings.get();
-        if tools_zone.get_untracked() != s.tools_zone {
-            tools_zone.set(s.tools_zone);
+        let (tz, sz, tb) = panel_zones.get();
+        if tools_zone.get_untracked() != tz {
+            tools_zone.set(tz);
         }
-        if shapes_zone.get_untracked() != s.shapes_zone {
-            shapes_zone.set(s.shapes_zone);
+        if shapes_zone.get_untracked() != sz {
+            shapes_zone.set(sz);
         }
-        if toolbar_zone.get_untracked() != s.toolbar_zone {
-            toolbar_zone.set(s.toolbar_zone);
+        if toolbar_zone.get_untracked() != tb {
+            toolbar_zone.set(tb);
         }
     });
 
@@ -221,25 +223,6 @@ pub fn App() -> impl IntoView {
         push_snapshot: push_snapshot.clone(),
     };
 
-    paste_drop::register_file_drop(
-        is_tauri,
-        doc.clone(),
-        image_import.clone(),
-        chart_import.clone(),
-        push_snapshot.clone(),
-    );
-    paste_drop::register_paste(
-        doc.clone(),
-        image_import.clone(),
-        chart_import.clone(),
-        viewport,
-        cursor_world,
-        canvas_mode,
-        default_style,
-        clipboard,
-        push_snapshot.clone(),
-    );
-
     // ── Unsaved-changes confirmation guard ───────────────────────────────
     let pending_action = create_rw_signal::<Option<PendingAction>>(None);
     let request_action: RequestAction = {
@@ -302,13 +285,37 @@ pub fn App() -> impl IntoView {
     let snippet_open = catalogue.pending;
     let read_mode_index = frames.read_mode_index;
     let modal_open = Signal::derive(move || {
-        pending_action.get().is_some()
+        pending_action.with(Option::is_some)
             || theme_open.get()
-            || snippet_open.get().is_some()
+            || snippet_open.with(Option::is_some)
             || read_mode_index.get().is_some()
             || whats_new_open.get()
             || main_menu_open.get()
     });
+
+    paste_drop::register_file_drop(
+        is_tauri,
+        doc.clone(),
+        image_import.clone(),
+        chart_import.clone(),
+        modal_open,
+        shortcuts_open,
+        push_snapshot.clone(),
+    );
+    paste_drop::register_paste(
+        doc.clone(),
+        image_import.clone(),
+        chart_import.clone(),
+        viewport,
+        cursor_world,
+        canvas_mode,
+        default_style,
+        clipboard,
+        modal_open,
+        shortcuts_open,
+        push_snapshot.clone(),
+    );
+
     {
         let catalogue_escape = catalogue.clone();
         let frames_escape = frames.clone();
@@ -317,7 +324,7 @@ pub fn App() -> impl IntoView {
             if ev.key() != "Escape" {
                 return;
             }
-            if pending_action.get_untracked().is_some() {
+            if pending_action.with_untracked(Option::is_some) {
                 ev.prevent_default();
                 dialog_cancel.call(());
             } else if shortcuts_open.get_untracked() {
@@ -329,7 +336,7 @@ pub fn App() -> impl IntoView {
             } else if theme_open.get_untracked() {
                 ev.prevent_default();
                 theme_open.set(false);
-            } else if main_menu_pending_delete.get_untracked().is_some() {
+            } else if main_menu_pending_delete.with_untracked(Option::is_some) {
                 ev.prevent_default();
                 main_menu_pending_delete.set(None);
             } else if main_menu_escape.dismiss_card_menu() {
@@ -340,16 +347,19 @@ pub fn App() -> impl IntoView {
             } else if main_menu_open.get_untracked() {
                 ev.prevent_default();
                 main_menu_escape.close_menu();
-            } else if catalogue_escape.pending.get_untracked().is_some() {
+            } else if catalogue_escape.pending.with_untracked(Option::is_some) {
                 ev.prevent_default();
                 catalogue_escape.cancel_save();
-            } else if catalogue_escape.menu.get_untracked().is_some() {
+            } else if catalogue_escape.menu.with_untracked(Option::is_some) {
                 ev.prevent_default();
                 catalogue_escape.menu.set(None);
-            } else if frames_escape.menu.get_untracked().is_some() {
+            } else if frames_escape.menu.with_untracked(Option::is_some) {
                 ev.prevent_default();
                 frames_escape.menu.set(None);
-            } else if catalogue_escape.selection_menu.get_untracked().is_some() {
+            } else if catalogue_escape
+                .selection_menu
+                .with_untracked(Option::is_some)
+            {
                 ev.prevent_default();
                 catalogue_escape.selection_menu.set(None);
             }
@@ -379,7 +389,7 @@ pub fn App() -> impl IntoView {
         clipboard,
         shortcuts_open,
         modal_open,
-        unsaved_open: Signal::derive(move || pending_action.get().is_some()),
+        unsaved_open: Signal::derive(move || pending_action.with(Option::is_some)),
         push_snapshot: push_snapshot.clone(),
         do_undo: Rc::new(do_undo),
         do_redo: Rc::new(do_redo),
@@ -389,9 +399,14 @@ pub fn App() -> impl IntoView {
     // so Ctrl+N finishes with the overlay visible again).
     {
         let show_welcome = doc.show_welcome;
-        let _ = window_event_listener(leptos::ev::pointerdown, move |_| show_welcome.set(false));
-        let _ = window_event_listener(leptos::ev::keydown, move |_| show_welcome.set(false));
-        let _ = window_event_listener(leptos::ev::wheel, move |_| show_welcome.set(false));
+        let dismiss_welcome = move || {
+            if show_welcome.get_untracked() {
+                show_welcome.set(false);
+            }
+        };
+        let _ = window_event_listener(leptos::ev::pointerdown, move |_| dismiss_welcome());
+        let _ = window_event_listener(leptos::ev::keydown, move |_| dismiss_welcome());
+        let _ = window_event_listener(leptos::ev::wheel, move |_| dismiss_welcome());
     }
 
     register_hotkeys(ctx);
@@ -407,7 +422,7 @@ pub fn App() -> impl IntoView {
         toolbar_zone,
         main_menu_open,
     );
-    lifecycle::register_autosave(is_tauri, doc.clone(), settings);
+    lifecycle::register_autosave(is_tauri, doc.clone(), settings, initialized);
 
     create_effect(move |_| {
         let is_arrow = matches!(selected_tool.get(), Tool::Arrow);
@@ -416,15 +431,17 @@ pub fn App() -> impl IntoView {
 
     // Close the chart data editor if its target chart was deleted or deselected.
     create_effect(move |_| {
-        let sel = selected_ids.get();
-        if let Some(edit_id) = chart_editing_id.get() {
-            let exists = scene.with(|s| {
+        let Some(edit_id) = chart_editing_id.get() else {
+            return;
+        };
+        let still_selected = selected_ids.with(|sel| sel.contains(&edit_id));
+        let exists = still_selected
+            && scene.with(|s| {
                 s.with_element(edit_id, |el, _| matches!(el, Element::Chart(_)))
                     .unwrap_or(false)
             });
-            if !exists || !sel.contains(&edit_id) {
-                chart_editing_id.set(None);
-            }
+        if !exists {
+            chart_editing_id.set(None);
         }
     });
 
@@ -434,11 +451,14 @@ pub fn App() -> impl IntoView {
             return false;
         }
         let mode = canvas_mode.get();
-        (mode == CanvasMode::Select && !selected_ids.get().is_empty()) || mode == CanvasMode::Draw
+        (mode == CanvasMode::Select && !selected_ids.with(Vec::is_empty))
+            || mode == CanvasMode::Draw
     });
 
+    let app_theme = create_memo(move |_| settings.with(|s| s.theme));
+
     view! {
-        <div class="w-screen h-screen bg-bg text-fg" data-theme=move || settings.get().theme.attr()>
+        <div class="w-screen h-screen bg-bg text-fg" data-theme=move || app_theme.get().attr()>
             <Canvas
                 inputs=crate::canvas::CanvasInputs {
                     selected_ids,
@@ -460,7 +480,6 @@ pub fn App() -> impl IntoView {
                     default_chart_style,
                     default_frame_style,
                     chart_editing_id,
-                    theme_open,
                     modal_open,
                     on_context_menu: on_canvas_menu,
                     pending_placement,

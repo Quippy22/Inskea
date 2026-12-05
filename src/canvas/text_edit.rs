@@ -32,15 +32,49 @@ fn embedded_edit_layout(
     crate::model::elements::embedded_text::layout_with_text(element, text)
 }
 
+/// Convert a JavaScript UTF-16 code-unit offset into a valid UTF-8 byte index
+/// within `text`. Clamps out-of-bounds offsets to `text.len()` and snaps
+/// offsets that split a UTF-16 surrogate pair forward to the next character
+/// boundary.
+fn utf16_to_utf8_offset(text: &str, utf16_offset: usize) -> usize {
+    let mut utf16_pos = 0;
+    for (byte_idx, ch) in text.char_indices() {
+        if utf16_pos >= utf16_offset {
+            return byte_idx;
+        }
+        utf16_pos += ch.len_utf16();
+    }
+    text.len()
+}
+
+/// Replace the UTF-16 selection range `[start_utf16, end_utf16)` in `text`
+/// with a `'\t'` character and return the updated string together with the new
+/// UTF-16 caret offset immediately after the inserted tab.
+fn insert_tab_at_utf16_range(text: &str, start_utf16: usize, end_utf16: usize) -> (String, usize) {
+    let (sel_start, sel_end) = if start_utf16 <= end_utf16 {
+        (start_utf16, end_utf16)
+    } else {
+        (end_utf16, start_utf16)
+    };
+    let start_byte = utf16_to_utf8_offset(text, sel_start);
+    let end_byte = utf16_to_utf8_offset(text, sel_end);
+    let mut out = String::with_capacity(text.len() - (end_byte - start_byte) + 1);
+    out.push_str(&text[..start_byte]);
+    out.push('\t');
+    out.push_str(&text[end_byte..]);
+    let next_utf16 = text[..start_byte].encode_utf16().count() + 1;
+    (out, next_utf16)
+}
+
 /// Focus the textarea and place the caret at the end of its content, once it
 /// exists in the DOM. The textarea is inserted reactively after an edit opens,
 /// so the first attempt happens on the next animation frame; if the element is
 /// not mounted yet, it retries on subsequent frames.
 pub fn focus_textarea(textarea_ref: NodeRef<leptos::html::Textarea>) {
     fn try_focus(textarea_ref: NodeRef<leptos::html::Textarea>, mut attempts: u32) {
-        if let Some(ta) = textarea_ref.get() {
+        if let Some(ta) = textarea_ref.get_untracked() {
             let _ = ta.focus();
-            let len = ta.value().len() as u32;
+            let len = ta.value().encode_utf16().count() as u32;
             let _ = ta.set_selection_start(Some(len));
             let _ = ta.set_selection_end(Some(len));
         } else if attempts < 10 {
@@ -74,18 +108,28 @@ pub fn guide_textarea(
     viewport: RwSignal<Viewport>,
     screen_size: RwSignal<Point>,
 ) {
-    let Some(id) = editing_id.get() else { return };
-    let Some(ta) = textarea_ref.get() else { return };
+    let Some(id) = editing_id.get_untracked() else {
+        return;
+    };
+    let Some(ta) = textarea_ref.get_untracked() else {
+        return;
+    };
     let raw: &web_sys::HtmlTextAreaElement = &ta;
-    if editing_embedded.get() {
+    if editing_embedded.get_untracked() {
         let text = edit_text.get_untracked();
-        let layout = scene.with(|s| {
-            s.element_by_id(id)
-                .and_then(|element| embedded_edit_layout(&element, &text))
+        let layout = scene.with_untracked(|s| {
+            s.with_element(id, |element, origin| {
+                embedded_edit_layout(element, &text).map(|mut layout| {
+                    layout.center.x += origin.x;
+                    layout.center.y += origin.y;
+                    layout
+                })
+            })
+            .flatten()
         });
         let Some(layout) = layout else { return };
-        let ss = screen_size.get();
-        let vp = viewport.get();
+        let ss = screen_size.get_untracked();
+        let vp = viewport.get_untracked();
         let screen_center = vp.world_to_screen(layout.center, ss);
         let zoom = vp.zoom;
         let font_size = layout.font_size;
@@ -127,23 +171,41 @@ pub fn guide_textarea(
         }
         return;
     }
-    let Some(text) = scene.with(|s| s.element_by_id(id)) else {
-        return;
-    };
-    let Element::Text(text_elem) = text else {
+    let Some((vp_world, width, height, rotation, font_size, fill, sized)) =
+        scene.with_untracked(|s| {
+            s.with_element(id, |element, origin| {
+                let Element::Text(text_elem) = element else {
+                    return None;
+                };
+                let hard_lines = text_elem.wrapped.raw.split('\n').count();
+                let was_soft_wrapped = text_elem.wrapped.lines.len() > hard_lines;
+                Some((
+                    Point::new(
+                        text_elem.data.world_point.x + origin.x,
+                        text_elem.data.world_point.y + origin.y,
+                    ),
+                    text_elem.data.width,
+                    text_elem.data.height,
+                    text_elem.data.rotation,
+                    text_elem.data.style.font_size.max(MIN_FONT_SIZE),
+                    text_elem.data.style.stroke_color.to_hex(),
+                    was_soft_wrapped && text_elem.data.width > 0.0,
+                ))
+            })
+            .flatten()
+        })
+    else {
         return;
     };
 
-    let ss = screen_size.get();
+    let ss = screen_size.get_untracked();
     let band_left = EDIT_PAD;
     let band_right = (ss.x - EDIT_PAD).max(band_left);
     let column = (band_right - band_left).max(1.0);
-    let vp_world = text_elem.data.world_point;
-    let zoom = viewport.get().zoom;
-    let sx = (vp_world.x - viewport.get().offset_x) * zoom + ss.x / 2.0;
-    let sy = (vp_world.y - viewport.get().offset_y) * zoom + ss.y / 2.0;
-    let font_size = text_elem.data.style.font_size.max(MIN_FONT_SIZE);
-    let fill = text_elem.data.style.stroke_color.to_hex();
+    let vp = viewport.get_untracked();
+    let zoom = vp.zoom;
+    let sx = (vp_world.x - vp.offset_x) * zoom + ss.x / 2.0;
+    let sy = (vp_world.y - vp.offset_y) * zoom + ss.y / 2.0;
 
     let sty = raw.style();
     let _ = sty.set_property("left", &format!("{sx}px"));
@@ -154,13 +216,10 @@ pub fn guide_textarea(
     let _ = sty.set_property("font-size", &format!("{}px", font_size * zoom));
     let _ = sty.set_property("color", &fill);
 
-    let hard_lines = text_elem.wrapped.raw.split('\n').count();
-    let was_soft_wrapped = text_elem.wrapped.lines.len() > hard_lines;
-    let sized = was_soft_wrapped && text_elem.data.width > 0.0;
     if sized {
         // Resized box: wrap at its chosen width, no panning.
         let _ = sty.set_property("white-space", "pre-wrap");
-        let _ = sty.set_property("width", &format!("{}px", text_elem.data.width * zoom));
+        let _ = sty.set_property("width", &format!("{}px", width * zoom));
     } else {
         // Measure the real rendered width of the current line (as the browser
         // lays it out), so the follow/wrap thresholds match the pixels the
@@ -204,9 +263,9 @@ pub fn guide_textarea(
 
     // Keep a rotated textarea pivoting on the same centre as the SVG text.
     if let Some((deg, ox, oy)) = rotation_css(
-        text_elem.data.rotation,
-        text_elem.data.width,
-        text_elem.data.height,
+        rotation,
+        width,
+        height,
         zoom,
         EDIT_BASELINE_SHIFT * font_size * zoom,
     ) {
@@ -268,7 +327,7 @@ fn pan_and_reposition(
     }
     let step = dx * PAN_SMOOTHING;
     viewport.update(|vp| vp.offset_x += step / vp.zoom);
-    let new_sx = (vp_world.x - viewport.get().offset_x) * zoom + screen_w / 2.0;
+    let new_sx = (vp_world.x - viewport.get_untracked().offset_x) * zoom + screen_w / 2.0;
     let _ = sty.set_property("left", &format!("{new_sx}px"));
 }
 
@@ -286,23 +345,24 @@ pub fn make_commit_edit(
     let editing_new = text_edit.editing_new;
     let edit_text = text_edit.edit_text;
     Rc::new(move || {
-        if let Some(id) = editing_id.get() {
-            let text = edit_text.get();
+        if let Some(id) = editing_id.get_untracked() {
+            let text = edit_text.get_untracked();
             let embedded = editing_embedded.get_untracked();
             let is_new = editing_new.get_untracked();
             // Editing existing content is an undoable action; the journal
             // entry for a freshly created text was already opened when it was
             // made.
-            let edited = scene.with_untracked(|s| match s.element_by_id(id) {
-                Some(element) if embedded => {
-                    element.data().embedded_text.as_ref().is_some_and(|label| {
-                        !label.wrapped.raw.is_empty() && label.wrapped.raw.as_str() != text
-                    })
-                }
-                Some(Element::Text(t)) => {
-                    !t.wrapped.raw.is_empty() && t.wrapped.raw.as_str() != text
-                }
-                _ => false,
+            let edited = scene.with_untracked(|s| {
+                s.with_element(id, |element, _| match element {
+                    element if embedded => {
+                        element.data().embedded_text.as_ref().is_some_and(|label| {
+                            !label.wrapped.raw.is_empty() && label.wrapped.raw.as_str() != text
+                        })
+                    }
+                    Element::Text(t) => !t.wrapped.raw.is_empty() && t.wrapped.raw.as_str() != text,
+                    _ => false,
+                })
+                .unwrap_or(false)
             });
             if edited || (embedded && is_new && !text.is_empty()) {
                 push_snapshot();
@@ -358,10 +418,12 @@ pub fn make_commit_edit(
                 // creation journal entry to nothing.
                 discard_snapshot();
             }
-            editing_id.set(None);
-            editing_embedded.set(false);
-            editing_new.set(false);
-            edit_text.set(String::new());
+            batch(move || {
+                editing_id.set(None);
+                editing_embedded.set(false);
+                editing_new.set(false);
+                edit_text.set(String::new());
+            });
 
             if is_new && !text.is_empty() && settings.get_untracked().auto_return_to_pan {
                 canvas_mode.set(CanvasMode::Pan);
@@ -395,43 +457,48 @@ pub fn text_edit_overlay(
         let edit_value = edit_text.get_untracked();
         let (world_point, width, height, rotation, font_size, fill, align, keep_width) = scene
             .with_untracked(|s| {
-                let element = s.element_by_id(id)?;
-                if embedded {
-                    let layout = embedded_edit_layout(&element, &edit_value)?;
-                    let color = element
-                        .data()
-                        .embedded_text
-                        .as_ref()
-                        .map_or(element.data().style.stroke_color, |label| label.color);
-                    Some((
-                        Point::new(
-                            layout.center.x - layout.width / 2.0,
-                            layout.center.y - layout.height / 2.0,
-                        ),
-                        layout.width,
-                        layout.height,
-                        layout.rotation,
-                        layout.font_size,
-                        color.to_hex(),
-                        crate::model::TextAlign::Center,
-                        true,
-                    ))
-                } else if let Element::Text(text) = element {
-                    let hard_lines = text.wrapped.raw.split('\n').count();
-                    let was_soft_wrapped = text.wrapped.lines.len() > hard_lines;
-                    Some((
-                        text.data.world_point,
-                        text.data.width,
-                        text.data.height,
-                        text.data.rotation,
-                        text.data.style.font_size.max(MIN_FONT_SIZE),
-                        text.data.style.stroke_color.to_hex(),
-                        text.align,
-                        was_soft_wrapped && text.data.width > 0.0,
-                    ))
-                } else {
-                    None
-                }
+                s.with_element(id, |element, origin| {
+                    if embedded {
+                        let layout = embedded_edit_layout(element, &edit_value)?;
+                        let color = element
+                            .data()
+                            .embedded_text
+                            .as_ref()
+                            .map_or(element.data().style.stroke_color, |label| label.color);
+                        Some((
+                            Point::new(
+                                layout.center.x + origin.x - layout.width / 2.0,
+                                layout.center.y + origin.y - layout.height / 2.0,
+                            ),
+                            layout.width,
+                            layout.height,
+                            layout.rotation,
+                            layout.font_size,
+                            color.to_hex(),
+                            crate::model::TextAlign::Center,
+                            true,
+                        ))
+                    } else if let Element::Text(text) = element {
+                        let hard_lines = text.wrapped.raw.split('\n').count();
+                        let was_soft_wrapped = text.wrapped.lines.len() > hard_lines;
+                        Some((
+                            Point::new(
+                                text.data.world_point.x + origin.x,
+                                text.data.world_point.y + origin.y,
+                            ),
+                            text.data.width,
+                            text.data.height,
+                            text.data.rotation,
+                            text.data.style.font_size.max(MIN_FONT_SIZE),
+                            text.data.style.stroke_color.to_hex(),
+                            text.align,
+                            was_soft_wrapped && text.data.width > 0.0,
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .flatten()
             })?;
         let vp = viewport.get_untracked();
         let ss = screen_size.get_untracked();
@@ -474,7 +541,7 @@ pub fn text_edit_overlay(
                         let ta2 = ta.clone();
                         leptos::leptos_dom::helpers::set_timeout(
                             move || {
-                                let len = ta2.value().len() as u32;
+                                let len = ta2.value().encode_utf16().count() as u32;
                                 let _ = ta2.set_selection_start(Some(len));
                                 let _ = ta2.set_selection_end(Some(len));
                             },
@@ -509,7 +576,7 @@ pub fn text_edit_overlay(
                         edit_text.set(event_target_value(&ev));
                     }
                     on:blur=move |_| {
-                        if editing_id.get() == Some(blur_id) {
+                        if editing_id.get_untracked() == Some(blur_id) {
                             ce_blur();
                         }
                     }
@@ -526,12 +593,18 @@ pub fn text_edit_overlay(
                         if ev.key() == "Tab" {
                             ev.prevent_default();
                             let target = event_target::<web_sys::HtmlTextAreaElement>(&ev);
-                            let cursor = target.selection_start().ok().flatten().unwrap_or(0)
+                            let start = target.selection_start().ok().flatten().unwrap_or(0)
                                 as usize;
-                            let mut val = edit_text.get();
-                            val.insert(cursor, '\t');
-                            edit_text.set(val);
-                            let pos = (cursor + 1) as u32;
+                            let end = target
+                                .selection_end()
+                                .ok()
+                                .flatten()
+                                .unwrap_or(start as u32) as usize;
+                            let current = edit_text.get_untracked();
+                            let (next_val, next_utf16) =
+                                insert_tab_at_utf16_range(&current, start, end);
+                            edit_text.set(next_val);
+                            let pos = next_utf16 as u32;
                             let _ = target.set_selection_start(Some(pos));
                             let _ = target.set_selection_end(Some(pos));
                         }
@@ -540,5 +613,75 @@ pub fn text_edit_overlay(
             }
             .into_view(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{insert_tab_at_utf16_range, utf16_to_utf8_offset};
+
+    #[test]
+    fn utf16_offset_converts_ascii_and_multibyte_chars() {
+        assert_eq!(utf16_to_utf8_offset("hello", 0), 0);
+        assert_eq!(utf16_to_utf8_offset("hello", 3), 3);
+        assert_eq!(utf16_to_utf8_offset("hello", 5), 5);
+
+        // 2-byte UTF-8 accented characters (1 UTF-16 code unit each).
+        let accented = "café!";
+        assert_eq!(utf16_to_utf8_offset(accented, 3), 3);
+        assert_eq!(utf16_to_utf8_offset(accented, 4), 5);
+        assert_eq!(utf16_to_utf8_offset(accented, 5), 6);
+
+        // 3-byte UTF-8 CJK characters (1 UTF-16 code unit each).
+        let cjk = "日本語a";
+        assert_eq!(utf16_to_utf8_offset(cjk, 1), 3);
+        assert_eq!(utf16_to_utf8_offset(cjk, 3), 9);
+        assert_eq!(utf16_to_utf8_offset(cjk, 4), 10);
+
+        // 4-byte UTF-8 emoji (UTF-16 surrogate pair = 2 code units).
+        let emoji = "a😀b";
+        assert_eq!(utf16_to_utf8_offset(emoji, 1), 1);
+        // Mid-surrogate offset snaps forward to the next char boundary without panicking.
+        assert_eq!(utf16_to_utf8_offset(emoji, 2), 5);
+        assert_eq!(utf16_to_utf8_offset(emoji, 3), 5);
+        assert_eq!(utf16_to_utf8_offset(emoji, 4), 6);
+
+        // Out-of-bounds offsets clamp to text.len().
+        assert_eq!(utf16_to_utf8_offset(emoji, 99), emoji.len());
+        assert_eq!(utf16_to_utf8_offset("", 5), 0);
+    }
+
+    #[test]
+    fn insert_tab_handles_non_ascii_and_selection_ranges() {
+        // Insert after accented character.
+        assert_eq!(
+            insert_tab_at_utf16_range("cafébar", 4, 4),
+            ("café\tbar".to_string(), 5)
+        );
+        // Insert after CJK characters.
+        assert_eq!(
+            insert_tab_at_utf16_range("日本語abc", 2, 2),
+            ("日本\t語abc".to_string(), 3)
+        );
+        // Insert after 4-byte emoji (2 UTF-16 code units).
+        assert_eq!(
+            insert_tab_at_utf16_range("😀test", 2, 2),
+            ("😀\ttest".to_string(), 3)
+        );
+        // Mid-surrogate caret snaps cleanly after the emoji and returns exact UTF-16 caret.
+        assert_eq!(
+            insert_tab_at_utf16_range("😀test", 1, 1),
+            ("😀\ttest".to_string(), 3)
+        );
+        // Replace a non-empty selection spanning CJK + emoji.
+        assert_eq!(
+            insert_tab_at_utf16_range("a日😀b", 1, 4),
+            ("a\tb".to_string(), 2)
+        );
+        // Reversed range endpoints and out-of-bounds clamping.
+        assert_eq!(
+            insert_tab_at_utf16_range("héllo", 50, 2),
+            ("hé\t".to_string(), 3)
+        );
     }
 }

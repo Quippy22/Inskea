@@ -73,6 +73,42 @@ pub(super) fn compute_rotation(
     }
 }
 
+/// Render one dashed per-element wireframe box for multi-select mode.
+#[inline]
+pub(super) fn render_individual_box(
+    b: Rect,
+    pad: f64,
+    rot: f64,
+    pivot: Option<Point>,
+    hex: &'static str,
+) -> View {
+    let rect = view! {
+        <rect
+            x=b.x - pad
+            y=b.y - pad
+            width=b.w + pad * 2.0
+            height=b.h + pad * 2.0
+            fill="none"
+            stroke=hex
+            stroke-width="0.5"
+            stroke-dasharray="3 2"
+            vector-effect="non-scaling-stroke"
+            pointer-events="none"
+        />
+    };
+    if let Some(pivot) = pivot.filter(|_| rot != 0.0) {
+        let deg = rot.to_degrees();
+        view! {
+            <g transform=format!("rotate({} {} {})", deg, pivot.x, pivot.y)>
+                {rect}
+            </g>
+        }
+        .into_view()
+    } else {
+        rect.into_view()
+    }
+}
+
 /// Thin dashed per-element rectangles for multi-select mode.
 /// Excludes path-based elements (Line, Arrow, Freehand).
 /// Each box is individually rotated to match its element's orientation.
@@ -92,32 +128,8 @@ pub(super) fn render_multi_select_boxes(
             let b = visual_bounds(el);
             let pad = SELECT_PADDING_PX * wpx + stroke_radius(el);
             let rot = el.data().rotation;
-            let rect = view! {
-                <rect
-                    x=b.x - pad
-                    y=b.y - pad
-                    width=b.w + pad * 2.0
-                    height=b.h + pad * 2.0
-                    fill="none"
-                    stroke=hex
-                    stroke-width="0.5"
-                    stroke-dasharray="3 2"
-                    vector-effect="non-scaling-stroke"
-                    pointer-events="none"
-                />
-            };
-            if rot != 0.0 {
-                let pivot = layout_bounds(el).center();
-                let deg = rot.to_degrees();
-                view! {
-                    <g transform=format!("rotate({} {} {})", deg, pivot.x, pivot.y)>
-                        {rect}
-                    </g>
-                }
-                .into_view()
-            } else {
-                rect.into_view()
-            }
+            let pivot = (rot != 0.0).then(|| layout_bounds(el).center());
+            render_individual_box(b, pad, rot, pivot, hex)
         })
         .collect()
 }

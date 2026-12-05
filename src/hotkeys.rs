@@ -121,15 +121,17 @@ fn is_browser_shortcut(key: &str, ctrl: bool, alt: bool, is_tauri: bool) -> bool
     matches!(key, "Delete" | "Backspace")
 }
 
-fn is_text_input(target: &web_sys::EventTarget) -> bool {
+pub(crate) fn is_text_input(target: &web_sys::EventTarget) -> bool {
     let node = target.clone().dyn_into::<web_sys::Node>();
     if let Ok(node) = node {
         if let Some(el) = node.dyn_ref::<web_sys::HtmlElement>() {
-            let tag = el.tag_name().to_lowercase();
-            if tag == "input" || tag == "textarea" {
+            let tag = el.tag_name();
+            if tag.eq_ignore_ascii_case("input") || tag.eq_ignore_ascii_case("textarea") {
                 return true;
             }
-            if el.get_attribute("contenteditable").as_deref() == Some("true") {
+            if el.is_content_editable()
+                || el.get_attribute("contenteditable").as_deref() == Some("true")
+            {
                 return true;
             }
         }
@@ -369,14 +371,13 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                 ctx.canvas_mode.set(CanvasMode::Draw);
             }
             (false, "d") => ctx.canvas_mode.set(CanvasMode::Draw),
-            // Escape is handled by the canvas, which owns the interaction state.
-            (false, "Escape") => {}
             (true, "c") | (true, "C") => {
-                edit_ops::copy_selection(ctx.doc.scene, ctx.doc.selected_ids, ctx.clipboard);
-                notify::info(ctx.doc.notifications, "Copied");
+                if edit_ops::copy_selection(ctx.doc.scene, ctx.doc.selected_ids, ctx.clipboard) {
+                    notify::info(ctx.doc.notifications, "Copied");
+                }
             }
             (false, "Delete") | (false, "Backspace") => {
-                let ids = ctx.doc.selected_ids.get();
+                let ids = ctx.doc.selected_ids.get_untracked();
                 if !ids.is_empty() {
                     (ctx.push_snapshot)();
                     ctx.doc.scene.update(|s| s.remove_elements(&ids));
@@ -429,12 +430,12 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
             return;
         }
         if key == "Tab" {
-            ev.prevent_default();
             if in_input {
                 return;
             }
-            if canvas_mode.get() == CanvasMode::Draw {
-                if let Some(tool) = next_tab_tool(selected_tool.get()) {
+            ev.prevent_default();
+            if canvas_mode.get_untracked() == CanvasMode::Draw {
+                if let Some(tool) = next_tab_tool(selected_tool.get_untracked()) {
                     selected_tool.set(tool);
                 }
             }

@@ -609,12 +609,12 @@ impl Scene {
         self.normalize_groups();
     }
 
-    /// Adds an element to the scene, assigning it a unique ID.
+    /// Adds an element to the scene, assigning and returning its unique ID.
     ///
     /// The element's previous ID is overwritten. Newly added [`Frame`] elements
     /// start at the farthest back layer (`LayerOrder::Back`) so they sit behind
     /// any existing canvas content.
-    pub fn add_element(&mut self, mut element: Element) {
+    pub fn add_element(&mut self, mut element: Element) -> ElementId {
         self.record_next_id_before();
         let assigned_id = self.next_id;
         element.data_mut().id = assigned_id;
@@ -637,6 +637,7 @@ impl Scene {
         if is_frame {
             self.reorder_selection(&[assigned_id], LayerOrder::Back);
         }
+        assigned_id
     }
 
     /// Move a selection as one z-order block while preserving internal order.

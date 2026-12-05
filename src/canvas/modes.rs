@@ -9,9 +9,7 @@ use crate::model::{
     FramePreset, Freehand, FromDrag, Line, Point, Rectangle, Text, TextAlign, UpdateDrag,
 };
 use crate::ui::dock::Tool;
-use leptos::{
-    ev, SignalGet, SignalGetUntracked, SignalSet, SignalUpdate, SignalWith, SignalWithUntracked,
-};
+use leptos::{ev, SignalGet, SignalGetUntracked, SignalSet, SignalUpdate, SignalWithUntracked};
 
 /// Finish (or discard) the freehand stroke currently being drawn.
 ///
@@ -68,9 +66,7 @@ pub(crate) fn cancel_drawing(st: &mut CanvasState, props: &mut CanvasInputs) {
     };
     st.drawing.set(None);
     if let Some(id) = state.element_id {
-        let exists = props
-            .scene
-            .with_untracked(|s| s.element_by_id(id).is_some());
+        let exists = props.scene.with_untracked(|s| s.contains_element(id));
         if exists {
             props.scene.update(|s| s.remove_by_id(id));
             (props.discard_snapshot)();
@@ -180,17 +176,20 @@ pub(crate) fn apply_draw_style(el: &mut Element, props: &CanvasInputs) {
 ///   `draw_pointer_up` right before the element is added, so a degenerate
 ///   click (below MIN_DRAG_DIST) never pollutes the undo stack.
 pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasInputs) {
-    let tool = props.selected_tool.get();
+    let tool = props.selected_tool.get_untracked();
 
     if tool == Tool::Text {
-        let hit = props.scene.with(|scene| {
+        let hit = props.scene.with_untracked(|scene| {
             let id = scene.hit_test_topmost(world, CLICK_MARGIN)?;
-            scene.element_by_id(id)
+            scene
+                .with_element(id, |element, _| match element {
+                    Element::Text(text_elem) => Some((id, text_elem.wrapped.raw.to_string())),
+                    _ => None,
+                })
+                .flatten()
         });
-        if let Some(Element::Text(text_elem)) = hit {
-            let id = text_elem.data.id;
-            st.text_edit
-                .begin(id, false, false, text_elem.wrapped.raw.to_string());
+        if let Some((id, raw)) = hit {
+            st.text_edit.begin(id, false, false, raw);
             st.selected_ids.set(vec![id]);
             props.canvas_mode.set(CanvasMode::Select);
             return;
@@ -201,10 +200,10 @@ pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasI
         data.world_point = world;
         data.width = 0.0;
         data.height = 0.0;
-        data.style = props.default_style.get();
-        let id = props.scene.with(|s| s.next_id);
+        data.style = props.default_style.get_untracked();
+        let mut id = 0;
         props.scene.update(|s| {
-            s.add_element(Element::Text(Text {
+            id = s.add_element(Element::Text(Text {
                 data,
                 wrapped: WrappedText::new(""),
                 align: TextAlign::Left,
@@ -216,11 +215,12 @@ pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasI
 
     if tool == Tool::Freehand {
         (props.push_snapshot)();
-        let id = props.scene.with(|s| s.next_id);
+        let style = props.default_style.get_untracked();
+        let mut id = 0;
         props.scene.update(|s| {
             let mut data = ElementData::new(0);
-            data.style = props.default_style.get();
-            s.add_element(Element::Freehand(Freehand {
+            data.style = style;
+            id = s.add_element(Element::Freehand(Freehand {
                 data,
                 points: vec![world],
             }));
@@ -267,7 +267,7 @@ pub fn draw_pointer_up(
     st: &mut CanvasState,
     props: &mut CanvasInputs,
 ) {
-    if let Some(state) = st.drawing.get() {
+    if let Some(state) = st.drawing.get_untracked() {
         if state.tool == Tool::Freehand {
             finish_freehand(st, props, Some(world));
             return;
@@ -287,12 +287,13 @@ pub fn draw_pointer_up(
             st.drawing.set(None);
             return;
         }
+        let shift = st.shift_pressed.get_untracked();
         let mut el = build_drag_element(
             state.tool,
             anchor,
             end,
             props.default_style.get_untracked().stroke_color,
-            st.shift_pressed.get(),
+            shift,
             props.default_connector_variant.get_untracked(),
             state.start_binding,
             end_binding,
@@ -300,7 +301,7 @@ pub fn draw_pointer_up(
         apply_draw_style(&mut el, props);
         if let Element::Frame(frame) = &mut el {
             if frame.preset != FramePreset::Freehand {
-                frame.update_drag(end, anchor, st.shift_pressed.get(), 1.0);
+                frame.update_drag(end, anchor, shift, 1.0);
             }
         }
         (props.push_snapshot)();
@@ -400,7 +401,6 @@ mod tests {
             default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
             default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
             chart_editing_id,
-            theme_open: create_rw_signal(false),
             modal_open: Signal::derive(|| false),
             on_context_menu: std::rc::Rc::new(|_, _| ()),
             pending_placement: create_rw_signal(None),
@@ -411,7 +411,9 @@ mod tests {
             data,
             points: vec![Point::new(0.0, 0.0), Point::new(10.0, 10.0)],
         };
-        scene_sig.update(|s| s.add_element(Element::Freehand(fh)));
+        scene_sig.update(|s| {
+            s.add_element(Element::Freehand(fh));
+        });
 
         st.drawing.set(Some(DrawingState {
             anchor: (0.0, 0.0),
@@ -463,7 +465,6 @@ mod tests {
             default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
             default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
             chart_editing_id,
-            theme_open: create_rw_signal(false),
             modal_open: Signal::derive(|| false),
             on_context_menu: std::rc::Rc::new(|_, _| ()),
             pending_placement: create_rw_signal(None),
@@ -474,7 +475,9 @@ mod tests {
             data,
             points: vec![Point::new(0.0, 0.0), Point::new(10.0, 10.0)],
         };
-        scene_sig.update(|s| s.add_element(Element::Freehand(fh)));
+        scene_sig.update(|s| {
+            s.add_element(Element::Freehand(fh));
+        });
 
         st.drawing.set(Some(DrawingState {
             anchor: (0.0, 0.0),

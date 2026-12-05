@@ -28,15 +28,21 @@ fn has_files(event: &leptos::ev::DragEvent) -> bool {
 /// Register drag-and-drop handlers for `.skea` drawings, images, and CSV/TSV files.
 /// Uses Tauri's native OS drop event (physical pixels) on desktop and DOM drag/drop
 /// in the browser.
+#[allow(clippy::too_many_arguments)]
 pub fn register_file_drop(
     is_tauri: bool,
     doc: DocContext,
     image_import: ImageImport,
     chart_import: ChartImport,
+    modal_open: Signal<bool>,
+    shortcuts_open: RwSignal<bool>,
     push_snapshot: Rc<dyn Fn()>,
 ) {
     if is_tauri {
         tauri_bridge::on_file_drop(move |paths, position| {
+            if modal_open.get_untracked() || shortcuts_open.get_untracked() {
+                return;
+            }
             let at = position.map(|(x, y)| {
                 let ratio = web_sys::window()
                     .map(|window| window.device_pixel_ratio())
@@ -91,6 +97,9 @@ pub fn register_file_drop(
             return;
         }
         event.prevent_default();
+        if modal_open.get_untracked() || shortcuts_open.get_untracked() {
+            return;
+        }
         let Some(list) = event.data_transfer().and_then(|data| data.files()) else {
             return;
         };
@@ -149,17 +158,21 @@ pub fn register_paste(
     canvas_mode: RwSignal<CanvasMode>,
     default_style: RwSignal<ElementStyle>,
     clipboard: RwSignal<Clipboard>,
+    modal_open: Signal<bool>,
+    shortcuts_open: RwSignal<bool>,
     push_snapshot: Rc<dyn Fn()>,
 ) {
     let _ = window_event_listener(leptos::ev::paste, move |event: web_sys::Event| {
-        // Do not intercept paste when typing inside an <input> or <textarea>.
-        if let Some(target) = event.target() {
-            if let Some(el) = target.dyn_ref::<web_sys::Element>() {
-                let tag = el.tag_name().to_ascii_uppercase();
-                if tag == "INPUT" || tag == "TEXTAREA" {
-                    return;
-                }
-            }
+        if modal_open.get_untracked() || shortcuts_open.get_untracked() {
+            return;
+        }
+        // Do not intercept paste when typing inside an <input>, <textarea>,
+        // or contenteditable element.
+        if event
+            .target()
+            .is_some_and(|target| crate::hotkeys::is_text_input(&target))
+        {
+            return;
         }
         let Ok(data_val) = js_sys::Reflect::get(&event, &"clipboardData".into()) else {
             return;

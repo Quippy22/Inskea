@@ -159,16 +159,20 @@ pub fn Canvas(
     // Reactively compute the CSS cursor style.
     {
         let props = props.clone();
+        let cursor_theme = create_memo(move |_| props.settings.with(|s| s.theme));
+        let is_panning = create_memo(move |_| st.pan_anchor.with(Option::is_some));
         create_effect(move |_| {
             let mode = props.canvas_mode.get();
             let tool = props.selected_tool.get();
             let crop = props.export_crop_active.get();
-            let pan = st.pan_anchor.get().is_some();
+            let pan = is_panning.get();
             let handle = st.drag.drag_action.get();
             let hovered = st.drag.hovered_handle.get();
-            let theme = props.settings.get().theme;
+            let theme = cursor_theme.get();
             let cursor = cursor_style(mode, tool, handle, pan, crop, hovered, theme);
-            st.cursor_style.set(cursor);
+            if st.cursor_style.with_untracked(|cur| *cur != cursor) {
+                st.cursor_style.set(cursor);
+            }
         });
     }
 
@@ -265,6 +269,13 @@ pub fn Canvas(
             {grid::grid_overlay(props.settings, props.hide_center, props.viewport)}
 
             {
+                #[derive(Clone, Copy, PartialEq, Eq)]
+                enum ElementEditState {
+                    Normal,
+                    HiddenText,
+                    EditingEmbedded,
+                }
+
                 let props = props.clone();
                 let editing_id = st.text_edit.editing_id;
                 let editing_embedded = st.text_edit.editing_embedded;
@@ -276,59 +287,70 @@ pub fn Canvas(
                         children=move |(id, _generation, _revision, lod): (ElementId, u32, u64, u8)| {
                             let props = props.clone();
                             let lod_zoom = crate::model::elements::LodTier::from_u8(lod).render_zoom();
+                            let edit_state = create_memo(move |_| {
+                                if editing_id.get() == Some(id) {
+                                    if editing_embedded.get() {
+                                        ElementEditState::EditingEmbedded
+                                    } else {
+                                        ElementEditState::HiddenText
+                                    }
+                                } else {
+                                    ElementEditState::Normal
+                                }
+                            });
+                            let is_embedded_edit = create_memo(move |_| {
+                                edit_state.get() == ElementEditState::EditingEmbedded
+                            });
+                            let transform = props
+                                .scene
+                                .with_untracked(|scene| {
+                                    scene.with_element(id, |_, origin| {
+                                        if origin.x == 0.0 && origin.y == 0.0 {
+                                            None
+                                        } else {
+                                            Some(format!("translate({} {})", origin.x, origin.y))
+                                        }
+                                    })
+                                })
+                                .flatten();
                             view! {
-                                {move || {
-                                    let editing = editing_id.get() == Some(id);
-                                    let embedded = editing_embedded.get();
-                                    props
-                                        .scene
-                                        .with_untracked(|scene| {
-                                            let render = if editing && embedded {
-                                                let text = edit_text.get();
-                                                scene.with_element(id, |element, origin| {
-                                                    let transform = if origin.x == 0.0 && origin.y == 0.0 {
-                                                        None
-                                                    } else {
-                                                        Some(format!("translate({} {})", origin.x, origin.y))
-                                                    };
-                                                    let content = if text.is_empty() {
-                                                        element.render_label_mask()
-                                                    } else {
-                                                        match crate::model::elements::embedded_text::layout_with_text(
-                                                            element,
-                                                            &text,
-                                                        ) {
-                                                            Some(layout) => {
-                                                                element.render_with_label_layout(&layout)
+                                <g
+                                    transform=transform
+                                    pointer-events="none"
+                                    style:visibility=move || {
+                                        (edit_state.get() == ElementEditState::HiddenText)
+                                            .then_some("hidden")
+                                    }
+                                >
+                                    {move || {
+                                        let embedded = is_embedded_edit.get();
+                                        props
+                                            .scene
+                                            .with_untracked(|scene| {
+                                                scene.with_element(id, |element, _| {
+                                                    if embedded {
+                                                        let text = edit_text.get();
+                                                        if text.is_empty() {
+                                                            element.render_label_mask()
+                                                        } else {
+                                                            match crate::model::elements::embedded_text::layout_with_text(
+                                                                element,
+                                                                &text,
+                                                            ) {
+                                                                Some(layout) => {
+                                                                    element.render_with_label_layout(&layout)
+                                                                }
+                                                                None => element.render_label_mask(),
                                                             }
-                                                            None => element.render_label_mask(),
                                                         }
-                                                    };
-                                                    view! {
-                                                        <g transform=transform pointer-events="none">
-                                                            {content}
-                                                        </g>
-                                                    }
-                                                        .into_view()
-                                                })
-                                            } else {
-                                                scene.with_element(id, |element, origin| {
-                                                    let transform = if origin.x == 0.0 && origin.y == 0.0 {
-                                                        None
                                                     } else {
-                                                        Some(format!("translate({} {})", origin.x, origin.y))
-                                                    };
-                                                    view! {
-                                                        <g transform=transform pointer-events="none">
-                                                            {element.render(lod_zoom)}
-                                                        </g>
+                                                        element.render(lod_zoom)
                                                     }
-                                                        .into_view()
                                                 })
-                                            };
-                                            render.unwrap_or_else(|| ().into_view())
-                                        })
-                                }}
+                                            })
+                                            .unwrap_or_else(|| ().into_view())
+                                    }}
+                                </g>
                             }
                         }
                     />

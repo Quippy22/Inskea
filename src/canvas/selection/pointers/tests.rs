@@ -94,7 +94,9 @@ fn double_click_text_enters_text_edit_mode() {
     };
     text.data.world_point = Point::new(100.0, 100.0);
     text.recalc();
-    scene_sig.update(|s| s.add_element(Element::Text(text)));
+    scene_sig.update(|s| {
+        s.add_element(Element::Text(text));
+    });
 
     let props = CanvasInputs {
         selected_ids,
@@ -116,7 +118,6 @@ fn double_click_text_enters_text_edit_mode() {
         default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
         default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
         chart_editing_id,
-        theme_open: create_rw_signal(false),
         modal_open: Signal::derive(|| false),
         on_context_menu: std::rc::Rc::new(|_, _| ()),
         pending_placement: create_rw_signal(None),
@@ -172,7 +173,6 @@ fn make_test_inputs(
         default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
         default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
         chart_editing_id,
-        theme_open: create_rw_signal(false),
         modal_open: Signal::derive(|| false),
         on_context_menu: std::rc::Rc::new(|_, _| ()),
         pending_placement: create_rw_signal(None),

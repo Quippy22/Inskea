@@ -4,10 +4,11 @@ use crate::skea;
 use crate::tauri_bridge;
 use crate::ui::settings::{set_active_save_dir, settings_from_toml, settings_to_toml};
 use crate::ui::{file_ops, notify, PanelZone};
+use leptos::leptos_dom::helpers::TimeoutHandle;
 use leptos::*;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 /// Update the window title on both targets: `document.title` for the browser,
@@ -75,8 +76,9 @@ pub fn register_close_and_open_guards(
             })
         };
         tauri_bridge::on_open_file(move |path| open_file(path));
-    } else if let Some(window) = web_sys::window() {
-        let handler = wasm_bindgen::closure::Closure::wrap(Box::new(
+    } else {
+        let handle = window_event_listener(
+            leptos::ev::beforeunload,
             move |event: web_sys::BeforeUnloadEvent| {
                 if let Some(commit) = on_text_commit.get_untracked() {
                     commit();
@@ -86,10 +88,8 @@ pub fn register_close_and_open_guards(
                     event.set_return_value("You have unsaved changes.");
                 }
             },
-        ) as Box<dyn FnMut(_)>);
-        let _ = window
-            .add_event_listener_with_callback("beforeunload", handler.as_ref().unchecked_ref());
-        handler.forget();
+        );
+        on_cleanup(move || handle.remove());
     }
 }
 
@@ -117,30 +117,46 @@ pub fn register_window_title_and_dirty_check(doc: DocContext) {
 
     create_effect(move |_| {
         let is_dirty = dirty.get();
-        let name = saved_path
-            .get()
-            .as_deref()
-            .and_then(file_name_from_path)
-            .unwrap_or("Untitled")
-            .to_string();
+        let name = saved_path.with(|path| {
+            path.as_deref()
+                .and_then(file_name_from_path)
+                .unwrap_or("Untitled")
+                .to_string()
+        });
         let title = format!("{name}{} - Inskea", if is_dirty { " *" } else { "" });
         update_window_title(&title);
     });
 
     let dirty_generation = create_rw_signal(0_u64);
+    let dirty_timer: Rc<RefCell<Option<TimeoutHandle>>> = Rc::new(RefCell::new(None));
+    {
+        let dirty_timer = dirty_timer.clone();
+        on_cleanup(move || {
+            if let Some(handle) = dirty_timer.borrow_mut().take() {
+                handle.clear();
+            }
+        });
+    }
     create_effect(move |_| {
         scene.with(|_| ());
+        if let Some(handle) = dirty_timer.borrow_mut().take() {
+            handle.clear();
+        }
         let generation = dirty_generation.get_untracked().wrapping_add(1);
         dirty_generation.set(generation);
         let doc = doc.clone();
-        set_timeout(
+        let timer_slot = dirty_timer.clone();
+        if let Ok(handle) = set_timeout_with_handle(
             move || {
+                *timer_slot.borrow_mut() = None;
                 if dirty_generation.get_untracked() == generation {
                     dirty.set(doc.is_dirty_now());
                 }
             },
             Duration::from_millis(250),
-        );
+        ) {
+            *dirty_timer.borrow_mut() = Some(handle);
+        }
     });
 }
 
@@ -231,8 +247,9 @@ pub fn register_settings_and_startup(
     });
 
     // Keep `data-theme` synced on `<html>` so body and fixed overlays inherit it.
+    let theme_memo = create_memo(move |_| settings.with(|s| s.theme));
     create_effect(move |_| {
-        let theme = settings.with(|s| s.theme);
+        let theme = theme_memo.get();
         if let Some(root) = web_sys::window()
             .and_then(|window| window.document())
             .and_then(|document| document.document_element())
@@ -246,20 +263,51 @@ pub fn register_settings_and_startup(
 
 /// Debounced autosave effect: writes to the active `.skea` path on desktop
 /// (prompting once if untitled) or to browser `localStorage`.
-pub fn register_autosave(is_tauri: bool, doc: DocContext, settings: RwSignal<CanvasSettings>) {
+pub fn register_autosave(
+    is_tauri: bool,
+    doc: DocContext,
+    settings: RwSignal<CanvasSettings>,
+    initialized: RwSignal<bool>,
+) {
     let scene = doc.scene;
     let saved_path = doc.saved_path;
+    let autosave_enabled = create_memo(move |_| settings.with(|s| s.autosave));
     let autosave_generation = create_rw_signal(0_u64);
     let autosave_prompted = create_rw_signal(false);
-    let autosave_was_on = create_rw_signal(false);
+    let autosave_was_on = create_rw_signal(settings.get_untracked().autosave);
+    let was_initialized = create_rw_signal(initialized.get_untracked());
+    let autosave_timer: Rc<RefCell<Option<TimeoutHandle>>> = Rc::new(RefCell::new(None));
+    {
+        let autosave_timer = autosave_timer.clone();
+        on_cleanup(move || {
+            if let Some(handle) = autosave_timer.borrow_mut().take() {
+                handle.clear();
+            }
+        });
+    }
 
     create_effect(move |_| {
+        let is_initialized = initialized.get();
+        let autosave_on = autosave_enabled.get();
+        if !is_initialized {
+            autosave_was_on.set(autosave_on);
+            was_initialized.set(false);
+            if let Some(handle) = autosave_timer.borrow_mut().take() {
+                handle.clear();
+            }
+            return;
+        }
+        let just_initialized = !was_initialized.get_untracked();
+        was_initialized.set(true);
+        if just_initialized {
+            autosave_was_on.set(autosave_on);
+        }
+
         scene.with(|_| ());
         saved_path.with(|_| ());
-        if saved_path.get_untracked().is_some() {
+        if saved_path.with_untracked(Option::is_some) {
             autosave_prompted.set(false);
         }
-        let autosave_on = settings.get().autosave;
         if autosave_on && !autosave_was_on.get_untracked() {
             autosave_prompted.set(false);
             if is_tauri {
@@ -289,14 +337,19 @@ pub fn register_autosave(is_tauri: bool, doc: DocContext, settings: RwSignal<Can
             }
         }
         autosave_was_on.set(autosave_on);
+        if let Some(handle) = autosave_timer.borrow_mut().take() {
+            handle.clear();
+        }
         if !autosave_on {
             return;
         }
         let generation = autosave_generation.get_untracked().wrapping_add(1);
         autosave_generation.set(generation);
         let doc = doc.clone();
-        set_timeout(
+        let timer_slot = autosave_timer.clone();
+        if let Ok(handle) = set_timeout_with_handle(
             move || {
+                *timer_slot.borrow_mut() = None;
                 if autosave_generation.get_untracked() != generation || !doc.is_dirty_now() {
                     return;
                 }
@@ -354,7 +407,9 @@ pub fn register_autosave(is_tauri: bool, doc: DocContext, settings: RwSignal<Can
                 });
             },
             Duration::from_millis(800),
-        );
+        ) {
+            *autosave_timer.borrow_mut() = Some(handle);
+        }
     });
 }
 

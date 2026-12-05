@@ -3,7 +3,9 @@ use crate::model::{
     Alignment, ConnectionEnd, Distribution, Element, ElementId, Group, LayerOrder, Point, Rect,
     Scene,
 };
-use leptos::{RwSignal, SignalGet, SignalSet, SignalUpdate, SignalWith, SignalWithUntracked};
+use leptos::{
+    RwSignal, SignalGet, SignalGetUntracked, SignalSet, SignalUpdate, SignalWithUntracked,
+};
 use std::rc::Rc;
 
 /// Copied elements plus the group structure they carried.
@@ -39,13 +41,17 @@ pub fn mutate_scene<R>(
 
 /// Store copies of the currently selected elements in the clipboard,
 /// keeping the group structure so paste can regroup the copies.
+/// Returns `true` if at least one element was copied.
 pub fn copy_selection(
     scene: RwSignal<Scene>,
     selected_ids: RwSignal<Vec<ElementId>>,
     clipboard: RwSignal<Clipboard>,
-) {
-    let ids = selected_ids.get();
-    let (els, groups) = scene.with(|s| {
+) -> bool {
+    let ids = selected_ids.get_untracked();
+    if ids.is_empty() {
+        return false;
+    }
+    let (els, groups) = scene.with_untracked(|s| {
         let els = s.elements_for_ids(&ids);
         let groups: Vec<Group> = s
             .groups
@@ -62,6 +68,9 @@ pub fn copy_selection(
             .collect();
         (els, groups)
     });
+    if els.is_empty() {
+        return false;
+    }
     clipboard.set(Clipboard {
         elements: els.clone(),
         groups: groups.clone(),
@@ -69,32 +78,31 @@ pub fn copy_selection(
 
     #[cfg(target_arch = "wasm32")]
     {
-        if !els.is_empty() {
-            let text_to_write = if els.len() == 1 {
-                if let Some(Element::Text(t)) = els.first() {
-                    Some(t.wrapped.raw.to_string())
-                } else {
-                    None
-                }
+        let text_to_write = if els.len() == 1 {
+            if let Some(Element::Text(t)) = els.first() {
+                Some(t.wrapped.raw.to_string())
             } else {
                 None
-            };
+            }
+        } else {
+            None
+        };
 
-            let payload_str = serde_json::to_string(&ClipboardPayload {
-                inskea_clipboard: true,
-                elements: els,
-                groups,
-            });
+        let payload_str = serde_json::to_string(&ClipboardPayload {
+            inskea_clipboard: true,
+            elements: els,
+            groups,
+        });
 
-            if let Some(w) = web_sys::window() {
-                if let Some(text) = text_to_write {
-                    let _ = w.navigator().clipboard().write_text(&text);
-                } else if let Ok(json) = payload_str {
-                    let _ = w.navigator().clipboard().write_text(&json);
-                }
+        if let Some(w) = web_sys::window() {
+            if let Some(text) = text_to_write {
+                let _ = w.navigator().clipboard().write_text(&text);
+            } else if let Ok(json) = payload_str {
+                let _ = w.navigator().clipboard().write_text(&json);
             }
         }
     }
+    true
 }
 
 /// Remap a copied/seeded group's original member ids to their new clones.
@@ -178,8 +186,7 @@ pub(crate) fn insert_elements(
                 frame.name.clear();
             }
         }
-        scene.add_element(element);
-        let new_id = scene.next_id - 1;
+        let new_id = scene.add_element(element);
         new_ids.push(new_id);
         id_map.push((old_id, new_id));
         pending_bindings.push((new_id, bindings));
@@ -334,8 +341,7 @@ pub fn paste_text_to_scene(
         target.y - text_elem.data.height / 2.0,
     );
 
-    scene.add_element(Element::Text(text_elem));
-    Some(scene.next_id - 1)
+    Some(scene.add_element(Element::Text(text_elem)))
 }
 
 /// Reorder the selection as one z-order block, including complete groups.
@@ -530,5 +536,27 @@ mod tests {
         let decoded: ClipboardPayload = serde_json::from_str(&json).unwrap();
         assert!(decoded.inskea_clipboard);
         assert!(decoded.elements.is_empty());
+    }
+
+    #[test]
+    fn copy_selection_returns_false_when_empty_and_preserves_clipboard() {
+        let runtime = leptos::create_runtime();
+        let scene = leptos::create_rw_signal(scene_with_three());
+        let selected_ids = leptos::create_rw_signal(Vec::new());
+        let clipboard = leptos::create_rw_signal(Clipboard::default());
+
+        assert!(!copy_selection(scene, selected_ids, clipboard));
+        assert!(clipboard.get_untracked().elements.is_empty());
+
+        selected_ids.set(vec![1]);
+        assert!(copy_selection(scene, selected_ids, clipboard));
+        assert_eq!(clipboard.get_untracked().elements.len(), 1);
+
+        // Copying with empty selection leaves the previous clipboard intact.
+        selected_ids.set(Vec::new());
+        assert!(!copy_selection(scene, selected_ids, clipboard));
+        assert_eq!(clipboard.get_untracked().elements.len(), 1);
+
+        runtime.dispose();
     }
 }

@@ -126,10 +126,13 @@ impl TextEditState {
 
     /// Open the inline text editor for `id` with its initial `text`.
     pub fn begin(&self, id: ElementId, embedded: bool, is_new: bool, text: String) {
-        self.editing_embedded.set(embedded);
-        self.editing_new.set(is_new);
-        self.edit_text.set(text);
-        self.editing_id.set(Some(id));
+        let this = *self;
+        batch(move || {
+            this.editing_embedded.set(embedded);
+            this.editing_new.set(is_new);
+            this.edit_text.set(text);
+            this.editing_id.set(Some(id));
+        });
     }
 }
 
@@ -235,9 +238,6 @@ pub struct CanvasInputs {
     pub default_chart_style: RwSignal<ChartStyle>,
     pub default_frame_style: RwSignal<FrameStyle>,
     pub chart_editing_id: RwSignal<Option<ElementId>>,
-    /// The theme picker modal is open; Escape closes it before touching the
-    /// canvas or the current selection.
-    pub theme_open: RwSignal<bool>,
     pub modal_open: Signal<bool>,
     /// Open the selection menu at these client coordinates after a shape was
     /// right-clicked and selected.
@@ -249,7 +249,8 @@ pub struct CanvasInputs {
 // ── Helper functions used by pointer event handlers ──────────────────────
 
 pub fn hit_and_erase(point: Point, scene: RwSignal<Scene>) {
-    let id = scene.with(|s| s.hit_test_topmost(point, crate::model::interaction::HIT_MARGIN));
+    let id =
+        scene.with_untracked(|s| s.hit_test_topmost(point, crate::model::interaction::HIT_MARGIN));
     if let Some(id) = id {
         scene.update(|s| s.remove_by_id(id));
     }
