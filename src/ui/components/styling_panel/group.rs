@@ -67,14 +67,19 @@ pub fn group_section(
                 >
                     {icon::ungroup()}
                 </button>
-                <span class=move || {
-                    if is_group.get() {
-                        let n = member_count.get();
-                        format!("{n} elements")
-                    } else {
-                        String::new()
-                    }
-                }></span>
+                <span
+                    class="text-xs text-subtle tabular-nums ml-1"
+                    class:hidden=move || !is_group.get()
+                >
+                    {move || {
+                        if is_group.get() {
+                            let n = member_count.get();
+                            format!("{n} elements")
+                        } else {
+                            String::new()
+                        }
+                    }}
+                </span>
             </div>
         </div>
     }

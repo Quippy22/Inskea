@@ -5,7 +5,7 @@ use crate::model::elements::Bounds;
 use crate::model::{Point, Scene};
 use crate::skea;
 use crate::tauri_bridge;
-use crate::ui::export;
+use crate::ui::browser_io;
 use crate::ui::notify;
 use leptos::*;
 use std::rc::Rc;
@@ -76,7 +76,7 @@ fn browser_save(doc: DocContext, on_done: Option<SaveCallback>) {
             return;
         }
     };
-    export::download_string(&content, &name);
+    browser_io::download_text(&content, &name);
     doc.mark_saved(Some(name.clone()), saved);
     notify::info(doc.notifications, format!("Saved {name}"));
     report_saved(&on_done, true);

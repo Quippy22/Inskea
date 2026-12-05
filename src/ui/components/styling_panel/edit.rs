@@ -25,7 +25,7 @@ pub fn edit_section(
                 <button
                     class=styles::BTN_LAYER
                     on:click=move |_| {
-                        if !selected_ids.get().is_empty() {
+                        if !selected_ids.with_untracked(Vec::is_empty) {
                             edit_ops::copy_selection(scene, selected_ids, clipboard);
                             crate::ui::notify::info(notifications, "Copied");
                         }

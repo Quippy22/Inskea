@@ -21,13 +21,13 @@ fn cached_updates() -> &'static [ReleaseUpdate] {
 }
 
 #[component]
-fn VersionTile(release: ReleaseUpdate, is_latest: bool) -> impl IntoView {
+fn VersionTile(release: &'static ReleaseUpdate, is_latest: bool) -> impl IntoView {
     let expanded = create_rw_signal(is_latest);
-    let version = release.version.clone();
-    let date = release.date.clone();
+    let version = release.version.as_str();
+    let date = release.date.as_deref();
     let is_current = release.is_current;
-    let intro = release.intro.clone();
-    let sections = release.sections.clone();
+    let intro = release.intro.as_slice();
+    let sections = release.sections.as_slice();
 
     let tile_class = move || {
         if expanded.get() {
@@ -69,9 +69,9 @@ fn VersionTile(release: ReleaseUpdate, is_latest: bool) -> impl IntoView {
                     })}
                     {move || {
                         if is_latest || expanded.get() {
-                            date.as_ref().map(|d| view! {
+                            date.map(|d| view! {
                                 <span class="text-[11px] text-subtle font-mono shrink-0">
-                                    {d.clone()}
+                                    {d}
                                 </span>
                             }).into_view()
                         } else {
@@ -88,20 +88,18 @@ fn VersionTile(release: ReleaseUpdate, is_latest: bool) -> impl IntoView {
                 <div class="px-4 pb-4 pt-3 border-t border-border/60 space-y-4 select-text animate-section-in">
                     {(!intro.is_empty()).then(|| view! {
                         <div class="space-y-2">
-                            {render_blocks(&intro)}
+                            {render_blocks(intro)}
                         </div>
                     })}
                     {sections.iter().map(|sec| {
-                        let title = sec.title.clone();
-                        let blocks = sec.blocks.clone();
                         view! {
                             <div class="space-y-2">
                                 <h3 class="text-xs font-semibold text-fg flex items-center gap-2">
                                     <span class="w-1.5 h-1.5 rounded-full bg-accent shrink-0"></span>
-                                    <span>{render_inlines(&title)}</span>
+                                    <span>{render_inlines(&sec.title)}</span>
                                 </h3>
                                 <div class="pl-3.5 space-y-2">
-                                    {render_blocks(&blocks)}
+                                    {render_blocks(&sec.blocks)}
                                 </div>
                             </div>
                         }
@@ -119,7 +117,7 @@ pub fn WhatsNewModal(open: RwSignal<bool>) -> impl IntoView {
 
     move || {
         if open.get() {
-            let updates = cached_updates().to_vec();
+            let updates = cached_updates();
             view! {
                 <>
                     <div
@@ -162,7 +160,7 @@ pub fn WhatsNewModal(open: RwSignal<bool>) -> impl IntoView {
 
                             // Scrollable version tiles
                             <div class="p-5 overflow-y-auto space-y-2.5 flex-1">
-                                {updates.into_iter().enumerate().map(|(idx, rel)| {
+                                {updates.iter().enumerate().map(|(idx, rel)| {
                                     let is_latest = idx == 0;
                                     view! { <VersionTile release=rel is_latest=is_latest /> }
                                 }).collect::<Vec<_>>()}

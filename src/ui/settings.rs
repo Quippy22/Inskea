@@ -134,7 +134,7 @@ pub fn settings_from_toml(content: &str) -> Option<(CanvasSettings, Option<Strin
     Some((canvas, save_dir))
 }
 
-fn bind_setting<T: PartialEq + Copy + 'static>(
+pub(crate) fn bind_setting<T: PartialEq + Copy + 'static>(
     settings: RwSignal<CanvasSettings>,
     get: fn(&CanvasSettings) -> T,
     set: fn(&mut CanvasSettings, T),

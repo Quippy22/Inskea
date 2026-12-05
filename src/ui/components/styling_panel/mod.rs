@@ -247,15 +247,16 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
 
     create_effect(move |_| {
-        let _ids = selected_ids.get();
-        let _tool = selected_tool.get();
-        // Track scene changes without cloning the document (this effect
+        selected_ids.with(|_| ());
+        selected_tool.with(|_| ());
+        // Track scene and default style changes without cloning (this effect
         // re-runs on every drag step).
         scene.with(|_| ());
-        let _dls = default_line_style.get();
-        let _dcv = default_connector_variant.get();
-        let _dcs = default_chart_style.get();
-        let _dfs = default_frame_style.get();
+        default_style.with(|_| ());
+        default_line_style.with(|_| ());
+        default_connector_variant.with(|_| ());
+        default_chart_style.with(|_| ());
+        default_frame_style.with(|_| ());
         let snap = leptos::untrack(|| {
             scene.with_untracked(|scene| {
                 read_panel_snapshot(
@@ -370,7 +371,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         } else {
             Color::new(&hex)
         };
-        match active_slot.get() {
+        match active_slot.get_untracked() {
             Some(ColorSlot::Stroke) => picker_set_color(c),
             Some(ColorSlot::Fill) => picker_set_fill(Some(c)),
             Some(ColorSlot::EmbeddedText) => picker_set_embedded_text_color(c),
@@ -476,9 +477,13 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                 return;
             }
             let changed = scene.with_untracked(|s| {
-                ids.iter().any(
-                    |id| matches!(s.element_by_id(*id), Some(Element::Text(t)) if t.align != val),
-                )
+                ids.iter().any(|id| {
+                    s.with_element(
+                        *id,
+                        |el, _| matches!(el, Element::Text(t) if t.align != val),
+                    )
+                    .unwrap_or(false)
+                })
             });
             if !changed {
                 return;
@@ -618,9 +623,12 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     let frame_dimensions_label = Signal::derive(move || {
         let ids = selected_ids.get();
         if ids.len() == 1 {
-            if let Some(summary) = scene.with(|s| match s.element_by_id(ids[0]) {
-                Some(Element::Frame(f)) => Some(f.dimensions_summary()),
-                _ => None,
+            if let Some(summary) = scene.with(|s| {
+                s.with_element(ids[0], |el, _| match el {
+                    Element::Frame(f) => Some(f.dimensions_summary()),
+                    _ => None,
+                })
+                .flatten()
             }) {
                 return summary;
             }
@@ -643,9 +651,12 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     let on_focus_frame: Rc<dyn Fn()> = Rc::new(move || {
         let ids = selected_ids.get_untracked();
         if let Some(&id) = ids.first() {
-            if let Some(bounds) = scene.with_untracked(|s| match s.element_by_id(id) {
-                Some(Element::Frame(f)) => Some(f.bounds()),
-                _ => None,
+            if let Some(bounds) = scene.with_untracked(|s| {
+                s.with_element(id, |el, _| match el {
+                    Element::Frame(f) => Some(f.bounds()),
+                    _ => None,
+                })
+                .flatten()
             }) {
                 let screen = window_size();
                 viewport.update(|vp| vp.fit_rect(bounds, screen, 72.0, 0.1, 20.0));

@@ -82,7 +82,6 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
     let loading = context.loading;
     let search_query = context.search_query;
     let pinned_only = context.pinned_only;
-    let doc = context.doc.clone();
     let rename_input_ref: NodeRef<leptos::html::Input> = create_node_ref();
     let search_input_ref: NodeRef<leptos::html::Input> = create_node_ref();
 
@@ -115,28 +114,41 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
         });
     }
 
-    let startup_signal =
-        create_rw_signal(context.settings.with_untracked(|s| s.open_home_on_start));
-    {
-        let settings = context.settings;
-        create_effect(move |_| {
-            let val = settings.with(|s| s.open_home_on_start);
-            if startup_signal.get_untracked() != val {
-                startup_signal.set(val);
-            }
-        });
-        create_effect(move |_| {
-            let val = startup_signal.get();
-            if settings.with_untracked(|s| s.open_home_on_start) != val {
-                settings.update(|s| s.open_home_on_start = val);
-            }
-        });
-    }
+    let startup_signal = crate::ui::settings::bind_setting(
+        context.settings,
+        |s| s.open_home_on_start,
+        |s, v| s.open_home_on_start = v,
+    );
 
     let filtered_cards = create_memo(move |_| {
         let q = search_query.get();
         let only_pinned = pinned_only.get();
         entries.with(|list| filter_cards(list, &q, only_pinned))
+    });
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum GridState {
+        Loading,
+        EmptyFiltered,
+        EmptyAll,
+        NonEmpty,
+    }
+
+    let grid_state = create_memo(move |_| {
+        if !filtered_cards.with(Vec::is_empty) {
+            GridState::NonEmpty
+        } else if loading.get() {
+            GridState::Loading
+        } else if entries.with(|list| !list.is_empty()) {
+            GridState::EmptyFiltered
+        } else {
+            GridState::EmptyAll
+        }
+    });
+
+    let now_ms = create_memo(move |_| {
+        entries.with(|_| ());
+        current_epoch_ms()
     });
 
     let ctx_stored = store_value(context.clone());
@@ -145,8 +157,6 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
         if !open.get() {
             return view! {}.into_view();
         }
-
-        let doc = doc.clone();
 
         view! {
             <div
@@ -288,66 +298,60 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
 
                         // Card Grid
                         <main class="w-full">
-                            {move || {
-                                let cards = filtered_cards.get();
-                                if loading.get() && cards.is_empty() {
-                                    return view! {
-                                        <div class="py-24 text-center text-xs text-subtle">"Loading canvases…"</div>
-                                    }
-                                    .into_view();
+                            {move || match grid_state.get() {
+                                GridState::Loading => view! {
+                                    <div class="py-24 text-center text-xs text-subtle">"Loading canvases…"</div>
                                 }
-                                if cards.is_empty() {
-                                    let has_any = entries.with(|list| !list.is_empty());
-                                    if has_any {
-                                        return view! {
-                                            <div class="py-24 text-center space-y-3">
-                                                <p class="text-sm text-fg">"No matching canvases"</p>
-                                                <button
-                                                    type="button"
-                                                    class=styles::BTN_TEXT
-                                                    on:click=move |_| {
-                                                        search_query.set(String::new());
-                                                        pinned_only.set(false);
-                                                    }
-                                                >
-                                                    "Clear filters"
-                                                </button>
-                                            </div>
-                                        }
-                                        .into_view();
-                                    }
-                                    return view! {
-                                        <div class="py-24 text-center space-y-2">
-                                            <p class="text-sm text-fg">"No canvases found"</p>
-                                            <p class="text-xs text-subtle">
-                                                "Create a new board with Ctrl+N or change the save folder in settings."
-                                            </p>
-                                        </div>
-                                    }
-                                    .into_view();
-                                }
-
-                                let now_ms = current_epoch_ms();
-                                let active_path = doc.saved_path.get();
-
-                                view! {
-                                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                                        {cards.into_iter().map(|(global_idx, card)| {
-                                            let is_open = active_path.as_deref() == Some(card.path.as_str());
-                                            view! {
-                                                <CanvasCard
-                                                    card=card
-                                                    global_idx=global_idx
-                                                    now_ms=now_ms
-                                                    is_open=is_open
-                                                    rename_input_ref=rename_input_ref
-                                                    ctx=ctx_stored
-                                                />
+                                .into_view(),
+                                GridState::EmptyFiltered => view! {
+                                    <div class="py-24 text-center space-y-3">
+                                        <p class="text-sm text-fg">"No matching canvases"</p>
+                                        <button
+                                            type="button"
+                                            class=styles::BTN_TEXT
+                                            on:click=move |_| {
+                                                search_query.set(String::new());
+                                                pinned_only.set(false);
                                             }
-                                        }).collect::<Vec<_>>()}
+                                        >
+                                            "Clear filters"
+                                        </button>
                                     </div>
                                 }
-                                .into_view()
+                                .into_view(),
+                                GridState::EmptyAll => view! {
+                                    <div class="py-24 text-center space-y-2">
+                                        <p class="text-sm text-fg">"No canvases found"</p>
+                                        <p class="text-xs text-subtle">
+                                            "Create a new board with Ctrl+N or change the save folder in settings."
+                                        </p>
+                                    </div>
+                                }
+                                .into_view(),
+                                GridState::NonEmpty => view! {
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                        <For
+                                            each=move || {
+                                                filtered_cards.with(|cards| {
+                                                    cards
+                                                        .iter()
+                                                        .map(|(_, c)| c.path.clone())
+                                                        .collect::<Vec<_>>()
+                                                })
+                                            }
+                                            key=|path| path.clone()
+                                            let:path
+                                        >
+                                            <CanvasCard
+                                                path=path
+                                                now_ms=now_ms
+                                                rename_input_ref=rename_input_ref
+                                                ctx=ctx_stored
+                                            />
+                                        </For>
+                                    </div>
+                                }
+                                .into_view(),
                             }}
                         </main>
                     </div>

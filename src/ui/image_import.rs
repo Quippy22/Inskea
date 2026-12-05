@@ -39,7 +39,8 @@ impl ImageImport {
         if tauri_bridge::is_tauri() {
             let this = self.clone();
             spawn_local(async move {
-                let Some(path) = tauri_bridge::pick_image_path(None).await else {
+                let dir = crate::ui::settings::resolve_default_dir().await;
+                let Some(path) = tauri_bridge::pick_image_path(dir.as_deref()).await else {
                     return;
                 };
                 match tauri_bridge::read_image_data(&path).await {

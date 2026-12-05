@@ -4,11 +4,81 @@
 //! JS engine instead of leaking WASM closures.
 
 use leptos::set_timeout;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
+
+struct ActiveFilePicker {
+    input: web_sys::HtmlInputElement,
+    on_pick: Option<Box<dyn FnOnce(Vec<web_sys::File>)>>,
+    on_change: Option<Closure<dyn FnMut()>>,
+    on_cancel: Option<Closure<dyn FnMut()>>,
+    on_focus: Option<Closure<dyn FnMut()>>,
+}
+
+thread_local! {
+    static ACTIVE_PICKER: RefCell<Option<Rc<RefCell<ActiveFilePicker>>>> = const { RefCell::new(None) };
+}
+
+impl ActiveFilePicker {
+    fn collect_files(input: &web_sys::HtmlInputElement) -> Vec<web_sys::File> {
+        input
+            .files()
+            .map(|list| (0..list.length()).filter_map(|i| list.item(i)).collect())
+            .unwrap_or_default()
+    }
+
+    fn finish(state: &Rc<RefCell<Self>>, files: Vec<web_sys::File>) {
+        let on_pick = {
+            let mut s = state.borrow_mut();
+            let Some(cb) = s.on_pick.take() else {
+                return;
+            };
+            s.input.set_onchange(None);
+            if let Some(cancel) = s.on_cancel.as_ref() {
+                let _ = s
+                    .input
+                    .remove_event_listener_with_callback("cancel", cancel.as_ref().unchecked_ref());
+            }
+            if let Some(focus) = s.on_focus.as_ref() {
+                if let Some(win) = web_sys::window() {
+                    let _ = win.remove_event_listener_with_callback(
+                        "focus",
+                        focus.as_ref().unchecked_ref(),
+                    );
+                }
+            }
+            s.input.remove();
+            cb
+        };
+
+        ACTIVE_PICKER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|cur| Rc::ptr_eq(cur, state)) {
+                *slot = None;
+            }
+        });
+
+        // Defer dropping the Closure handles until the currently executing JS
+        // callback has returned cleanly.
+        let state_for_drop = Rc::clone(state);
+        set_timeout(
+            move || {
+                let mut s = state_for_drop.borrow_mut();
+                s.on_change = None;
+                s.on_cancel = None;
+                s.on_focus = None;
+            },
+            Duration::ZERO,
+        );
+
+        on_pick(files);
+    }
+}
 
 /// Open a hidden `<input type="file">` picker and invoke `on_pick` with the
 /// selected files (empty if canceled).
@@ -17,7 +87,15 @@ pub fn pick_files(
     multiple: bool,
     on_pick: impl FnOnce(Vec<web_sys::File>) + 'static,
 ) {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+    // Clean up any stale picker that never finished (e.g. a dialog closed without firing events).
+    if let Some(prev) = ACTIVE_PICKER.with(|slot| slot.borrow_mut().take()) {
+        ActiveFilePicker::finish(&prev, Vec::new());
+    }
+
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
         return;
     };
     let Ok(input) = document.create_element("input") else {
@@ -38,16 +116,64 @@ pub fn pick_files(
         input.remove();
         return;
     };
-    let input_for_change = input_el.clone();
-    let on_change = Closure::once_into_js(move || {
-        let files: Vec<web_sys::File> = input_for_change
-            .files()
-            .map(|list| (0..list.length()).filter_map(|i| list.item(i)).collect())
-            .unwrap_or_default();
-        input_for_change.remove();
-        on_pick(files);
-    });
-    input_el.set_onchange(Some(on_change.unchecked_ref()));
+
+    let state = Rc::new(RefCell::new(ActiveFilePicker {
+        input: input_el.clone(),
+        on_pick: Some(Box::new(on_pick)),
+        on_change: None,
+        on_cancel: None,
+        on_focus: None,
+    }));
+
+    let on_change = {
+        let state = Rc::clone(&state);
+        let input_for_change = input_el.clone();
+        Closure::<dyn FnMut()>::new(move || {
+            let files = ActiveFilePicker::collect_files(&input_for_change);
+            ActiveFilePicker::finish(&state, files);
+        })
+    };
+
+    let on_cancel = {
+        let state = Rc::clone(&state);
+        Closure::<dyn FnMut()>::new(move || {
+            ActiveFilePicker::finish(&state, Vec::new());
+        })
+    };
+
+    // Fallback for browsers that do not emit the `cancel` event on `<input type="file">`:
+    // once the OS dialog closes, the window regains focus. Wait briefly for `change` to fire
+    // before treating the dialog as canceled and cleaning up.
+    let on_focus = {
+        let state = Rc::clone(&state);
+        let input_for_focus = input_el.clone();
+        Closure::<dyn FnMut()>::new(move || {
+            let state = Rc::clone(&state);
+            let input_for_timeout = input_for_focus.clone();
+            set_timeout(
+                move || {
+                    if state.borrow().on_pick.is_some() {
+                        let files = ActiveFilePicker::collect_files(&input_for_timeout);
+                        ActiveFilePicker::finish(&state, files);
+                    }
+                },
+                Duration::from_millis(300),
+            );
+        })
+    };
+
+    input_el.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+    let _ = input_el.add_event_listener_with_callback("cancel", on_cancel.as_ref().unchecked_ref());
+    let _ = window.add_event_listener_with_callback("focus", on_focus.as_ref().unchecked_ref());
+
+    {
+        let mut s = state.borrow_mut();
+        s.on_change = Some(on_change);
+        s.on_cancel = Some(on_cancel);
+        s.on_focus = Some(on_focus);
+    }
+    ACTIVE_PICKER.with(|slot| *slot.borrow_mut() = Some(state));
+
     input_el.click();
 }
 
@@ -128,22 +254,24 @@ pub fn download_blob(blob: &web_sys::Blob, filename: &str) -> bool {
 }
 
 /// Trigger a browser download for a UTF-8 text string.
-pub fn download_text(content: &str, filename: &str) {
+pub fn download_text(content: &str, filename: &str) -> bool {
     let parts = js_sys::Array::new();
     parts.push(&JsValue::from_str(content));
-    if let Ok(blob) = web_sys::Blob::new_with_str_sequence(&parts) {
-        download_blob(&blob, filename);
+    match web_sys::Blob::new_with_str_sequence(&parts) {
+        Ok(blob) => download_blob(&blob, filename),
+        Err(_) => false,
     }
 }
 
 /// Trigger a browser download for raw bytes with the given MIME type.
-pub fn download_bytes(bytes: &[u8], filename: &str, mime: &str) {
+pub fn download_bytes(bytes: &[u8], filename: &str, mime: &str) -> bool {
     let parts = js_sys::Array::new();
     let uint8 = js_sys::Uint8Array::from(bytes);
     parts.push(&uint8);
     let opts = web_sys::BlobPropertyBag::new();
     opts.set_type(mime);
-    if let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts) {
-        download_blob(&blob, filename);
+    match web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts) {
+        Ok(blob) => download_blob(&blob, filename),
+        Err(_) => false,
     }
 }

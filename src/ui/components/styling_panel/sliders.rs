@@ -36,7 +36,7 @@ pub fn sliders_section(
         </div>
         <div
             class=move || if is_horizontal.get() { "w-28 shrink-0" } else { "w-full" }
-            class:hidden=move || matches!(kind.get(), StylingKind::Text | StylingKind::Image)
+            class:hidden=move || kind.get() == StylingKind::Text
         >
             <NumberSlider
                 value=opacity

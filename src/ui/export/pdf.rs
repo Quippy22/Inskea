@@ -28,9 +28,10 @@ fn deliver_pdf(
                 Err(e) => notify::error(notifications, format!("Could not export the PDF: {e}")),
             }
         });
-    } else {
-        browser_io::download_bytes(&bytes, &filename, "application/pdf");
+    } else if browser_io::download_bytes(&bytes, &filename, "application/pdf") {
         notify::info(notifications, browser_toast);
+    } else {
+        notify::error(notifications, "Could not export the PDF.");
     }
 }
 
@@ -66,13 +67,19 @@ pub fn export_frame_pdf(
 ) {
     use crate::model::elements::Bounds;
 
-    let Some(Element::Frame(frame)) = scene.element_by_id(frame_id) else {
+    let Some((bounds, stem)) = scene
+        .with_element(frame_id, |el, _| match el {
+            Element::Frame(frame) => Some((
+                frame.bounds(),
+                frame_filename_stem(&frame.name, frame.frame_order),
+            )),
+            _ => None,
+        })
+        .flatten()
+    else {
         notify::error(notifications, "Select a frame to export.");
         return;
     };
-
-    let bounds = frame.bounds();
-    let stem = frame_filename_stem(&frame.name, frame.frame_order);
     let elements = scene.elements_in_view(bounds);
     let page = crate::pdf::render_scene_to_pdf_page(&elements, bounds, bg);
     let filename = format!("{stem}.pdf");

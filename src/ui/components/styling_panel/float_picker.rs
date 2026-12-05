@@ -14,6 +14,7 @@ pub fn float_picker(
     settings: RwSignal<CanvasSettings>,
     zone: Signal<PanelZone>,
 ) -> impl IntoView {
+    let theme = create_memo(move |_| settings.with(|s| s.theme));
     view! {
         <Show when=move || active_slot.get().is_some()>
             <div
@@ -29,7 +30,7 @@ pub fn float_picker(
             >
                 <div node_ref=picker_ref>
                     {move || {
-                        let p = settings.get().theme.palette();
+                        let p = theme.get().palette();
                         let lpc_theme = Theme::custom(
                             LpcColor::from_html(p.panel).unwrap(),
                             LpcColor::from_html(p.surface).unwrap(),

@@ -3,7 +3,7 @@ use crate::canvas::{CanvasMode, PendingPlacement, Viewport};
 use crate::catalogue as snippet_store;
 use crate::catalogue::{PendingSnippet, Snippet};
 use crate::model::{ElementId, Point, Scene};
-use crate::ui::components::IconButton;
+use crate::ui::components::{ContextMenuOverlay, IconButton};
 use crate::ui::notify::{self, Notifications};
 use crate::ui::{icon, styles};
 use leptos::*;
@@ -270,6 +270,25 @@ pub fn Catalogue(context: CatalogueContext) -> impl IntoView {
         }
     };
 
+    let local_snippets = {
+        let scene = context.scene;
+        create_memo(move |_| {
+            if !open.get() || tab.get() != CatalogueTab::Local {
+                return Vec::new();
+            }
+            scene.with(|s| starred_first(s.snippets().to_vec()))
+        })
+    };
+    let global_snippets = {
+        let globals = context.globals;
+        create_memo(move |_| {
+            if !open.get() || tab.get() != CatalogueTab::Global {
+                return Vec::new();
+            }
+            starred_first(globals.get())
+        })
+    };
+
     view! {
         <div class="relative">
             <IconButton on_click=toggle title="Catalogue" class=styles::BTN_COLLAPSE>
@@ -326,8 +345,26 @@ pub fn Catalogue(context: CatalogueContext) -> impl IntoView {
                             </div>
 
                             <div class="mt-2 max-h-[50vh] overflow-y-auto pr-0.5">
-                                {move || local_list(local_context.clone())}
-                                {move || global_list(global_context.clone())}
+                                {move || match tab.get() {
+                                    CatalogueTab::Local => snippet_list_view(
+                                        local_snippets,
+                                        false,
+                                        "Save a selection to reuse it in this drawing.",
+                                        local_context.clone(),
+                                    ),
+                                    CatalogueTab::Global => {
+                                        if global_context.loading.get() {
+                                            empty_state("Loading the global catalogue…")
+                                        } else {
+                                            snippet_list_view(
+                                                global_snippets,
+                                                true,
+                                                "Save a selection to the global catalogue to use it across drawings.",
+                                                global_context.clone(),
+                                            )
+                                        }
+                                    }
+                                }}
                             </div>
 
                             <button
@@ -378,51 +415,27 @@ pub fn Catalogue(context: CatalogueContext) -> impl IntoView {
 }
 
 fn snippet_list_view(
-    snippets: Vec<Snippet>,
+    snippets: Memo<Vec<Snippet>>,
     global: bool,
     empty_msg: &'static str,
     context: CatalogueContext,
 ) -> View {
-    if snippets.is_empty() {
-        return empty_state(empty_msg);
-    }
+    let is_empty = create_memo(move |_| snippets.with(Vec::is_empty));
+    let ctx_stored = store_value(context);
     view! {
-        <div class="flex flex-col gap-1">
-            <For each=move || snippets.clone() key=|snippet| snippet.id.clone() let:snippet>
-                {snippet_row(snippet, global, context.clone())}
-            </For>
-        </div>
+        <Show when=move || !is_empty.get() fallback=move || empty_state(empty_msg)>
+            <div class="flex flex-col gap-1">
+                <For
+                    each=move || snippets.get()
+                    key=|snippet| (snippet.id.clone(), snippet.starred)
+                    let:snippet
+                >
+                    {snippet_row(snippet, global, ctx_stored.get_value())}
+                </For>
+            </div>
+        </Show>
     }
     .into_view()
-}
-
-fn local_list(context: CatalogueContext) -> View {
-    if context.tab.get() != CatalogueTab::Local {
-        return view! {}.into_view();
-    }
-    let snippets = starred_first(context.scene.with(|scene| scene.snippets().to_vec()));
-    snippet_list_view(
-        snippets,
-        false,
-        "Save a selection to reuse it in this drawing.",
-        context,
-    )
-}
-
-fn global_list(context: CatalogueContext) -> View {
-    if context.tab.get() != CatalogueTab::Global {
-        return view! {}.into_view();
-    }
-    if context.loading.get() {
-        return empty_state("Loading the global catalogue…");
-    }
-    let snippets = starred_first(context.globals.get());
-    snippet_list_view(
-        snippets,
-        true,
-        "Save a selection to the global catalogue to use it across drawings.",
-        context,
-    )
 }
 
 /// Starred snippets float to the top; the rest keep their saved order.
@@ -545,9 +558,6 @@ pub fn CatalogueContextMenu(context: CatalogueContext) -> impl IntoView {
         let Some(item) = menu.get() else {
             return view! {}.into_view();
         };
-        let size = crate::util::window_size();
-        let left = item.x.min(size.x - 168.0).max(8.0);
-        let top = item.y.min(size.y - 88.0).max(8.0);
         let star_label = if item.starred { "Unstar" } else { "Star" };
         let close = move || menu.set(None);
 
@@ -571,30 +581,24 @@ pub fn CatalogueContextMenu(context: CatalogueContext) -> impl IntoView {
         };
 
         view! {
-            <>
-                <div
-                    class="fixed inset-0 z-[70]"
-                    on:click=move |_| close()
-                    on:contextmenu=move |ev| {
-                        ev.prevent_default();
-                        close();
-                    }
-                ></div>
-                <div
-                    class="fixed z-[71] w-40 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-1"
-                    style=format!("left:{left}px; top:{top}px")
-                >
-                    <button class=styles::MENU_ITEM on:click=star>
-                        <span>{star_label}</span>
-                        <span class="text-accent">{icon::star_small()}</span>
-                    </button>
-                    <div class="h-px bg-border my-1"></div>
-                    <button class=styles::MENU_ITEM on:click=delete>
-                        <span class="text-red">"Delete"</span>
-                        <span class="text-red">{icon::trash_small()}</span>
-                    </button>
-                </div>
-            </>
+            <ContextMenuOverlay
+                x=item.x
+                y=item.y
+                est_width=168.0
+                est_height=88.0
+                on_close=Callback::new(move |_| close())
+                menu_class="w-40 backdrop-blur-sm"
+            >
+                <button class=styles::MENU_ITEM on:click=star role="menuitem">
+                    <span>{star_label}</span>
+                    <span class="text-accent">{icon::star_small()}</span>
+                </button>
+                <div class="h-px bg-border my-1"></div>
+                <button class=styles::MENU_ITEM on:click=delete role="menuitem">
+                    <span class="text-red">"Delete"</span>
+                    <span class="text-red">{icon::trash_small()}</span>
+                </button>
+            </ContextMenuOverlay>
         }
         .into_view()
     }
@@ -612,9 +616,6 @@ pub fn SelectionContextMenu(
         let Some((x, y)) = menu.get() else {
             return view! {}.into_view();
         };
-        let size = crate::util::window_size();
-        let left = x.min(size.x - 184.0).max(8.0);
-        let top = y.min(size.y - 84.0).max(8.0);
         let close = move || menu.set(None);
         let save = {
             let context = context.clone();
@@ -628,9 +629,14 @@ pub fn SelectionContextMenu(
             .with(|ids| (ids.len() == 1).then(|| ids[0]));
         let (selected_chart_id, selected_frame_info) = match single_id {
             Some(id) => context.scene.with(|s| {
-                let chart = matches!(s.element_by_id(id), Some(crate::model::Element::Chart(_)))
-                    .then_some(id);
-                let frame = matches!(s.element_by_id(id), Some(crate::model::Element::Frame(_)))
+                let mut chart = None;
+                let mut is_frame = false;
+                s.with_element(id, |el, _| match el {
+                    crate::model::Element::Chart(_) => chart = Some(id),
+                    crate::model::Element::Frame(_) => is_frame = true,
+                    _ => {}
+                });
+                let frame = is_frame
                     .then(|| {
                         s.frames_ordered()
                             .iter()
@@ -645,114 +651,106 @@ pub fn SelectionContextMenu(
         let frames_for_menu = frames.clone();
 
         view! {
-            <>
-                <div
-                    class="fixed inset-0 z-[70]"
-                    on:click=move |_| close()
-                    on:contextmenu=move |ev| {
-                        ev.prevent_default();
-                        close();
-                    }
-                ></div>
-                <div
-                    class="fixed z-[71] w-48 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-1"
-                    style=format!("left:{left}px; top:{top}px")
-                    role="menu"
-                >
-                    {match (selected_chart_id, chart_editing_id) {
-                        (Some(cid), Some(edit_sig)) => view! {
-                            <button
-                                class=styles::MENU_ITEM
-                                on:click=move |_| {
-                                    close();
-                                    edit_sig.set(Some(cid));
-                                }
-                                role="menuitem"
-                            >
-                                <span>"Edit chart data…"</span>
-                                <span class="text-subtle">{icon::chart()}</span>
-                            </button>
-                        }
-                        .into_view(),
-                        _ => view! {}.into_view(),
-                    }}
-                    {match (selected_frame_info, frames_for_menu) {
-                        (Some((fid, fidx)), Some(fctx)) => {
-                            let fctx_focus = fctx.clone();
-                            let fctx_read = fctx.clone();
-                            let fctx_png = fctx.clone();
-                            let fctx_svg = fctx.clone();
-                            let fctx_pdf = fctx.clone();
-                            view! {
-                                <>
-                                    <button
-                                        class=styles::MENU_ITEM
-                                        on:click=move |_| {
-                                            close();
-                                            fctx_focus.focus_frame(fid);
-                                        }
-                                        role="menuitem"
-                                    >
-                                        <span>"Focus frame"</span>
-                                        <span class="text-subtle">{icon::focus()}</span>
-                                    </button>
-                                    <button
-                                        class=styles::MENU_ITEM
-                                        on:click=move |_| {
-                                            close();
-                                            fctx_read.start_read_mode(fidx);
-                                        }
-                                        role="menuitem"
-                                    >
-                                        <span>"Read mode from here"</span>
-                                        <span class="text-subtle">{icon::book_open_small()}</span>
-                                    </button>
-                                    <button
-                                        class=styles::MENU_ITEM
-                                        on:click=move |_| {
-                                            close();
-                                            fctx_png.export_frame(fid, true);
-                                        }
-                                        role="menuitem"
-                                    >
-                                        <span>"Export frame (PNG)"</span>
-                                        <span class="text-subtle">{icon::frame()}</span>
-                                    </button>
-                                    <button
-                                        class=styles::MENU_ITEM
-                                        on:click=move |_| {
-                                            close();
-                                            fctx_svg.export_frame(fid, false);
-                                        }
-                                        role="menuitem"
-                                    >
-                                        <span>"Export frame (SVG)"</span>
-                                        <span class="text-subtle">{icon::frame()}</span>
-                                    </button>
-                                    <button
-                                        class=styles::MENU_ITEM
-                                        on:click=move |_| {
-                                            close();
-                                            fctx_pdf.export_frame_pdf(fid);
-                                        }
-                                        role="menuitem"
-                                    >
-                                        <span>"Export frame (PDF)"</span>
-                                        <span class="text-subtle">{icon::book_open_small()}</span>
-                                    </button>
-                                    <div class="h-px bg-border my-1"></div>
-                                </>
+            <ContextMenuOverlay
+                x=x
+                y=y
+                est_width=184.0
+                est_height=84.0
+                on_close=Callback::new(move |_| close())
+            >
+                {match (selected_chart_id, chart_editing_id) {
+                    (Some(cid), Some(edit_sig)) => view! {
+                        <button
+                            class=styles::MENU_ITEM
+                            on:click=move |_| {
+                                close();
+                                edit_sig.set(Some(cid));
                             }
-                            .into_view()
+                            role="menuitem"
+                        >
+                            <span>"Edit chart data…"</span>
+                            <span class="text-subtle">{icon::chart()}</span>
+                        </button>
+                    }
+                    .into_view(),
+                    _ => view! {}.into_view(),
+                }}
+                {match (selected_frame_info, frames_for_menu) {
+                    (Some((fid, fidx)), Some(fctx)) => {
+                        let fctx_focus = fctx.clone();
+                        let fctx_read = fctx.clone();
+                        let fctx_png = fctx.clone();
+                        let fctx_svg = fctx.clone();
+                        let fctx_pdf = fctx.clone();
+                        view! {
+                            <>
+                                <button
+                                    class=styles::MENU_ITEM
+                                    on:click=move |_| {
+                                        close();
+                                        fctx_focus.focus_frame(fid);
+                                    }
+                                    role="menuitem"
+                                >
+                                    <span>"Focus frame"</span>
+                                    <span class="text-subtle">{icon::focus()}</span>
+                                </button>
+                                <button
+                                    class=styles::MENU_ITEM
+                                    on:click=move |_| {
+                                        close();
+                                        fctx_read.start_read_mode(fidx);
+                                    }
+                                    role="menuitem"
+                                >
+                                    <span>"Read mode from here"</span>
+                                    <span class="text-subtle">{icon::book_open_small()}</span>
+                                </button>
+                                <button
+                                    class=styles::MENU_ITEM
+                                    on:click=move |_| {
+                                        close();
+                                        fctx_png.export_frame(fid, true);
+                                    }
+                                    role="menuitem"
+                                >
+                                    <span>"Export frame (PNG)"</span>
+                                    <span class="text-subtle">{icon::frame()}</span>
+                                </button>
+                                <button
+                                    class=styles::MENU_ITEM
+                                    on:click=move |_| {
+                                        close();
+                                        fctx_svg.export_frame(fid, false);
+                                    }
+                                    role="menuitem"
+                                >
+                                    <span>"Export frame (SVG)"</span>
+                                    <span class="text-subtle">{icon::frame()}</span>
+                                </button>
+                                <button
+                                    class=styles::MENU_ITEM
+                                    on:click=move |_| {
+                                        close();
+                                        fctx_pdf.export_frame_pdf(fid);
+                                    }
+                                    role="menuitem"
+                                >
+                                    <span>"Export frame (PDF)"</span>
+                                    <span class="text-subtle">{icon::book_open_small()}</span>
+                                </button>
+                                <div class="h-px bg-border my-1"></div>
+                            </>
                         }
-                        _ => view! {}.into_view(),
-                    }}
-                    <button class=styles::MENU_ITEM on:click=save role="menuitem">
-                        <span>"Save as snippet"</span>
-                        <span class="text-subtle">{icon::save_snippet()}</span>
-                    </button>
-                </div>
-            </>
+                        .into_view()
+                    }
+                    _ => view! {}.into_view(),
+                }}
+                <button class=styles::MENU_ITEM on:click=save role="menuitem">
+                    <span>"Save as snippet"</span>
+                    <span class="text-subtle">{icon::save_snippet()}</span>
+                </button>
+            </ContextMenuOverlay>
         }
         .into_view()
     }

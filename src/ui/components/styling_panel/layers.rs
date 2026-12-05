@@ -24,7 +24,7 @@ pub fn layers_section(
                 <button
                     class=styles::BTN_LAYER
                     on:click=move |_| {
-                        if !selected_ids.get().is_empty() {
+                        if !selected_ids.with_untracked(Vec::is_empty) {
                             edit_ops::reorder_selection(
                                 scene,
                                 selected_ids,
@@ -41,7 +41,7 @@ pub fn layers_section(
                 <button
                     class=styles::BTN_LAYER
                     on:click=move |_| {
-                        if !selected_ids.get().is_empty() {
+                        if !selected_ids.with_untracked(Vec::is_empty) {
                             edit_ops::reorder_selection(
                                 scene,
                                 selected_ids,
@@ -58,7 +58,7 @@ pub fn layers_section(
                 <button
                     class=styles::BTN_LAYER
                     on:click=move |_| {
-                        if !selected_ids.get().is_empty() {
+                        if !selected_ids.with_untracked(Vec::is_empty) {
                             edit_ops::reorder_selection(
                                 scene,
                                 selected_ids,
@@ -75,7 +75,7 @@ pub fn layers_section(
                 <button
                     class=styles::BTN_LAYER
                     on:click=move |_| {
-                        if !selected_ids.get().is_empty() {
+                        if !selected_ids.with_untracked(Vec::is_empty) {
                             edit_ops::reorder_selection(
                                 scene,
                                 selected_ids,

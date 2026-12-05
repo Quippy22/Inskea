@@ -2,7 +2,7 @@
 
 use super::context::MainMenuContext;
 use crate::tauri_bridge;
-use crate::ui::components::SegmentedControl;
+use crate::ui::components::{ContextMenuOverlay, SegmentedControl};
 use crate::ui::{icon, styles};
 use leptos::*;
 use wasm_bindgen_futures::spawn_local;
@@ -139,96 +139,87 @@ pub(super) fn CardContextMenuOverlay(ctx: StoredValue<MainMenuContext>) -> impl 
         let Some(m) = menu_sig.get() else {
             return view! {}.into_view();
         };
-        let size = crate::util::window_size();
-        let left = m.x.min(size.x - 196.0).max(8.0);
-        let top = m.y.min(size.y - 220.0).max(8.0);
-        let style = format!("left:{left}px;top:{top}px;");
         let path_stored = store_value(m.path);
         let name_stored = store_value(m.name);
 
         view! {
-            <>
-                <div
-                    class="fixed inset-0 z-[58]"
-                    on:click=move |_| menu_sig.set(None)
-                    on:contextmenu=move |ev| {
-                        ev.prevent_default();
-                        menu_sig.set(None);
-                    }
-                ></div>
-                <div
-                    class="fixed z-[59] min-w-44 rounded-lg bg-panel/95 backdrop-blur-md border border-border shadow-xl py-1 text-xs"
-                    style=style
-                    role="menu"
+            <ContextMenuOverlay
+                x=m.x
+                y=m.y
+                est_width=196.0
+                est_height=220.0
+                on_close=Callback::new(move |_| menu_sig.set(None))
+                backdrop_z="z-[58]"
+                menu_z="z-[59]"
+                menu_class="min-w-44 backdrop-blur-md text-xs"
+            >
+                <button
+                    class=styles::MENU_ITEM
+                    role="menuitem"
+                    on:click=move |_| ctx.with_value(|c| c.open_canvas(path_stored.get_value()))
                 >
-                    <button
-                        class=styles::MENU_ITEM
-                        role="menuitem"
-                        on:click=move |_| ctx.with_value(|c| c.open_canvas(path_stored.get_value()))
-                    >
-                        <span>"Open"</span>
-                    </button>
+                    <span>"Open"</span>
+                </button>
+                <button
+                    class=styles::MENU_ITEM
+                    role="menuitem"
+                    on:click=move |_| {
+                        menu_sig.set(None);
+                        ctx.with_value(|c| c.toggle_pin(path_stored.get_value(), m.pinned));
+                    }
+                >
+                    <span>{if m.pinned { "Unpin" } else { "Pin to top" }}</span>
+                </button>
+                <button
+                    class=styles::MENU_ITEM
+                    role="menuitem"
+                    on:click=move |_| {
+                        ctx.with_value(|c| {
+                            c.begin_rename(path_stored.get_value(), name_stored.get_value())
+                        })
+                    }
+                >
+                    <span>"Rename"</span>
+                </button>
+                <button
+                    class=styles::MENU_ITEM
+                    role="menuitem"
+                    on:click=move |_| {
+                        menu_sig.set(None);
+                        ctx.with_value(|c| c.choose_custom_preview(path_stored.get_value()));
+                    }
+                >
+                    <span class="flex items-center gap-2">
+                        {icon::image_small()}
+                        <span>"Set Cover Image…"</span>
+                    </span>
+                </button>
+                {m.has_custom_preview.then(|| view! {
                     <button
                         class=styles::MENU_ITEM
                         role="menuitem"
                         on:click=move |_| {
                             menu_sig.set(None);
-                            ctx.with_value(|c| c.toggle_pin(path_stored.get_value(), m.pinned));
+                            ctx.with_value(|c| c.clear_custom_preview(path_stored.get_value()));
                         }
                     >
-                        <span>{if m.pinned { "Unpin" } else { "Pin to top" }}</span>
+                        <span>"Reset Cover to Board"</span>
                     </button>
-                    <button
-                        class=styles::MENU_ITEM
-                        role="menuitem"
-                        on:click=move |_| {
-                            ctx.with_value(|c| {
-                                c.begin_rename(path_stored.get_value(), name_stored.get_value())
-                            })
-                        }
-                    >
-                        <span>"Rename"</span>
-                    </button>
-                    <button
-                        class=styles::MENU_ITEM
-                        role="menuitem"
-                        on:click=move |_| {
-                            menu_sig.set(None);
-                            ctx.with_value(|c| c.choose_custom_preview(path_stored.get_value()));
-                        }
-                    >
-                        <span class="flex items-center gap-2">
-                            {icon::image_small()}
-                            <span>"Set Cover Image…"</span>
-                        </span>
-                    </button>
-                    {m.has_custom_preview.then(|| view! {
-                        <button
-                            class=styles::MENU_ITEM
-                            role="menuitem"
-                            on:click=move |_| {
-                                menu_sig.set(None);
-                                ctx.with_value(|c| c.clear_custom_preview(path_stored.get_value()));
-                            }
-                        >
-                            <span>"Reset Cover to Board"</span>
-                        </button>
-                    })}
-                    <div class="h-px bg-border/60 my-1"></div>
-                    <button
-                        class="flex items-center justify-between w-full text-left px-4 py-1.5 text-xs text-red hover:bg-red/10 transition-colors"
-                        role="menuitem"
-                        on:click=move |_| {
-                            ctx.with_value(|c| {
-                                c.request_delete(path_stored.get_value(), name_stored.get_value())
-                            });
-                        }
-                    >
-                        <span>"Delete"</span>
-                        <span class="text-red">{icon::trash_small()}</span>
-                    </button>
-                </div>
-            </>
+                })}
+                <div class="h-px bg-border/60 my-1"></div>
+                <button
+                    class="flex items-center justify-between w-full text-left px-4 py-1.5 text-xs text-red hover:bg-red/10 transition-colors"
+                    role="menuitem"
+                    on:click=move |_| {
+                        ctx.with_value(|c| {
+                            c.request_delete(path_stored.get_value(), name_stored.get_value())
+                        });
+                    }
+                >
+                    <span>"Delete"</span>
+                    <span class="text-red">{icon::trash_small()}</span>
+                </button>
+            </ContextMenuOverlay>
         }
         .into_view()
     }

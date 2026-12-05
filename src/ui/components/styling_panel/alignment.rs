@@ -26,7 +26,10 @@ pub fn alignment_section(
     let is_single_frame = Signal::derive(move || {
         let ids = selected_ids.get();
         if ids.len() == 1 {
-            scene.with(|s| matches!(s.element_by_id(ids[0]), Some(Element::Frame(_))))
+            scene.with(|s| {
+                s.with_element(ids[0], |el, _| matches!(el, Element::Frame(_)))
+                    .unwrap_or(false)
+            })
         } else {
             false
         }

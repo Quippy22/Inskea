@@ -10,19 +10,16 @@ pub enum DropdownItem {
         label: &'static str,
         on_click: Rc<dyn Fn()>,
     },
-    /// Non-interactive / placeholder row.
-    #[allow(dead_code)]
-    Disabled { label: &'static str },
     /// Non-clickable header label (e.g. "PNG", "SVG").
     Header { label: &'static str },
     /// Horizontal separator line.
     Separator,
 }
 
-/// A submenu panel rendered at `left: 100%; top: -4px` relative to the
-/// trigger row.  The parent is responsible for showing/hiding via the
-/// `show` signal and for feeding back the mouse-enter/leave state so the
-/// panel stays open while hovered.
+/// A submenu panel rendered adjacent to its trigger row (`left: 100%` by default,
+/// or `right: 100%` when `open_left` is `true`, such as when the toolbar is docked
+/// on the right edge). The parent is responsible for showing/hiding via `show` and
+/// feeding back mouse-enter/leave state so the panel stays open while hovered.
 #[component]
 pub fn Dropdown(
     /// When `true` the panel is rendered.
@@ -33,9 +30,9 @@ pub fn Dropdown(
     on_mouseleave: Rc<dyn Fn()>,
     /// Items to render inside the panel.
     items: Vec<DropdownItem>,
-    /// Optional extra CSS classes beyond `styles::MENU_DROPDOWN`.
-    #[prop(optional)]
-    _extra_class: &'static str,
+    /// Open the fly-out panel to the left of the trigger row instead of the right.
+    #[prop(default = Signal::derive(|| false))]
+    open_left: Signal<bool>,
 ) -> impl IntoView {
     move || {
         if !show.get() {
@@ -44,11 +41,18 @@ pub fn Dropdown(
 
         let me = on_mouseenter.clone();
         let ml = on_mouseleave.clone();
+        let placement = move || {
+            if open_left.get() {
+                "right: 100%; left: auto; top: -4px;"
+            } else {
+                "left: 100%; right: auto; top: -4px;"
+            }
+        };
 
         view! {
             <div
                 class=styles::MENU_DROPDOWN
-                style="left: 100%; top: -4px;"
+                style=placement
                 on:mouseenter=move |_| me()
                 on:mouseleave=move |_| ml()
             >
@@ -61,18 +65,6 @@ pub fn Dropdown(
                                 view! {
                                     <button class=styles::MENU_ITEM on:click=move |_| (cb)()>
                                         {*label}
-                                    </button>
-                                }
-                                    .into_view()
-                            }
-                            DropdownItem::Disabled { label } => {
-                                view! {
-                                    <button
-                                        class="flex items-center justify-between w-full text-left px-4 py-1.5 text-sm text-subtle/50 cursor-not-allowed select-none"
-                                        disabled=true
-                                        title="Coming soon"
-                                    >
-                                        <span>{*label}</span>
                                     </button>
                                 }
                                     .into_view()

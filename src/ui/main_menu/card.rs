@@ -1,52 +1,126 @@
 //! Single canvas preview card in the Main Menu grid.
 
 use super::context::MainMenuContext;
-use super::data::{format_file_size, format_relative_time, CanvasCardData, CardContextMenu};
+use super::data::{format_file_size, format_relative_time, CardContextMenu};
 use crate::ui::icon;
 use leptos::*;
 use wasm_bindgen::JsCast;
 
+#[derive(Clone, PartialEq, Eq)]
+enum ThumbState {
+    Ready(String),
+    Empty,
+    Loading,
+}
+
 #[component]
 pub(super) fn CanvasCard(
-    card: CanvasCardData,
-    global_idx: usize,
-    now_ms: u64,
-    is_open: bool,
+    path: String,
+    now_ms: Memo<u64>,
     rename_input_ref: NodeRef<leptos::html::Input>,
     ctx: StoredValue<MainMenuContext>,
 ) -> impl IntoView {
+    let entries = ctx.with_value(|c| c.entries);
     let thumbnails = ctx.with_value(|c| c.thumbnails);
     let failed_thumbs = ctx.with_value(|c| c.failed_thumbs);
     let selected_path = ctx.with_value(|c| c.selected_path);
+    let saved_path = ctx.with_value(|c| c.doc.saved_path);
 
-    let pinned = card.pinned;
-    let element_count = card.element_count;
-    let has_custom = card.custom_preview_path.is_some();
-    let quick_badge = (global_idx < 3).then(|| format!("Ctrl+{}", global_idx + 1));
+    let path_stored = store_value(path);
 
-    let ts = card.last_opened_ms.unwrap_or(0).max(card.modified_ms);
-    let meta_line = format!(
-        "{} {} · {} · {}",
-        card.element_count,
-        if card.element_count == 1 {
-            "item"
+    let card_entry = create_memo(move |_| {
+        path_stored.with_value(|p| {
+            entries.with(|list| {
+                list.iter()
+                    .enumerate()
+                    .find(|(_, c)| c.path == *p)
+                    .map(|(i, c)| (i, c.clone()))
+            })
+        })
+    });
+
+    let is_open = create_memo(move |_| {
+        path_stored.with_value(|p| saved_path.with(|sp| sp.as_deref() == Some(p.as_str())))
+    });
+
+    let is_selected = create_memo(move |_| {
+        path_stored.with_value(|p| selected_path.with(|sel| sel.as_deref() == Some(p.as_str())))
+    });
+
+    let is_renaming = create_memo(move |_| {
+        path_stored.with_value(|p| {
+            ctx.with_value(|c| c.renaming_path.with(|rp| rp.as_deref() == Some(p.as_str())))
+        })
+    });
+
+    let pinned = create_memo(move |_| {
+        card_entry.with(|entry| entry.as_ref().is_some_and(|(_, c)| c.pinned))
+    });
+
+    let card_name = create_memo(move |_| {
+        card_entry.with(|entry| {
+            entry
+                .as_ref()
+                .map(|(_, c)| c.name.clone())
+                .unwrap_or_default()
+        })
+    });
+
+    let quick_badge = create_memo(move |_| {
+        card_entry.with(|entry| {
+            entry
+                .as_ref()
+                .and_then(|(idx, _)| (*idx < 3).then(|| format!("Ctrl+{}", idx + 1)))
+        })
+    });
+
+    let meta_line = create_memo(move |_| {
+        let now = now_ms.get();
+        card_entry.with(|entry| {
+            entry
+                .as_ref()
+                .map(|(_, card)| {
+                    let ts = card.last_opened_ms.unwrap_or(0).max(card.modified_ms);
+                    format!(
+                        "{} {} · {} · {}",
+                        card.element_count,
+                        if card.element_count == 1 {
+                            "item"
+                        } else {
+                            "items"
+                        },
+                        format_file_size(card.size_bytes),
+                        format_relative_time(ts, now),
+                    )
+                })
+                .unwrap_or_default()
+        })
+    });
+
+    // Per-card thumbnail memo so streaming thumbnail updates only re-render the affected card.
+    let thumb_state = create_memo(move |_| {
+        if let Some(url) = path_stored.with_value(|p| thumbnails.with(|m| m.get(p).cloned())) {
+            return ThumbState::Ready(url);
+        }
+        let empty =
+            card_entry.with(|entry| entry.as_ref().is_some_and(|(_, c)| c.element_count == 0));
+        if empty || path_stored.with_value(|p| failed_thumbs.with(|s| s.contains(p))) {
+            ThumbState::Empty
         } else {
-            "items"
-        },
-        format_file_size(card.size_bytes),
-        format_relative_time(ts, now_ms),
-    );
-
-    let path_stored = store_value(card.path);
-    let name_stored = store_value(card.name);
+            ThumbState::Loading
+        }
+    });
 
     let open_context_menu = move |x: f64, y: f64| {
+        let Some((_, card)) = card_entry.get_untracked() else {
+            return;
+        };
         ctx.with_value(|c| {
             c.menu.set(Some(CardContextMenu {
                 path: path_stored.get_value(),
-                name: name_stored.get_value(),
-                pinned,
-                has_custom_preview: has_custom,
+                name: card.name,
+                pinned: card.pinned,
+                has_custom_preview: card.custom_preview_path.is_some(),
                 x,
                 y,
             }));
@@ -54,11 +128,9 @@ pub(super) fn CanvasCard(
     };
 
     let card_border = move || {
-        let is_selected = path_stored
-            .with_value(|p| selected_path.with(|sel| sel.as_deref() == Some(p.as_str())));
-        if is_selected {
+        if is_selected.get() {
             "group relative rounded-lg border border-accent ring-2 ring-accent/40 bg-panel/80 overflow-hidden transition-colors cursor-pointer"
-        } else if is_open {
+        } else if is_open.get() {
             "group relative rounded-lg border border-accent/60 bg-panel/60 hover:bg-panel/90 overflow-hidden transition-colors cursor-pointer"
         } else {
             "group relative rounded-lg border border-border/80 bg-panel/45 hover:border-subtle hover:bg-panel/80 overflow-hidden transition-colors cursor-pointer"
@@ -69,13 +141,7 @@ pub(super) fn CanvasCard(
         <div
             class=card_border
             on:click=move |_| {
-                let renaming_this = path_stored.with_value(|p| {
-                    ctx.with_value(|c| {
-                        c.renaming_path
-                            .with_untracked(|rp| rp.as_deref() == Some(p.as_str()))
-                    })
-                });
-                if !renaming_this {
+                if !is_renaming.get_untracked() {
                     ctx.with_value(|c| c.open_canvas(path_stored.get_value()));
                 }
             }
@@ -86,55 +152,51 @@ pub(super) fn CanvasCard(
             }
         >
             <div class="relative aspect-[16/10] bg-surface/50 border-b border-border/60 overflow-hidden flex items-center justify-center">
-                {move || {
-                    let thumb_url = path_stored
-                        .with_value(|p| thumbnails.with(|m| m.get(p).cloned()));
-                    if let Some(url) = thumb_url {
-                        view! {
-                            <img
-                                src=url
-                                alt=""
-                                class="w-full h-full object-contain"
-                                draggable="false"
-                            />
-                        }
-                        .into_view()
-                    } else if element_count == 0
-                        || path_stored.with_value(|p| failed_thumbs.with(|s| s.contains(p)))
-                    {
-                        view! {
-                            <div class="w-16 h-10 rounded border border-dashed border-border/80"></div>
-                        }
-                        .into_view()
-                    } else {
-                        view! {
-                            <span class="text-[11px] text-subtle">"Rendering…"</span>
-                        }
-                        .into_view()
+                {move || match thumb_state.get() {
+                    ThumbState::Ready(url) => view! {
+                        <img
+                            src=url
+                            alt=""
+                            class="w-full h-full object-contain"
+                            draggable="false"
+                        />
                     }
+                    .into_view(),
+                    ThumbState::Empty => view! {
+                        <div class="w-16 h-10 rounded border border-dashed border-border/80"></div>
+                    }
+                    .into_view(),
+                    ThumbState::Loading => view! {
+                        <span class="text-[11px] text-subtle">"Rendering…"</span>
+                    }
+                    .into_view(),
                 }}
 
-                {quick_badge.map(|b| view! {
-                    <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-bg/75 backdrop-blur-sm border border-border/70 font-mono text-[10px] text-subtle">
-                        {b}
-                    </span>
-                })}
+                {move || {
+                    quick_badge.get().map(|b| view! {
+                        <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-bg/75 backdrop-blur-sm border border-border/70 font-mono text-[10px] text-subtle">
+                            {b}
+                        </span>
+                    })
+                }}
 
                 <div class="absolute top-2 right-2 flex items-center gap-1">
                     <button
                         type="button"
-                        class=if pinned {
-                            "p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-accent border border-accent/40 transition-opacity"
-                        } else {
-                            "p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-subtle hover:text-fg border border-border/70 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+                        class=move || {
+                            if pinned.get() {
+                                "p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-accent border border-accent/40 transition-opacity"
+                            } else {
+                                "p-1.5 rounded-md bg-bg/80 backdrop-blur-sm text-subtle hover:text-fg border border-border/70 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+                            }
                         }
-                        title=if pinned { "Unpin" } else { "Pin" }
+                        title=move || if pinned.get() { "Unpin" } else { "Pin" }
                         on:click=move |ev: web_sys::MouseEvent| {
                             ev.stop_propagation();
-                            ctx.with_value(|c| c.toggle_pin(path_stored.get_value(), pinned));
+                            ctx.with_value(|c| c.toggle_pin(path_stored.get_value(), pinned.get_untracked()));
                         }
                     >
-                        {icon::pin_small(pinned)}
+                        {move || icon::pin_small(pinned.get())}
                     </button>
                     <button
                         type="button"
@@ -162,10 +224,7 @@ pub(super) fn CanvasCard(
             <div class="px-3.5 py-2.5">
                 <div class="flex items-center justify-between gap-2">
                     {move || {
-                        let is_renaming = path_stored.with_value(|p| {
-                            ctx.with_value(|c| c.renaming_path.with(|rp| rp.as_deref() == Some(p.as_str())))
-                        });
-                        if is_renaming {
+                        if is_renaming.get() {
                             view! {
                                 <input
                                     node_ref=rename_input_ref
@@ -193,22 +252,22 @@ pub(super) fn CanvasCard(
                                     on:dblclick=move |ev: web_sys::MouseEvent| {
                                         ev.stop_propagation();
                                         ctx.with_value(|c| {
-                                            c.begin_rename(path_stored.get_value(), name_stored.get_value());
+                                            c.begin_rename(path_stored.get_value(), card_name.get_untracked());
                                         });
                                     }
                                 >
-                                    {name_stored.get_value()}
+                                    {move || card_name.get()}
                                 </span>
                             }
                             .into_view()
                         }
                     }}
-                    {is_open.then(|| view! {
+                    <Show when=move || is_open.get()>
                         <span class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" title="Currently open"></span>
-                    })}
+                    </Show>
                 </div>
                 <div class="mt-0.5 text-[11px] text-subtle tabular-nums truncate">
-                    {meta_line}
+                    {move || meta_line.get()}
                 </div>
             </div>
         </div>

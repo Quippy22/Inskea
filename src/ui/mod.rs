@@ -30,14 +30,12 @@ pub use catalogue::{
     CatalogueContext, CatalogueContextMenu, CatalogueTab, SaveSnippetDialog, SelectionContextMenu,
 };
 pub use chart_editor::ChartDataEditor;
-#[allow(unused_imports)]
-pub use components::{LogoAnimation, OpeningScreen};
+pub use components::OpeningScreen;
 pub use frames::{FrameReaderOverlay, FramesContext, FramesContextMenu};
 pub use main_menu::{DeleteUndoBanner, MainMenu, MainMenuButton, MainMenuContext};
-#[allow(unused_imports)]
 pub use panel_zone::{
-    grip_line_horizontal, grip_line_vertical, shapes_container_class, toolbar_container_class,
-    tools_container_class, DraggedPanel, PanelDrag, PanelSnapHighlight, PanelZone,
+    grip_line_horizontal, grip_line_vertical, shapes_container_class, DraggedPanel, PanelDrag,
+    PanelSnapHighlight, PanelZone,
 };
 pub use settings::SettingsPanel;
 pub use shortcuts_modal::ShortcutsModal;

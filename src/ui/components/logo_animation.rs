@@ -1,5 +1,5 @@
 use leptos::*;
-#[allow(unused_imports)]
+#[cfg(target_arch = "wasm32")]
 use std::time::Duration;
 
 /// Reusable Inskea animated logo component based on the technical drafting compass,
@@ -172,7 +172,6 @@ pub fn OpeningScreen(
     loaded: Signal<bool>,
     /// Minimum duration to show the splash screen before dissolving (ms)
     #[prop(default = 700)]
-    #[allow(unused_variables)]
     min_duration_ms: u64,
 ) -> impl IntoView {
     let visible = create_rw_signal(true);
@@ -188,7 +187,10 @@ pub fn OpeningScreen(
         Duration::from_millis(min_duration_ms),
     );
     #[cfg(not(target_arch = "wasm32"))]
-    min_time_elapsed.set(true);
+    {
+        let _ = min_duration_ms;
+        min_time_elapsed.set(true);
+    }
 
     // Watch for both loaded and min_time_elapsed
     create_effect(move |_| {
@@ -211,18 +213,11 @@ pub fn OpeningScreen(
             return view! {}.into_view();
         }
 
-        let dissolve_class = if dissolving.get() {
-            "animate-splash-fade-out pointer-events-none"
-        } else {
-            ""
-        };
-
         view! {
             <div
-                class=format!(
-                    "fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[var(--color-bg,#0f172a)] select-none overflow-hidden transition-all duration-400 {}",
-                    dissolve_class
-                )
+                class="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[var(--color-bg,#0f172a)] select-none overflow-hidden transition-all duration-400"
+                class:animate-splash-fade-out=move || dissolving.get()
+                class:pointer-events-none=move || dissolving.get()
                 aria-label="Loading Inskea"
             >
                 // Subtle radial glow centered behind logo

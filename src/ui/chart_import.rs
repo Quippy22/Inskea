@@ -29,29 +29,6 @@ pub struct ChartImport {
 }
 
 impl ChartImport {
-    /// Insert a new chart of the requested `ChartKind` at the centre of the viewport.
-    #[allow(dead_code)]
-    pub fn insert_chart(&self, kind: ChartKind) {
-        self.default_chart_style.update(|cs| cs.kind = kind);
-        let centre = self.view_centre();
-        let style = self.default_style.get_untracked();
-        let mut chart_style = self.default_chart_style.get_untracked();
-        chart_style.kind = kind;
-
-        let mut chart = Chart::new_at(centre, kind, style.stroke_color);
-        chart.data.style = style;
-        chart.apply_chart_style(&chart_style);
-
-        let mut new_id = 0;
-        edit_ops::mutate_scene(self.doc.scene, &self.push_snapshot, |scene| {
-            scene.add_element(Element::Chart(chart));
-            new_id = scene.next_id - 1;
-        });
-        self.doc.selected_ids.set(vec![new_id]);
-        self.canvas_mode.set(CanvasMode::Select);
-        self.doc.show_welcome.set(false);
-    }
-
     /// Switch the active tool to `Tool::Chart` in Draw mode so the user can drag out a chart.
     pub fn start_draw_chart(&self, kind: ChartKind) {
         self.default_chart_style.update(|cs| cs.kind = kind);

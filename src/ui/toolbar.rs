@@ -56,7 +56,12 @@ impl SubmenuHover {
         self.panel.set(false);
     }
 
-    fn render(&self, label: &'static str, items: Vec<DropdownItem>) -> View {
+    fn render(
+        &self,
+        label: &'static str,
+        items: Vec<DropdownItem>,
+        open_left: Signal<bool>,
+    ) -> View {
         let trigger = self.trigger;
         let panel = self.panel;
         let show = self.show;
@@ -68,13 +73,20 @@ impl SubmenuHover {
             >
                 <button class=styles::MENU_ITEM>
                     <span>{label}</span>
-                    {icon::chevron_right()}
+                    {move || {
+                        if open_left.get() {
+                            icon::chevron_left().into_view()
+                        } else {
+                            icon::chevron_right().into_view()
+                        }
+                    }}
                 </button>
                 <Dropdown
                     show=show
                     on_mouseenter=Rc::new(move || panel.set(true))
                     on_mouseleave=Rc::new(move || panel.set(false))
                     items=items
+                    open_left=open_left
                 />
             </div>
         }
@@ -250,32 +262,23 @@ where
                         notifications,
                         move |rect| {
                             close_menu();
-                            let svg = scene.with(|s| export::scene_to_svg_crop(s, rect, bg));
+                            let svg =
+                                scene.with_untracked(|s| export::scene_to_svg_crop(s, rect, bg));
                             deliver_image(fmt, svg, &filename_stem, notifications);
                         },
                     );
                 }
                 ExportScope::Selection => {
                     let selected = doc.selected_ids.get_untracked();
-                    let filename_stem = format!("{stem}-selection");
                     if selected.is_empty() {
-                        let scene = doc.scene;
-                        arm_crop_export(
-                            export_crop_active,
-                            on_crop_export,
-                            notifications,
-                            move |rect| {
-                                close_menu();
-                                let svg = scene.with(|s| export::scene_to_svg_crop(s, rect, bg));
-                                deliver_image(fmt, svg, &filename_stem, notifications);
-                            },
-                        );
+                        notify::error(notifications, "Nothing selected to export.");
                         return;
                     }
-                    let vp = viewport.get();
-                    let svg = doc
-                        .scene
-                        .with(|s| export::scene_to_svg(s, &vp, window_size(), Some(&selected), bg));
+                    let filename_stem = format!("{stem}-selection");
+                    let vp = viewport.get_untracked();
+                    let svg = doc.scene.with_untracked(|s| {
+                        export::scene_to_svg(s, &vp, window_size(), Some(&selected), bg)
+                    });
                     if svg.is_empty() {
                         notify::error(notifications, "Nothing to export.");
                         return;
@@ -283,10 +286,10 @@ where
                     deliver_image(fmt, svg, &filename_stem, notifications);
                 }
                 ExportScope::Canvas => {
-                    let vp = viewport.get();
+                    let vp = viewport.get_untracked();
                     let svg = doc
                         .scene
-                        .with(|s| export::scene_to_svg(s, &vp, window_size(), None, bg));
+                        .with_untracked(|s| export::scene_to_svg(s, &vp, window_size(), None, bg));
                     deliver_image(fmt, svg, &stem, notifications);
                 }
             }
@@ -355,7 +358,7 @@ where
                     on_crop_export,
                     notifications,
                     move |rect| {
-                        scene.with(|s| {
+                        scene.with_untracked(|s| {
                             export::export_crop_pdf(
                                 s,
                                 rect,
@@ -369,7 +372,7 @@ where
                 return;
             }
 
-            let vp = viewport.get();
+            let vp = viewport.get_untracked();
             let screen = window_size();
             let selected = doc.selected_ids.get_untracked();
             let (selected_ref, filename) = match scope {
@@ -536,6 +539,8 @@ where
     let toolbar_ref = drag.panel_ref;
     let grip_ref = drag.grip_ref;
     let effective_zone = drag.effective_zone;
+    let submenu_open_left = Signal::derive(move || effective_zone.get() == PanelZone::Right);
+    let zoom_pct = create_memo(move |_| (viewport.get().zoom * 100.0).round() as i64);
 
     let menu_dropdown_class = move || {
         match effective_zone.get() {
@@ -620,10 +625,7 @@ where
                     on:click=move |_| viewport.update(|vp| vp.zoom = 1.0)
                     title="Reset zoom to 100%"
                 >
-                    {move || {
-                        let pct = (viewport.get().zoom * 100.0).round() as i64;
-                        format!("{}%", pct)
-                    }}
+                    {move || format!("{}%", zoom_pct.get())}
                 </button>
                 <button
                     class=styles::BTN_GHOST
@@ -638,7 +640,7 @@ where
                     <button
                         class=styles::BTN_GHOST
                         on:click=move |_| {
-                            if menu_open.get() {
+                            if menu_open.get_untracked() {
                                 close_menu();
                             } else {
                                 menu_open.set(true);
@@ -659,10 +661,10 @@ where
                                     on:click=move |_| close_menu()
                                 ></div>
                                 <div class=menu_dropdown_class>
-                                    {file_sub.render("File", file_items.clone())}
-                                    {tools_sub.render("Tools", tools_items.clone())}
-                                    {import_sub.render("Import", import_items.clone())}
-                                    {export_sub.render("Export", export_items.clone())}
+                                    {file_sub.render("File", file_items.clone(), submenu_open_left)}
+                                    {tools_sub.render("Tools", tools_items.clone(), submenu_open_left)}
+                                    {import_sub.render("Import", import_items.clone(), submenu_open_left)}
+                                    {export_sub.render("Export", export_items.clone(), submenu_open_left)}
                                     <button
                                         class=styles::MENU_ITEM
                                         on:click=move |_| {

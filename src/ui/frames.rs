@@ -2,7 +2,7 @@ use crate::canvas::settings::CanvasSettings;
 use crate::canvas::{CanvasMode, Viewport};
 use crate::edit_ops;
 use crate::model::{Bounds, ElementId, Frame, FramePreset, Scene};
-use crate::ui::components::IconButton;
+use crate::ui::components::{ContextMenuOverlay, IconButton};
 use crate::ui::dock::Tool;
 use crate::ui::notify::Notifications;
 use crate::ui::{export, icon, styles};
@@ -45,7 +45,7 @@ impl FramesContext {
     pub fn focus_frame(&self, frame_id: ElementId) {
         let bounds = self
             .scene
-            .with_untracked(|s| s.element_by_id(frame_id).map(|el| el.bounds()));
+            .with_untracked(|s| s.with_element(frame_id, |el, _| el.bounds()));
         if let Some(rect) = bounds {
             let screen = window_size();
             self.viewport
@@ -95,8 +95,13 @@ impl FramesContext {
 
     /// Start inline renaming a frame.
     pub fn begin_rename(&self, frame: &Frame) {
-        self.rename_draft.set(frame.name.clone());
-        self.renaming_id.set(Some(frame.data.id));
+        self.begin_rename_by_id(frame.data.id, frame.name.clone());
+    }
+
+    /// Start inline renaming a frame by ID and current name.
+    pub fn begin_rename_by_id(&self, id: ElementId, name: String) {
+        self.rename_draft.set(name);
+        self.renaming_id.set(Some(id));
     }
 
     /// Commit the current inline rename draft.
@@ -111,10 +116,11 @@ impl FramesContext {
             return;
         }
         let changed = self.scene.with_untracked(|s| {
-            matches!(
-                s.element_by_id(id),
-                Some(crate::model::Element::Frame(f)) if f.name != trimmed
+            s.with_element(
+                id,
+                |el, _| matches!(el, crate::model::Element::Frame(f) if f.name != trimmed),
             )
+            .unwrap_or(false)
         });
         if changed {
             edit_ops::mutate_scene(self.scene, &self.push_snapshot, |s| {
@@ -519,9 +525,6 @@ pub fn FramesContextMenu(context: FramesContext) -> impl IntoView {
         let Some(item) = menu.get() else {
             return view! {}.into_view();
         };
-        let size = window_size();
-        let left = item.x.min(size.x - 196.0).max(8.0);
-        let top = item.y.min(size.y - 220.0).max(8.0);
         let close = move || menu.set(None);
 
         let ctx_png = context.clone();
@@ -533,109 +536,102 @@ pub fn FramesContextMenu(context: FramesContext) -> impl IntoView {
         let ctx_delete = context.clone();
 
         view! {
-            <>
-                <div
-                    class="fixed inset-0 z-[70]"
-                    on:click=move |_| close()
-                    on:contextmenu=move |ev| {
-                        ev.prevent_default();
+            <ContextMenuOverlay
+                x=item.x
+                y=item.y
+                est_width=196.0
+                est_height=220.0
+                on_close=Callback::new(move |_| close())
+            >
+                <button
+                    class=styles::MENU_ITEM
+                    on:click=move |_| {
                         close();
+                        ctx_png.export_frame(item.id, true);
                     }
-                ></div>
-                <div
-                    class="fixed z-[71] w-48 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-1"
-                    style=format!("left:{left}px; top:{top}px")
-                    role="menu"
+                    role="menuitem"
                 >
-                    <button
-                        class=styles::MENU_ITEM
-                        on:click=move |_| {
-                            close();
-                            ctx_png.export_frame(item.id, true);
+                    <span>"Export as PNG"</span>
+                    <span class="text-subtle">{icon::frame()}</span>
+                </button>
+                <button
+                    class=styles::MENU_ITEM
+                    on:click=move |_| {
+                        close();
+                        ctx_svg.export_frame(item.id, false);
+                    }
+                    role="menuitem"
+                >
+                    <span>"Export as SVG"</span>
+                    <span class="text-subtle">{icon::frame()}</span>
+                </button>
+                <button
+                    class=styles::MENU_ITEM
+                    on:click=move |_| {
+                        close();
+                        ctx_pdf.export_frame_pdf(item.id);
+                    }
+                    role="menuitem"
+                >
+                    <span>"Export as PDF"</span>
+                    <span class="text-subtle">{icon::book_open_small()}</span>
+                </button>
+                <div class="h-px bg-border my-1"></div>
+                <button
+                    class=styles::MENU_ITEM
+                    on:click=move |_| {
+                        close();
+                        ctx_focus.focus_frame(item.id);
+                    }
+                    role="menuitem"
+                >
+                    <span>"Focus frame"</span>
+                    <span class="text-subtle">{icon::focus_small()}</span>
+                </button>
+                <button
+                    class=styles::MENU_ITEM
+                    on:click=move |_| {
+                        close();
+                        let frame_name = ctx_rename.scene.with_untracked(|s| {
+                            s.with_element(item.id, |el, _| match el {
+                                crate::model::Element::Frame(f) => Some(f.name.clone()),
+                                _ => None,
+                            })
+                            .flatten()
+                        });
+                        if let Some(name) = frame_name {
+                            ctx_rename.begin_rename_by_id(item.id, name);
                         }
-                        role="menuitem"
-                    >
-                        <span>"Export as PNG"</span>
-                        <span class="text-subtle">{icon::frame()}</span>
-                    </button>
-                    <button
-                        class=styles::MENU_ITEM
-                        on:click=move |_| {
-                            close();
-                            ctx_svg.export_frame(item.id, false);
-                        }
-                        role="menuitem"
-                    >
-                        <span>"Export as SVG"</span>
-                        <span class="text-subtle">{icon::frame()}</span>
-                    </button>
-                    <button
-                        class=styles::MENU_ITEM
-                        on:click=move |_| {
-                            close();
-                            ctx_pdf.export_frame_pdf(item.id);
-                        }
-                        role="menuitem"
-                    >
-                        <span>"Export as PDF"</span>
-                        <span class="text-subtle">{icon::book_open_small()}</span>
-                    </button>
-                    <div class="h-px bg-border my-1"></div>
-                    <button
-                        class=styles::MENU_ITEM
-                        on:click=move |_| {
-                            close();
-                            ctx_focus.focus_frame(item.id);
-                        }
-                        role="menuitem"
-                    >
-                        <span>"Focus frame"</span>
-                        <span class="text-subtle">{icon::focus_small()}</span>
-                    </button>
-                    <button
-                        class=styles::MENU_ITEM
-                        on:click=move |_| {
-                            close();
-                            let frame_opt = ctx_rename.scene.with_untracked(|s| {
-                                match s.element_by_id(item.id) {
-                                    Some(crate::model::Element::Frame(f)) => Some(f.clone()),
-                                    _ => None,
-                                }
-                            });
-                            if let Some(f) = frame_opt {
-                                ctx_rename.begin_rename(&f);
-                            }
-                        }
-                        role="menuitem"
-                    >
-                        <span>"Rename"</span>
-                        <span class="text-subtle">{icon::pencil_small()}</span>
-                    </button>
-                    <button
-                        class=styles::MENU_ITEM
-                        on:click=move |_| {
-                            close();
-                            ctx_read.start_read_mode(item.index);
-                        }
-                        role="menuitem"
-                    >
-                        <span>"Read mode from here"</span>
-                        <span class="text-subtle">{icon::book_open_small()}</span>
-                    </button>
-                    <div class="h-px bg-border my-1"></div>
-                    <button
-                        class=styles::MENU_ITEM
-                        on:click=move |_| {
-                            close();
-                            ctx_delete.delete_frame(item.id);
-                        }
-                        role="menuitem"
-                    >
-                        <span class="text-red">"Delete"</span>
-                        <span class="text-red">{icon::trash_small()}</span>
-                    </button>
-                </div>
-            </>
+                    }
+                    role="menuitem"
+                >
+                    <span>"Rename"</span>
+                    <span class="text-subtle">{icon::pencil_small()}</span>
+                </button>
+                <button
+                    class=styles::MENU_ITEM
+                    on:click=move |_| {
+                        close();
+                        ctx_read.start_read_mode(item.index);
+                    }
+                    role="menuitem"
+                >
+                    <span>"Read mode from here"</span>
+                    <span class="text-subtle">{icon::book_open_small()}</span>
+                </button>
+                <div class="h-px bg-border my-1"></div>
+                <button
+                    class=styles::MENU_ITEM
+                    on:click=move |_| {
+                        close();
+                        ctx_delete.delete_frame(item.id);
+                    }
+                    role="menuitem"
+                >
+                    <span class="text-red">"Delete"</span>
+                    <span class="text-red">{icon::trash_small()}</span>
+                </button>
+            </ContextMenuOverlay>
         }
         .into_view()
     }
@@ -650,9 +646,9 @@ pub fn FrameReaderOverlay(context: FramesContext) -> impl IntoView {
     // ArrowRight / ArrowDown / PageDown / Space -> next frame
     // ArrowLeft / ArrowUp / PageUp -> previous frame
     // Escape -> exit Read Mode
-    {
+    let keydown_handle = {
         let ctx = context.clone();
-        let _ = window_event_listener(
+        window_event_listener(
             leptos::ev::keydown,
             move |event: leptos::ev::KeyboardEvent| {
                 if ctx.read_mode_index.get_untracked().is_none() {
@@ -677,18 +673,23 @@ pub fn FrameReaderOverlay(context: FramesContext) -> impl IntoView {
                     _ => {}
                 }
             },
-        );
-    }
+        )
+    };
 
     // Re-fit the active frame if the window is resized while in Read Mode.
-    {
+    let resize_handle = {
         let ctx = context.clone();
-        let _ = window_event_listener(leptos::ev::resize, move |_| {
+        window_event_listener(leptos::ev::resize, move |_| {
             if let Some(idx) = ctx.read_mode_index.get_untracked() {
                 ctx.go_to_read_index(idx);
             }
-        });
-    }
+        })
+    };
+
+    on_cleanup(move || {
+        keydown_handle.remove();
+        resize_handle.remove();
+    });
 
     move || {
         let Some(idx) = read_index.get() else {

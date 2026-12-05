@@ -37,6 +37,12 @@ fn evict_cover_cache(canvas_path: &str) {
     });
 }
 
+fn evict_thumb_cache(canvas_path: &str) {
+    THUMB_CACHE.with(|c| {
+        c.borrow_mut().retain(|(p, _, _), _| p != canvas_path);
+    });
+}
+
 #[derive(Clone)]
 pub struct MainMenuContext {
     pub open: RwSignal<bool>,
@@ -556,6 +562,7 @@ impl MainMenuContext {
                 map.remove(&pending.path);
             });
             evict_cover_cache(&pending.path);
+            evict_thumb_cache(&pending.path);
 
             if let Some(content) = content {
                 let id = NEXT_UNDO_ID.fetch_add(1, Ordering::Relaxed);
@@ -644,6 +651,7 @@ impl MainMenuContext {
             match tauri_bridge::rename_canvas(&old_path, &draft).await {
                 Ok(new_path) => {
                     evict_cover_cache(&old_path);
+                    evict_thumb_cache(&old_path);
                     if ctx.doc.saved_path.get_untracked().as_deref() == Some(old_path.as_str()) {
                         ctx.doc.saved_path.set(Some(new_path));
                     }

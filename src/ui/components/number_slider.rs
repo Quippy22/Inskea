@@ -18,10 +18,10 @@ pub fn NumberSlider(
         snapped.clamp(min, max)
     };
 
-    let local = create_rw_signal(value.get());
+    let local = create_rw_signal(value.get_untracked());
 
     let commit: Rc<dyn Fn()> = Rc::new(move || {
-        let v = local.get();
+        let v = local.get_untracked();
         value.set(v);
         if let Some(ref f) = on_change {
             f(v);
@@ -57,23 +57,26 @@ pub fn NumberSlider(
         update_from_event(&local, &snap, min, max, &track_ref, &ev);
     };
 
-    // These window listeners outlive the component (the settings panel is
-    // rebuilt each time it opens), so they must not touch disposed signals.
-    let _ = window_event_listener(ev::mousemove, move |ev| {
-        if dragging.try_get().unwrap_or(false) {
+    let move_handle = window_event_listener(ev::mousemove, move |ev| {
+        if dragging.try_get_untracked().unwrap_or(false) {
             update_from_event(&local, &snap, min, max, &track_ref, &ev);
         }
     });
 
-    {
+    let up_handle = {
         let commit = Rc::clone(&commit);
-        let _ = window_event_listener(ev::mouseup, move |_| {
-            if dragging.try_get().unwrap_or(false) {
+        window_event_listener(ev::mouseup, move |_| {
+            if dragging.try_get_untracked().unwrap_or(false) {
                 dragging.try_set(false);
                 commit();
             }
-        });
-    }
+        })
+    };
+
+    on_cleanup(move || {
+        move_handle.remove();
+        up_handle.remove();
+    });
 
     let pct = move || {
         let v = local.get();

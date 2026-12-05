@@ -10,7 +10,8 @@ use leptos::*;
 #[component]
 pub fn CanvasStatus(scene: RwSignal<Scene>, viewport: RwSignal<Viewport>) -> impl IntoView {
     let screen_size = create_rw_signal(window_size());
-    let _ = window_event_listener(ev::resize, move |_| screen_size.set(window_size()));
+    let resize_handle = window_event_listener(ev::resize, move |_| screen_size.set(window_size()));
+    on_cleanup(move || resize_handle.remove());
 
     let counts = create_memo(move |_| scene.with(|s| (s.element_count(), s.group_count())));
 

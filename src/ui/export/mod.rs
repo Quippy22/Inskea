@@ -75,10 +75,6 @@ pub fn frame_filename_stem(raw: &str, fallback_index: u32) -> String {
     }
 }
 
-pub fn download_string(content: &str, filename: &str) {
-    browser_io::download_text(content, filename);
-}
-
 /// Export the current document as a `.skea` file via native save dialog (desktop)
 /// or browser download.
 pub fn export_skea(doc: &DocContext) {
@@ -104,8 +100,10 @@ pub fn export_skea(doc: &DocContext) {
                 }
             }
         });
+    } else if browser_io::download_text(&content, &default_name) {
+        notify::info(notifications, format!("Exported {default_name}"));
     } else {
-        browser_io::download_text(&content, &default_name);
+        notify::error(notifications, "Could not export the drawing.");
     }
 }
 
@@ -124,8 +122,10 @@ pub fn deliver_svg(svg: String, filename: String, notifications: Notifications) 
                 Err(e) => notify::error(notifications, format!("Could not export the image: {e}")),
             }
         });
+    } else if browser_io::download_text(&svg, &filename) {
+        notify::info(notifications, format!("Exported {filename}"));
     } else {
-        browser_io::download_text(&svg, &filename);
+        notify::error(notifications, "Could not export the image.");
     }
 }
 
@@ -144,8 +144,10 @@ pub fn deliver_csv(csv: String, filename: String, notifications: Notifications) 
                 Err(e) => notify::error(notifications, format!("Could not export the CSV: {e}")),
             }
         });
+    } else if browser_io::download_text(&csv, &filename) {
+        notify::info(notifications, format!("Exported {filename}"));
     } else {
-        browser_io::download_text(&csv, &filename);
+        notify::error(notifications, "Could not export the CSV.");
     }
 }
 
@@ -169,12 +171,19 @@ pub fn export_frame(
 ) {
     use crate::model::Bounds;
 
-    let Some(Element::Frame(frame)) = scene.element_by_id(frame_id) else {
+    let Some((bounds, stem)) = scene
+        .with_element(frame_id, |el, _| match el {
+            Element::Frame(frame) => Some((
+                frame.bounds(),
+                frame_filename_stem(&frame.name, frame.frame_order),
+            )),
+            _ => None,
+        })
+        .flatten()
+    else {
         notify::error(notifications, "Select a frame to export.");
         return;
     };
-    let bounds = frame.bounds();
-    let stem = frame_filename_stem(&frame.name, frame.frame_order);
     let svg = scene_to_svg_crop(scene, bounds, bg);
     if as_png {
         deliver_png(svg, format!("{stem}.png"), notifications);

@@ -12,19 +12,6 @@ pub enum PanelZone {
 }
 
 impl PanelZone {
-    #[allow(dead_code)]
-    pub const ALL: [PanelZone; 4] = [
-        PanelZone::Left,
-        PanelZone::Right,
-        PanelZone::Top,
-        PanelZone::Bottom,
-    ];
-
-    #[allow(dead_code)]
-    pub fn is_vertical(self) -> bool {
-        matches!(self, PanelZone::Left | PanelZone::Right)
-    }
-
     pub fn is_horizontal(self) -> bool {
         matches!(self, PanelZone::Top | PanelZone::Bottom)
     }
@@ -187,104 +174,104 @@ pub fn ghost_highlight_class(
     _shapes_zone: PanelZone,
     toolbar_zone: PanelZone,
 ) -> &'static str {
+    macro_rules! ghost {
+        ($pos:expr) => {
+            concat!(
+                $pos,
+                " rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
+            )
+        };
+    }
+
     match panel {
         DraggedPanel::Toolbar => match target_zone {
-            PanelZone::Top => {
-                "fixed top-4 left-1/2 -translate-x-1/2 z-30 w-[340px] h-10 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-            }
+            PanelZone::Top => ghost!("fixed top-4 left-1/2 -translate-x-1/2 z-30 w-[340px] h-10"),
             PanelZone::Bottom => {
-                "fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[340px] h-10 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
+                ghost!("fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[340px] h-10")
             }
-            PanelZone::Left => {
-                "fixed left-4 top-1/2 -translate-y-1/2 z-30 w-11 h-[320px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-            }
+            PanelZone::Left => ghost!("fixed left-4 top-1/2 -translate-y-1/2 z-30 w-11 h-[320px]"),
             PanelZone::Right => {
-                "fixed right-4 top-1/2 -translate-y-1/2 z-30 w-11 h-[320px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
+                ghost!("fixed right-4 top-1/2 -translate-y-1/2 z-30 w-11 h-[320px]")
             }
         },
         DraggedPanel::Tools => match target_zone {
-            PanelZone::Left => {
-                if toolbar_zone == PanelZone::Left {
-                    "fixed left-[4.25rem] top-1/2 -translate-y-1/2 z-30 w-11 h-[272px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                } else {
-                    "fixed left-4 top-1/2 -translate-y-1/2 z-30 w-11 h-[272px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                }
+            PanelZone::Left if toolbar_zone == PanelZone::Left => {
+                ghost!("fixed left-[4.25rem] top-1/2 -translate-y-1/2 z-30 w-11 h-[272px]")
+            }
+            PanelZone::Left => ghost!("fixed left-4 top-1/2 -translate-y-1/2 z-30 w-11 h-[272px]"),
+            PanelZone::Right if toolbar_zone == PanelZone::Right => {
+                ghost!("fixed right-[4.25rem] top-1/2 -translate-y-1/2 z-30 w-11 h-[272px]")
             }
             PanelZone::Right => {
-                if toolbar_zone == PanelZone::Right {
-                    "fixed right-[4.25rem] top-1/2 -translate-y-1/2 z-30 w-11 h-[272px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                } else {
-                    "fixed right-4 top-1/2 -translate-y-1/2 z-30 w-11 h-[272px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                }
+                ghost!("fixed right-4 top-1/2 -translate-y-1/2 z-30 w-11 h-[272px]")
             }
-            PanelZone::Top => {
-                if toolbar_zone == PanelZone::Top {
-                    "fixed top-16 left-1/2 -translate-x-1/2 z-30 w-[272px] h-11 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                } else {
-                    "fixed top-4 left-1/2 -translate-x-1/2 z-30 w-[272px] h-11 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                }
+            PanelZone::Top if toolbar_zone == PanelZone::Top => {
+                ghost!("fixed top-16 left-1/2 -translate-x-1/2 z-30 w-[272px] h-11")
+            }
+            PanelZone::Top => ghost!("fixed top-4 left-1/2 -translate-x-1/2 z-30 w-[272px] h-11"),
+            PanelZone::Bottom if toolbar_zone == PanelZone::Bottom => {
+                ghost!("fixed bottom-16 left-1/2 -translate-x-1/2 z-30 w-[272px] h-11")
             }
             PanelZone::Bottom => {
-                if toolbar_zone == PanelZone::Bottom {
-                    "fixed bottom-16 left-1/2 -translate-x-1/2 z-30 w-[272px] h-11 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                } else {
-                    "fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[272px] h-11 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                }
+                ghost!("fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[272px] h-11")
             }
         },
         DraggedPanel::Shapes => match target_zone {
-            PanelZone::Left => {
-                let is_tb = toolbar_zone == PanelZone::Left;
-                let is_tools = tools_zone == PanelZone::Left;
-                if is_tb && is_tools {
-                    "fixed left-[7.5rem] top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                } else if is_tb || is_tools {
-                    "fixed left-[4.5rem] top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                } else {
-                    "fixed left-4 top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
+            PanelZone::Left => match (
+                toolbar_zone == PanelZone::Left,
+                tools_zone == PanelZone::Left,
+            ) {
+                (true, true) => {
+                    ghost!("fixed left-[7.5rem] top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px]")
                 }
-            }
-            PanelZone::Right => {
-                let is_tb = toolbar_zone == PanelZone::Right;
-                let is_tools = tools_zone == PanelZone::Right;
-                if is_tb && is_tools {
-                    "fixed right-[7.5rem] top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                } else if is_tb || is_tools {
-                    "fixed right-[4.5rem] top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                } else {
-                    "fixed right-4 top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px] rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
+                (true, false) | (false, true) => {
+                    ghost!("fixed left-[4.5rem] top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px]")
                 }
-            }
+                (false, false) => {
+                    ghost!("fixed left-4 top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px]")
+                }
+            },
+            PanelZone::Right => match (
+                toolbar_zone == PanelZone::Right,
+                tools_zone == PanelZone::Right,
+            ) {
+                (true, true) => {
+                    ghost!("fixed right-[7.5rem] top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px]")
+                }
+                (true, false) | (false, true) => {
+                    ghost!("fixed right-[4.5rem] top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px]")
+                }
+                (false, false) => {
+                    ghost!("fixed right-4 top-1/2 -translate-y-1/2 z-30 w-[240px] h-[340px]")
+                }
+            },
             PanelZone::Top => {
-                let is_tb_top = toolbar_zone == PanelZone::Top;
-                let is_tools_top = tools_zone == PanelZone::Top;
-                match (is_tb_top, is_tools_top) {
+                match (toolbar_zone == PanelZone::Top, tools_zone == PanelZone::Top) {
                     (true, true) => {
-                        "fixed top-28 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
+                        ghost!("fixed top-28 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12")
                     }
                     (true, false) | (false, true) => {
-                        "fixed top-16 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
+                        ghost!("fixed top-16 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12")
                     }
                     (false, false) => {
-                        "fixed top-4 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
+                        ghost!("fixed top-4 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12")
                     }
                 }
             }
-            PanelZone::Bottom => {
-                let is_tb_bot = toolbar_zone == PanelZone::Bottom;
-                let is_tools_bot = tools_zone == PanelZone::Bottom;
-                match (is_tb_bot, is_tools_bot) {
-                    (true, true) => {
-                        "fixed bottom-28 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                    }
-                    (true, false) | (false, true) => {
-                        "fixed bottom-16 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                    }
-                    (false, false) => {
-                        "fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12 rounded-lg border-2 border-accent bg-accent/15 backdrop-blur-sm shadow-lg pointer-events-none transition-all duration-200 animate-pulse"
-                    }
-                }
-            }
+            PanelZone::Bottom => match (
+                toolbar_zone == PanelZone::Bottom,
+                tools_zone == PanelZone::Bottom,
+            ) {
+                (true, true) => ghost!(
+                    "fixed bottom-28 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12"
+                ),
+                (true, false) | (false, true) => ghost!(
+                    "fixed bottom-16 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12"
+                ),
+                (false, false) => ghost!(
+                    "fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[560px] max-w-[90vw] h-12"
+                ),
+            },
         },
     }
 }
@@ -323,68 +310,75 @@ impl PanelDrag {
             zone.get()
         });
 
-        let _ = window_event_listener(leptos::ev::pointermove, move |ev: web_sys::PointerEvent| {
-            if !is_dragging.get_untracked() {
-                return;
-            }
-            let cx = ev.client_x() as f64;
-            let cy = ev.client_y() as f64;
-            let (rx, ry) = grab_ratio.get_untracked();
-
-            let win_size = crate::util::window_size();
-            let snap = detect_snap_zone(cx, cy, win_size.x, win_size.y);
-            let prev_snap = match active_drag.get_untracked() {
-                Some((active_panel, s)) if active_panel == panel => s,
-                _ => None,
-            };
-            let snap_changed = snap != prev_snap;
-
-            if let (Some(panel_div), Some(grip_div)) = (panel_ref.get(), grip_ref.get()) {
-                let panel_raw: &web_sys::HtmlElement = &panel_div;
-                let grip_raw: &web_sys::HtmlElement = &grip_div;
-                align_dragged_panel(panel_raw, grip_raw, cx, cy, rx, ry);
-
-                if snap_changed {
-                    active_drag.set(Some((panel, snap)));
-                    let panel_clone = panel_raw.clone();
-                    let grip_clone = grip_raw.clone();
-                    leptos::leptos_dom::helpers::request_animation_frame(move || {
-                        align_dragged_panel(&panel_clone, &grip_clone, cx, cy, rx, ry);
-                    });
+        let move_handle =
+            window_event_listener(leptos::ev::pointermove, move |ev: web_sys::PointerEvent| {
+                if !is_dragging.get_untracked() {
+                    return;
                 }
-            } else if snap_changed {
-                active_drag.set(Some((panel, snap)));
-            }
-        });
+                let cx = ev.client_x() as f64;
+                let cy = ev.client_y() as f64;
+                let (rx, ry) = grab_ratio.get_untracked();
 
-        let _ = window_event_listener(leptos::ev::pointerup, move |_ev: web_sys::PointerEvent| {
-            if !is_dragging.get_untracked() {
-                return;
-            }
-            is_dragging.set(false);
+                let win_size = crate::util::window_size();
+                let snap = detect_snap_zone(cx, cy, win_size.x, win_size.y);
+                let prev_snap = match active_drag.get_untracked() {
+                    Some((active_panel, s)) if active_panel == panel => s,
+                    _ => None,
+                };
+                let snap_changed = snap != prev_snap;
 
-            let target_zone = match active_drag.get_untracked() {
-                Some((active_panel, Some(target))) if active_panel == panel => Some(target),
-                _ => None,
-            };
+                if let (Some(panel_div), Some(grip_div)) = (panel_ref.get(), grip_ref.get()) {
+                    let panel_raw: &web_sys::HtmlElement = &panel_div;
+                    let grip_raw: &web_sys::HtmlElement = &grip_div;
+                    align_dragged_panel(panel_raw, grip_raw, cx, cy, rx, ry);
 
-            if let Some(div) = panel_ref.get() {
-                let raw: &web_sys::HtmlElement = &div;
-                let from_rect = clean_dragged_panel(raw);
+                    if snap_changed {
+                        active_drag.set(Some((panel, snap)));
+                        let panel_clone = panel_raw.clone();
+                        let grip_clone = grip_raw.clone();
+                        leptos::leptos_dom::helpers::request_animation_frame(move || {
+                            align_dragged_panel(&panel_clone, &grip_clone, cx, cy, rx, ry);
+                        });
+                    }
+                } else if snap_changed {
+                    active_drag.set(Some((panel, snap)));
+                }
+            });
 
-                if let Some(new_zone) = target_zone {
-                    if new_zone != zone.get_untracked() {
-                        zone.set(new_zone);
-                        if let Some(ref cb) = on_drop_snap {
-                            cb();
+        let up_handle =
+            window_event_listener(leptos::ev::pointerup, move |_ev: web_sys::PointerEvent| {
+                if !is_dragging.get_untracked() {
+                    return;
+                }
+                is_dragging.set(false);
+
+                let target_zone = match active_drag.get_untracked() {
+                    Some((active_panel, Some(target))) if active_panel == panel => Some(target),
+                    _ => None,
+                };
+
+                if let Some(div) = panel_ref.get() {
+                    let raw: &web_sys::HtmlElement = &div;
+                    let from_rect = clean_dragged_panel(raw);
+
+                    if let Some(new_zone) = target_zone {
+                        if new_zone != zone.get_untracked() {
+                            zone.set(new_zone);
+                            if let Some(ref cb) = on_drop_snap {
+                                cb();
+                            }
                         }
                     }
+                    active_drag.set(None);
+                    animate_snap_transition(raw, &from_rect);
+                } else {
+                    active_drag.set(None);
                 }
-                active_drag.set(None);
-                animate_snap_transition(raw, &from_rect);
-            } else {
-                active_drag.set(None);
-            }
+            });
+
+        on_cleanup(move || {
+            move_handle.remove();
+            up_handle.remove();
         });
 
         Self {

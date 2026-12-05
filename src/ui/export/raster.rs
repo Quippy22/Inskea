@@ -173,7 +173,9 @@ pub(super) fn download_png_from_svg(svg: String, filename: String, notifications
             notify::error(notifications, "Could not render the PNG export.");
             return;
         };
-        if !browser_io::download_blob(&blob, &filename) {
+        if browser_io::download_blob(&blob, &filename) {
+            notify::info(notifications, format!("Exported {filename}"));
+        } else {
             notify::error(notifications, "Could not render the PNG export.");
         }
     });
