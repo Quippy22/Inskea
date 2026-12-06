@@ -2,8 +2,22 @@ use crate::model::Point;
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 
-/// Memory-bounded FIFO cache that enforces both an entry limit and a byte budget,
-/// preventing unbounded growth for thumbnail and cover image caches.
+/// Format `n` into ASCII decimal digits in `buf`, returning the populated slice.
+#[inline]
+pub fn format_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut idx = buf.len();
+    loop {
+        idx -= 1;
+        buf[idx] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    &buf[idx..]
+}
+
+/// Memory-bounded FIFO cache enforcing both entry count and byte budget.
 pub struct BoundedCache<K, V> {
     map: HashMap<K, (V, usize)>,
     order: VecDeque<K>,
@@ -28,20 +42,19 @@ impl<K: Eq + Hash + Clone, V> BoundedCache<K, V> {
     }
 
     pub fn insert(&mut self, key: K, value: V, bytes: usize) {
-        if let Some((_, old_bytes)) = self.map.remove(&key) {
-            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        if let Some((_, old)) = self.map.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old);
             self.order.retain(|k| k != &key);
         }
         while !self.map.is_empty()
             && (self.map.len() >= self.max_entries
                 || self.total_bytes.saturating_add(bytes) > self.max_bytes)
         {
-            if let Some(oldest) = self.order.pop_front() {
-                if let Some((_, evicted_bytes)) = self.map.remove(&oldest) {
-                    self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
-                }
-            } else {
+            let Some(oldest) = self.order.pop_front() else {
                 break;
+            };
+            if let Some((_, evicted)) = self.map.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted);
             }
         }
         self.total_bytes = self.total_bytes.saturating_add(bytes);
@@ -49,18 +62,14 @@ impl<K: Eq + Hash + Clone, V> BoundedCache<K, V> {
         self.map.insert(key, (value, bytes));
     }
 
-    pub fn retain<F>(&mut self, mut keep: F)
-    where
-        F: FnMut(&K, &V) -> bool,
-    {
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
         let mut total = 0usize;
         self.map.retain(|k, (v, bytes)| {
-            if keep(k, v) {
+            let kept = keep(k, v);
+            if kept {
                 total = total.saturating_add(*bytes);
-                true
-            } else {
-                false
             }
+            kept
         });
         self.total_bytes = total;
         self.order.retain(|k| self.map.contains_key(k));

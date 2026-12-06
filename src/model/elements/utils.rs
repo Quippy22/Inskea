@@ -177,24 +177,6 @@ pub(crate) fn scale_points(points: &mut [Point], ctx: &ResizeContext) {
     }
 }
 
-/// Write a non-negative integer directly into `out` without `core::fmt` overhead.
-#[inline]
-pub(crate) fn write_u64_fast(out: &mut String, mut n: u64) {
-    if n == 0 {
-        out.push('0');
-        return;
-    }
-    let mut buf = [0u8; 20];
-    let mut idx = buf.len();
-    while n > 0 {
-        idx -= 1;
-        buf[idx] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    // SAFETY: `buf[idx..]` contains only ASCII digits `b'0'..=b'9'`.
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[idx..]) });
-}
-
 /// Write a coordinate to a string buffer with clean, allocation-free fixed-point
 /// formatting (up to 2 decimal places, trailing zeroes stripped).
 #[inline]
@@ -213,16 +195,16 @@ pub(crate) fn write_coord(d: &mut String, v: f64) {
             d.push('-');
         }
         let abs = scaled.unsigned_abs();
-        let whole = abs / 100;
+        let mut buf = [0u8; 20];
+        let digits = crate::util::format_u64(abs / 100, &mut buf);
+        // SAFETY: `format_u64` writes only ASCII digits `b'0'..=b'9'`.
+        d.push_str(unsafe { std::str::from_utf8_unchecked(digits) });
         let frac = (abs % 100) as u8;
-        write_u64_fast(d, whole);
         if frac != 0 {
             d.push('.');
-            let tens = frac / 10;
-            let ones = frac % 10;
-            d.push((b'0' + tens) as char);
-            if ones != 0 {
-                d.push((b'0' + ones) as char);
+            d.push((b'0' + frac / 10) as char);
+            if frac % 10 != 0 {
+                d.push((b'0' + frac % 10) as char);
             }
         }
     } else {

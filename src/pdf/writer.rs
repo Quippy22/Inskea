@@ -1,46 +1,5 @@
-use super::page_builder::escape_pdf_text;
+use super::page_builder::{escape_pdf_text, write_f2 as push_f2, write_usize_bytes as push_usize};
 use super::PdfPage;
-
-#[inline]
-fn push_usize(buf: &mut Vec<u8>, mut value: usize) {
-    let mut digits = [0u8; 20];
-    let mut idx = digits.len();
-    loop {
-        idx -= 1;
-        digits[idx] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    buf.extend_from_slice(&digits[idx..]);
-}
-
-#[inline]
-fn push_u32(buf: &mut Vec<u8>, value: u32) {
-    push_usize(buf, value as usize);
-}
-
-#[inline]
-fn push_f2(buf: &mut Vec<u8>, v: f64) {
-    let scaled = (v * 100.0).round();
-    if !scaled.is_finite() || scaled.abs() > 9e15 {
-        use std::io::Write;
-        let _ = write!(buf, "{v:.2}");
-        return;
-    }
-    let mut n = scaled as i64;
-    if n < 0 {
-        buf.push(b'-');
-        n = -n;
-    }
-    let int_part = (n / 100) as usize;
-    let frac = (n % 100) as u8;
-    push_usize(buf, int_part);
-    buf.push(b'.');
-    buf.push(b'0' + frac / 10);
-    buf.push(b'0' + frac % 10);
-}
 
 #[inline]
 fn push_xref_entry(buf: &mut Vec<u8>, mut offset: usize) {
@@ -189,9 +148,9 @@ pub fn build_pdf(pages: &[PdfPage], title: &str) -> Vec<u8> {
             offsets.push(buf.len());
             push_usize(&mut buf, layout.image_ids[img_idx]);
             buf.extend_from_slice(b" 0 obj\n<<\n  /Type /XObject\n  /Subtype /Image\n  /Width ");
-            push_u32(&mut buf, img.width);
+            push_usize(&mut buf, img.width as usize);
             buf.extend_from_slice(b"\n  /Height ");
-            push_u32(&mut buf, img.height);
+            push_usize(&mut buf, img.height as usize);
             buf.extend_from_slice(
                 b"\n  /ColorSpace /DeviceRGB\n  /BitsPerComponent 8\n  /Filter /DCTDecode\n  /Length ",
             );

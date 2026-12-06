@@ -158,58 +158,71 @@ pub(super) fn escape_pdf_text(s: &str) -> String {
 
 /// Fast ASCII writer for unsigned integers directly into a PDF byte stream.
 #[inline]
-pub(super) fn write_usize_bytes(out: &mut Vec<u8>, mut n: usize) {
-    if n == 0 {
-        out.push(b'0');
-        return;
-    }
+pub(super) fn write_usize_bytes(out: &mut Vec<u8>, n: usize) {
     let mut buf = [0u8; 20];
-    let mut idx = buf.len();
-    while n > 0 {
-        idx -= 1;
-        buf[idx] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    out.extend_from_slice(&buf[idx..]);
+    out.extend_from_slice(crate::util::format_u64(n as u64, &mut buf));
 }
 
-/// Fast fixed-2-decimal formatter matching `{:.2}` without `core::fmt` overhead.
+#[inline]
+fn write_fixed(out: &mut Vec<u8>, v: f64, decimals: u8) {
+    let (scale, div) = if decimals == 2 {
+        (100.0, 100u64)
+    } else {
+        (1000.0, 1000u64)
+    };
+    if !v.is_finite() || v.abs() >= 1e12 {
+        let _ = write!(out, "{v:.*}", decimals as usize);
+        return;
+    }
+    let scaled = (v * scale).round() as i64;
+    if scaled < 0 {
+        out.push(b'-');
+    }
+    let abs = scaled.unsigned_abs();
+    write_usize_bytes(out, (abs / div) as usize);
+    let frac = (abs % div) as u16;
+    if decimals == 2 {
+        out.extend_from_slice(&[b'.', b'0' + (frac / 10) as u8, b'0' + (frac % 10) as u8]);
+    } else {
+        out.extend_from_slice(&[
+            b'.',
+            b'0' + (frac / 100) as u8,
+            b'0' + ((frac / 10) % 10) as u8,
+            b'0' + (frac % 10) as u8,
+        ]);
+    }
+}
+
 #[inline]
 pub(super) fn write_f2(out: &mut Vec<u8>, v: f64) {
-    if !v.is_finite() || v.abs() >= 1e12 {
-        let _ = write!(out, "{v:.2}");
-        return;
-    }
-    let scaled = (v * 100.0).round() as i64;
-    if scaled < 0 {
-        out.push(b'-');
-    }
-    let abs = scaled.unsigned_abs();
-    write_usize_bytes(out, (abs / 100) as usize);
-    let frac = (abs % 100) as u8;
-    out.extend_from_slice(&[b'.', b'0' + frac / 10, b'0' + frac % 10]);
+    write_fixed(out, v, 2);
 }
 
-/// Fast fixed-3-decimal formatter matching `{:.3}` without `core::fmt` overhead.
 #[inline]
 pub(super) fn write_f3(out: &mut Vec<u8>, v: f64) {
-    if !v.is_finite() || v.abs() >= 1e12 {
-        let _ = write!(out, "{v:.3}");
-        return;
+    write_fixed(out, v, 3);
+}
+
+#[inline]
+fn write_f2_op(out: &mut Vec<u8>, vals: &[f64], suffix: &[u8]) {
+    for (i, &v) in vals.iter().enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        write_f2(out, v);
     }
-    let scaled = (v * 1000.0).round() as i64;
-    if scaled < 0 {
-        out.push(b'-');
-    }
-    let abs = scaled.unsigned_abs();
-    write_usize_bytes(out, (abs / 1000) as usize);
-    let frac = (abs % 1000) as u16;
-    out.extend_from_slice(&[
-        b'.',
-        b'0' + (frac / 100) as u8,
-        b'0' + ((frac / 10) % 10) as u8,
-        b'0' + (frac % 10) as u8,
-    ]);
+    out.extend_from_slice(suffix);
+}
+
+#[inline]
+fn write_rgb_op(out: &mut Vec<u8>, color: Color, suffix: &[u8]) {
+    let (r, g, b) = color.to_pdf_rgb();
+    write_f3(out, r);
+    out.push(b' ');
+    write_f3(out, g);
+    out.push(b' ');
+    write_f3(out, b);
+    out.extend_from_slice(suffix);
 }
 
 pub(super) fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
@@ -330,34 +343,17 @@ impl PageBuilder {
 
     #[inline]
     pub(super) fn write_moveto(&mut self, x_pt: f64, y_pt: f64) {
-        write_f2(&mut self.out, x_pt);
-        self.out.push(b' ');
-        write_f2(&mut self.out, y_pt);
-        self.out.extend_from_slice(b" m\n");
+        write_f2_op(&mut self.out, &[x_pt, y_pt], b" m\n");
     }
 
     #[inline]
     pub(super) fn write_lineto(&mut self, x_pt: f64, y_pt: f64) {
-        write_f2(&mut self.out, x_pt);
-        self.out.push(b' ');
-        write_f2(&mut self.out, y_pt);
-        self.out.extend_from_slice(b" l\n");
+        write_f2_op(&mut self.out, &[x_pt, y_pt], b" l\n");
     }
 
     #[inline]
     pub(super) fn write_curveto(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
-        write_f2(&mut self.out, x1);
-        self.out.push(b' ');
-        write_f2(&mut self.out, y1);
-        self.out.push(b' ');
-        write_f2(&mut self.out, x2);
-        self.out.push(b' ');
-        write_f2(&mut self.out, y2);
-        self.out.push(b' ');
-        write_f2(&mut self.out, x3);
-        self.out.push(b' ');
-        write_f2(&mut self.out, y3);
-        self.out.extend_from_slice(b" c\n");
+        write_f2_op(&mut self.out, &[x1, y1, x2, y2, x3, y3], b" c\n");
     }
 
     fn register_opacity(&mut self, op: f64) -> usize {
@@ -423,23 +419,11 @@ impl PageBuilder {
     }
 
     pub(super) fn set_stroke_color(&mut self, color: Color) {
-        let (r, g, b) = color.to_pdf_rgb();
-        write_f3(&mut self.out, r);
-        self.out.push(b' ');
-        write_f3(&mut self.out, g);
-        self.out.push(b' ');
-        write_f3(&mut self.out, b);
-        self.out.extend_from_slice(b" RG\n");
+        write_rgb_op(&mut self.out, color, b" RG\n");
     }
 
     pub(super) fn set_fill_color(&mut self, color: Color) {
-        let (r, g, b) = color.to_pdf_rgb();
-        write_f3(&mut self.out, r);
-        self.out.push(b' ');
-        write_f3(&mut self.out, g);
-        self.out.push(b' ');
-        write_f3(&mut self.out, b);
-        self.out.extend_from_slice(b" rg\n");
+        write_rgb_op(&mut self.out, color, b" rg\n");
     }
 
     pub(super) fn push_rotation(&mut self, cx: f64, cy: f64, rot: f64) {
