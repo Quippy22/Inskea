@@ -388,7 +388,7 @@ pub fn make_commit_edit(
                             };
                             let mut label = EmbeddedText::new(color, font_size, width, height);
                             label.set_content(&text);
-                            element.data_mut().embedded_text = Some(label);
+                            element.data_mut().embedded_text = Some(Box::new(label));
                         }
                     }
                 } else if text.is_empty() {

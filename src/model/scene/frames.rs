@@ -66,7 +66,7 @@ impl Scene {
                     let Element::Frame(f) = &stored.element else {
                         return None;
                     };
-                    let mut frame = f.clone();
+                    let mut frame = f.as_ref().clone();
                     frame.offset(origin.x, origin.y);
                     Some(frame)
                 })

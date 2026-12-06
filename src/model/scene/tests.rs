@@ -298,7 +298,7 @@ fn binding_index_follows_rebinding_and_removal() {
         Some(ConnectionEnd::new(1, 0)),
         Some(ConnectionEnd::new(1, 4)),
     );
-    s.add_element(Element::Connector(connector));
+    s.add_element(connector.into());
 
     assert_eq!(s.connector_ids_bound_to(1), vec![2]);
 
@@ -600,18 +600,21 @@ fn connector_scene() -> Scene {
     s.add_element(Element::Rectangle(Rectangle { data: rd }));
 
     let corner = connector::connection_points(&s.element_by_id(1).unwrap()).unwrap()[2];
-    s.add_element(Element::Connector(Connector {
-        data: ElementData::new(0),
-        points: vec![corner, Point::new(300.0, 0.0)].into_boxed_slice(),
-        line_style: LineStyle::default(),
-        variant: ConnectorVariant::Direct,
-        start_binding: Some(ConnectionEnd::new(1, 2)),
-        end_binding: None,
-        curve_bend: None,
-        elbow_split: None,
-        elbow_bends: Vec::new(),
-        elbow_angle: 0.0,
-    }));
+    s.add_element(
+        Connector {
+            data: ElementData::new(0),
+            points: vec![corner, Point::new(300.0, 0.0)].into_boxed_slice(),
+            line_style: LineStyle::default(),
+            variant: ConnectorVariant::Direct,
+            start_binding: Some(ConnectionEnd::new(1, 2)),
+            end_binding: None,
+            curve_bend: None,
+            elbow_split: None,
+            elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
+        }
+        .into(),
+    );
     s.clear_pending();
     s
 }
@@ -671,18 +674,21 @@ fn moving_one_shape_leaves_the_other_end_on_its_own_shape() {
     }
     let a = connector::connection_points(&s.element_by_id(1).unwrap()).unwrap();
     let b = connector::connection_points(&s.element_by_id(2).unwrap()).unwrap();
-    s.add_element(Element::Connector(Connector {
-        data: ElementData::new(0),
-        points: vec![a[5], b[3]].into_boxed_slice(),
-        line_style: LineStyle::default(),
-        variant: ConnectorVariant::Direct,
-        start_binding: Some(ConnectionEnd::new(1, 5)),
-        end_binding: Some(ConnectionEnd::new(2, 3)),
-        curve_bend: None,
-        elbow_split: None,
-        elbow_bends: Vec::new(),
-        elbow_angle: 0.0,
-    }));
+    s.add_element(
+        Connector {
+            data: ElementData::new(0),
+            points: vec![a[5], b[3]].into_boxed_slice(),
+            line_style: LineStyle::default(),
+            variant: ConnectorVariant::Direct,
+            start_binding: Some(ConnectionEnd::new(1, 5)),
+            end_binding: Some(ConnectionEnd::new(2, 3)),
+            curve_bend: None,
+            elbow_split: None,
+            elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
+        }
+        .into(),
+    );
     s.clear_pending();
 
     if let Some(mut shape) = s.element_by_id_mut(1) {
@@ -762,18 +768,21 @@ fn a_bound_connector_keeps_its_world_position_across_chunks() {
     s.add_element(Element::Rectangle(Rectangle { data: rd }));
 
     let anchor = connector::connection_points(&s.element_by_id(1).unwrap()).unwrap()[5];
-    s.add_element(Element::Connector(Connector {
-        data: ElementData::new(0),
-        points: vec![anchor, Point::new(-1800.0, -1998.0)].into_boxed_slice(),
-        line_style: LineStyle::default(),
-        variant: ConnectorVariant::Direct,
-        start_binding: Some(ConnectionEnd::new(1, 5)),
-        end_binding: None,
-        curve_bend: None,
-        elbow_split: None,
-        elbow_bends: Vec::new(),
-        elbow_angle: 0.0,
-    }));
+    s.add_element(
+        Connector {
+            data: ElementData::new(0),
+            points: vec![anchor, Point::new(-1800.0, -1998.0)].into_boxed_slice(),
+            line_style: LineStyle::default(),
+            variant: ConnectorVariant::Direct,
+            start_binding: Some(ConnectionEnd::new(1, 5)),
+            end_binding: None,
+            curve_bend: None,
+            elbow_split: None,
+            elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
+        }
+        .into(),
+    );
 
     let view = Rect::new(-4000.0, -4000.0, 8000.0, 8000.0);
     let visible = s.visible_elements(view);
@@ -810,7 +819,7 @@ fn connector_binds_to_chart_data_point_and_tracks_value_changes() {
     let handles = chart.value_handles();
     assert_eq!(handles.len(), 4);
     let bar_1_peak = handles[1].1;
-    s.add_element(Element::Chart(chart));
+    s.add_element(chart.into());
 
     // Snap a connector directly onto the 2nd bar's peak (point index 9 + 1 = 10)
     let (snapped, binding) = s
@@ -823,18 +832,21 @@ fn connector_binds_to_chart_data_point_and_tracks_value_changes() {
     assert_eq!(binding, ConnectionEnd::new(1, 10));
     assert_eq!(snapped, bar_1_peak);
 
-    s.add_element(Element::Connector(Connector {
-        data: ElementData::new(0),
-        points: vec![snapped, Point::new(500.0, 50.0)].into_boxed_slice(),
-        line_style: LineStyle::default(),
-        variant: ConnectorVariant::Curved,
-        start_binding: Some(binding),
-        end_binding: None,
-        curve_bend: None,
-        elbow_split: None,
-        elbow_bends: Vec::new(),
-        elbow_angle: 0.0,
-    }));
+    s.add_element(
+        Connector {
+            data: ElementData::new(0),
+            points: vec![snapped, Point::new(500.0, 50.0)].into_boxed_slice(),
+            line_style: LineStyle::default(),
+            variant: ConnectorVariant::Curved,
+            start_binding: Some(binding),
+            end_binding: None,
+            curve_bend: None,
+            elbow_split: None,
+            elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
+        }
+        .into(),
+    );
 
     // Change the 2nd bar's value and refresh connectors
     let new_peak = {
@@ -873,7 +885,7 @@ fn doubly_bound_connectors_only_returns_unselected_connectors_bound_at_both_ends
     );
     c12.start_binding = Some(ConnectionEnd::new(1, 5));
     c12.end_binding = Some(ConnectionEnd::new(2, 3));
-    s.add_element(Element::Connector(c12));
+    s.add_element(c12.into());
 
     // Connector 5: bound to shapes 2 & 3 (only one end selected)
     let mut c23 = Connector::new(
@@ -884,7 +896,7 @@ fn doubly_bound_connectors_only_returns_unselected_connectors_bound_at_both_ends
     );
     c23.start_binding = Some(ConnectionEnd::new(2, 5));
     c23.end_binding = Some(ConnectionEnd::new(3, 3));
-    s.add_element(Element::Connector(c23));
+    s.add_element(c23.into());
 
     let found: Vec<ElementId> = s
         .doubly_bound_connectors(&[1, 2])
@@ -910,7 +922,7 @@ fn frame_ordering_rename_and_reorder() {
             false,
         );
         f.apply_preset(FramePreset::A4, FrameOrientation::Portrait);
-        s.add_element(Element::Frame(f));
+        s.add_element(f.into());
     }
 
     let frames = s.frames_ordered();
@@ -962,7 +974,7 @@ fn new_frames_start_at_farthest_back_layer() {
         Color::default(),
         false,
     );
-    s.add_element(Element::Frame(frame));
+    s.add_element(frame.into());
 
     let ordered = s.elements();
     assert_eq!(ordered.len(), 3);
@@ -1078,7 +1090,7 @@ fn spatial_hit_test_marquee_and_point_queries_match_full_scene() {
         false,
     );
     frame.name = "Artboard".to_string();
-    s.add_element(Element::Frame(frame));
+    s.add_element(frame.into());
 
     // Overlap hits frontmost element (id 2).
     assert_eq!(s.hit_test_topmost(Point::new(60.0, 60.0), 6.0), Some(2));
@@ -1114,12 +1126,12 @@ fn zero_clone_scene_serialize_matches_materialized_elements_across_chunks() {
     rect_data.world_point = Point::new(2500.0, -1800.0);
     rect_data.width = 120.0;
     rect_data.height = 60.0;
-    rect_data.embedded_text = Some(EmbeddedText::new(
+    rect_data.embedded_text = Some(Box::new(EmbeddedText::new(
         Color::new(Color::WHITE),
         16.0,
         120.0,
         60.0,
-    ));
+    )));
     scene.add_element(Element::Rectangle(Rectangle { data: rect_data }));
 
     let mut ellipse_data = ElementData::new(0);
@@ -1136,50 +1148,59 @@ fn zero_clone_scene_serialize_matches_materialized_elements_across_chunks() {
 
     // Connector with all optional fields populated in a non-zero chunk, pinned to rect 1.
     let rect_anchor = connector::connection_points(&scene.element_by_id(1).unwrap()).unwrap()[4];
-    scene.add_element(Element::Connector(Connector {
-        data: ElementData {
-            world_point: rect_anchor,
-            ..ElementData::new(0)
-        },
-        points: vec![
-            rect_anchor,
-            Point::new(rect_anchor.x + 200.0, rect_anchor.y + 150.0),
-        ]
-        .into_boxed_slice(),
-        line_style: LineStyle::default(),
-        variant: ConnectorVariant::Straight,
-        start_binding: Some(ConnectionEnd::new(1, 4)),
-        end_binding: None,
-        curve_bend: Some(0.25),
-        elbow_split: Some(0.5),
-        elbow_bends: vec![Point::new(0.25, 0.0), Point::new(0.25, 0.5)],
-        elbow_angle: 0.75,
-    }));
+    scene.add_element(
+        Connector {
+            data: ElementData {
+                world_point: rect_anchor,
+                ..ElementData::new(0)
+            },
+            points: vec![
+                rect_anchor,
+                Point::new(rect_anchor.x + 200.0, rect_anchor.y + 150.0),
+            ]
+            .into_boxed_slice(),
+            line_style: LineStyle::default(),
+            variant: ConnectorVariant::Straight,
+            start_binding: Some(ConnectionEnd::new(1, 4)),
+            end_binding: None,
+            curve_bend: Some(0.25),
+            elbow_split: Some(0.5),
+            elbow_bends: vec![Point::new(0.25, 0.0), Point::new(0.25, 0.5)],
+            elbow_angle: 0.75,
+        }
+        .into(),
+    );
 
     // Connector with default/empty optional fields in a non-zero chunk (exercises skip_serializing_if).
-    scene.add_element(Element::Connector(Connector {
-        data: ElementData {
-            world_point: Point::new(4200.0, 4200.0),
-            ..ElementData::new(0)
-        },
-        points: vec![Point::new(4200.0, 4200.0), Point::new(4300.0, 4250.0)].into_boxed_slice(),
-        line_style: LineStyle::default(),
-        variant: ConnectorVariant::Direct,
-        start_binding: None,
-        end_binding: None,
-        curve_bend: None,
-        elbow_split: None,
-        elbow_bends: Vec::new(),
-        elbow_angle: 0.0,
-    }));
+    scene.add_element(
+        Connector {
+            data: ElementData {
+                world_point: Point::new(4200.0, 4200.0),
+                ..ElementData::new(0)
+            },
+            points: vec![Point::new(4200.0, 4200.0), Point::new(4300.0, 4250.0)].into_boxed_slice(),
+            line_style: LineStyle::default(),
+            variant: ConnectorVariant::Direct,
+            start_binding: None,
+            end_binding: None,
+            curve_bend: None,
+            elbow_split: None,
+            elbow_bends: Vec::new(),
+            elbow_angle: 0.0,
+        }
+        .into(),
+    );
 
     let mut text_data = ElementData::new(0);
     text_data.world_point = Point::new(2100.0, 3400.0);
-    scene.add_element(Element::Text(Text {
-        data: text_data,
-        wrapped: WrappedText::new("chunk text"),
-        align: TextAlign::Center,
-    }));
+    scene.add_element(
+        Text {
+            data: text_data,
+            wrapped: WrappedText::new("chunk text"),
+            align: TextAlign::Center,
+        }
+        .into(),
+    );
 
     let mut freehand_data = ElementData::new(0);
     freehand_data.world_point = Point::new(-1600.0, 1200.0);
@@ -1205,7 +1226,7 @@ fn zero_clone_scene_serialize_matches_materialized_elements_across_chunks() {
         Color::new(Color::WHITE),
     );
     chart_named.title = "Metrics".into();
-    scene.add_element(Element::Chart(chart_named));
+    scene.add_element(chart_named.into());
 
     // Chart with empty title in a non-zero chunk (exercises skip_serializing_if = "str::is_empty").
     let chart_untitled = Chart::new_at(
@@ -1213,7 +1234,7 @@ fn zero_clone_scene_serialize_matches_materialized_elements_across_chunks() {
         ChartKind::Bar,
         Color::new(Color::WHITE),
     );
-    scene.add_element(Element::Chart(chart_untitled));
+    scene.add_element(chart_untitled.into());
 
     let mut frame = Frame::from_drag(
         Point::new(2050.0, 2050.0),
@@ -1222,7 +1243,7 @@ fn zero_clone_scene_serialize_matches_materialized_elements_across_chunks() {
         false,
     );
     frame.name = "Far Frame".into();
-    scene.add_element(Element::Frame(frame));
+    scene.add_element(frame.into());
 
     // Origin chunk (0, 0) element to cover the zero-origin fast path too.
     let mut origin_rect = ElementData::new(0);
@@ -1270,7 +1291,7 @@ fn seal_pending_adding_frame_records_order_only_for_existing_elements_and_round_
         Color::default(),
         false,
     );
-    let frame_id = s.add_element(Element::Frame(frame));
+    let frame_id = s.add_element(frame.into());
     let changes = s.seal_pending().expect("adding frame should seal changes");
 
     // Existing elements (1, 2, 3) were only reordered, so their snapshots must be order-only.
@@ -1315,13 +1336,14 @@ fn next_frame_number_handles_gaps_case_unicode_and_large_counts() {
     use crate::model::elements::frame::{Frame, FrameOrientation, FramePreset};
 
     let make_frame = |name: &str| {
-        Element::Frame(Frame {
+        Frame {
             data: ElementData::new(0),
             name: name.to_string(),
             preset: FramePreset::Freehand,
             orientation: FrameOrientation::Portrait,
             frame_order: 0,
-        })
+        }
+        .into()
     };
 
     let mut s = Scene::new();
@@ -1374,7 +1396,7 @@ fn sync_all_connectors_skips_unchanged_and_updates_moved_or_orphaned() {
     let mut pinned = Connector::new(p1, p2, Color::new(Color::WHITE), ConnectorVariant::Direct);
     pinned.start_binding = Some(ConnectionEnd::new(1, 5));
     pinned.end_binding = Some(ConnectionEnd::new(2, 3));
-    let pinned_id = s.add_element(Element::Connector(pinned));
+    let pinned_id = s.add_element(pinned.into());
 
     // Connector 4: bound to shape 1 (stale endpoint) and missing shape 999.
     let mut stale = Connector::new(
@@ -1385,7 +1407,7 @@ fn sync_all_connectors_skips_unchanged_and_updates_moved_or_orphaned() {
     );
     stale.start_binding = Some(ConnectionEnd::new(1, 5));
     stale.end_binding = Some(ConnectionEnd::new(999, 0));
-    let stale_id = s.add_element(Element::Connector(stale));
+    let stale_id = s.add_element(stale.into());
 
     let pinned_rev_before = s.element_revision(pinned_id);
     let stale_rev_before = s.element_revision(stale_id);

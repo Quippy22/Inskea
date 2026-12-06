@@ -79,7 +79,7 @@ pub(super) fn place_path_point(
             };
             let mut connector = Connector::from_line(line.clone(), variant, None, None);
             connector.set_endpoint(idx, snapped, Some(binding));
-            *el = Element::Connector(connector);
+            *el = connector.into();
         }
         _ => {
             if let Some(pts) = el.path_points_mut() {

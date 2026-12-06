@@ -95,7 +95,7 @@ fn double_click_text_enters_text_edit_mode() {
     text.data.world_point = Point::new(100.0, 100.0);
     text.recalc();
     scene_sig.update(|s| {
-        s.add_element(Element::Text(text));
+        s.add_element(text.into());
     });
 
     let props = CanvasInputs {
@@ -190,7 +190,7 @@ fn scene_with_connected_shapes(connector: Connector) -> Scene {
         rd.height = 100.0;
         s.add_element(Element::Rectangle(Rectangle { data: rd }));
     }
-    s.add_element(Element::Connector(connector));
+    s.add_element(connector.into());
     s.sync_all_connectors();
     s
 }

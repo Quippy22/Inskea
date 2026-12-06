@@ -93,7 +93,7 @@ fn vector_pdf_renders_searchable_text_and_shapes() {
         align: TextAlign::Left,
     };
 
-    let elements = vec![Element::Rectangle(rect), Element::Text(text)];
+    let elements = vec![Element::Rectangle(rect), text.into()];
     let page = render_scene_to_pdf_page(&elements, view, Theme::Storm);
     let pdf = build_pdf(&[page], "Vector Test");
     let s = String::from_utf8_lossy(&pdf);
@@ -116,7 +116,7 @@ fn vector_pdf_renders_embedded_text_on_shapes() {
     rect.data.height = 120.0;
     let mut label = EmbeddedText::new(Color::new("#ffffff"), 16.0, 240.0, 120.0);
     label.set_content("Shape Label");
-    rect.data.embedded_text = Some(label);
+    rect.data.embedded_text = Some(Box::new(label));
 
     let page = render_scene_to_pdf_page(&[Element::Rectangle(rect)], view, Theme::Storm);
     let content = String::from_utf8_lossy(&page.contents);
@@ -131,7 +131,7 @@ fn chart_gridlines_preserve_dash_patterns_in_pdf() {
         ChartKind::Bar,
         Color::new("#3b82f6"),
     );
-    let page = render_scene_to_pdf_page(&[Element::Chart(chart)], view, Theme::Storm);
+    let page = render_scene_to_pdf_page(&[chart.into()], view, Theme::Storm);
     let content = String::from_utf8_lossy(&page.contents);
     // Chart gridlines use "3 3" -> 2.25 2.25 pt in PDF.
     assert!(content.contains("[2.25 2.25] 0 d"));
@@ -287,7 +287,7 @@ fn chart_multiplies_primitive_opacities_by_chart_opacity_and_resets_dashes() {
     bar.data.style.opacity = 0.5;
     bar.data.style.fill_color = Some(Color::new("#1e293b")); // enables card (fill_opacity = 0.18)
 
-    let page = render_scene_to_pdf_page(&[Element::Chart(bar)], view, Theme::Storm);
+    let page = render_scene_to_pdf_page(&[bar.into()], view, Theme::Storm);
     let content = String::from_utf8_lossy(&page.contents);
 
     // Every opacity registered by the chart must be <= 0.5 (except default GS0 = 1.0).
@@ -323,7 +323,7 @@ fn donut_chart_preserves_fill_opacity_without_stroke_clobber() {
     );
     donut.data.style.opacity = 0.8;
 
-    let page = render_scene_to_pdf_page(&[Element::Chart(donut)], view, Theme::Storm);
+    let page = render_scene_to_pdf_page(&[donut.into()], view, Theme::Storm);
     let content = String::from_utf8_lossy(&page.contents);
 
     // Donut slices have fill_opacity < 1.0 and stroke; fill and stroke must be emitted
@@ -356,7 +356,7 @@ fn line_chart_resets_dasharray_and_opacity_for_circles() {
     chart.data.style.opacity = 0.6;
     chart.show_legend = true;
 
-    let page = render_scene_to_pdf_page(&[Element::Chart(chart)], view, Theme::Storm);
+    let page = render_scene_to_pdf_page(&[chart.into()], view, Theme::Storm);
     let content = String::from_utf8_lossy(&page.contents);
 
     let circle_op_idx = page
@@ -534,7 +534,7 @@ fn pdf_renders_ellipse_line_connector_freehand_and_frame() {
     // Connector (elbow with end arrowhead)
     let mut conn_data = ElementData::new(3);
     conn_data.style.stroke_width = 2.0;
-    let connector = Element::Connector(Connector {
+    let connector: Element = Connector {
         data: conn_data,
         points: vec![Point::new(50.0, 250.0), Point::new(250.0, 320.0)].into_boxed_slice(),
         line_style: LineStyle {
@@ -549,7 +549,8 @@ fn pdf_renders_ellipse_line_connector_freehand_and_frame() {
         elbow_split: None,
         elbow_bends: Vec::new(),
         elbow_angle: 0.0,
-    });
+    }
+    .into();
     let page_c = render_scene_to_pdf_page(&[connector], view, Theme::Storm);
     let s_c = String::from_utf8_lossy(&page_c.contents);
     assert!(s_c.contains(" m\n"), "connector moveto missing");
@@ -583,13 +584,14 @@ fn pdf_renders_ellipse_line_connector_freehand_and_frame() {
     frame_filled_data.height = 200.0;
     frame_filled_data.style.fill_color = Some(Color::new("#ffffff"));
     frame_filled_data.style.opacity = 0.4;
-    let frame_filled = Element::Frame(Frame {
+    let frame_filled: Element = Frame {
         data: frame_filled_data,
         name: "Slide 1".to_string(),
         preset: FramePreset::A4,
         orientation: FrameOrientation::Landscape,
         frame_order: 1,
-    });
+    }
+    .into();
     let page_ff = render_scene_to_pdf_page(&[frame_filled], view, Theme::Storm);
     let s_ff = String::from_utf8_lossy(&page_ff.contents);
     assert!(s_ff.contains("1.000 1.000 1.000 rg\n"));
@@ -597,13 +599,14 @@ fn pdf_renders_ellipse_line_connector_freehand_and_frame() {
 
     let mut frame_empty_data = ElementData::new(6);
     frame_empty_data.style.fill_color = None;
-    let frame_empty = Element::Frame(Frame {
+    let frame_empty: Element = Frame {
         data: frame_empty_data,
         name: "Empty".to_string(),
         preset: FramePreset::Freehand,
         orientation: FrameOrientation::Portrait,
         frame_order: 2,
-    });
+    }
+    .into();
     let page_fe = render_scene_to_pdf_page(&[frame_empty], view, Theme::Storm);
     // Only background rect fill, no extra frame rect.
     assert_eq!(

@@ -227,11 +227,14 @@ mod tests {
         let mut td = ElementData::new(0);
         td.world_point.set(30.0, 40.0);
         td.style.fill_color = Some(Color::new(Color::WHITE));
-        s.add_element(Element::Text(Text {
-            data: td,
-            wrapped: WrappedText::new("hello world"),
-            align: crate::model::TextAlign::Left,
-        }));
+        s.add_element(
+            Text {
+                data: td,
+                wrapped: WrappedText::new("hello world"),
+                align: crate::model::TextAlign::Left,
+            }
+            .into(),
+        );
 
         let mut fd = ElementData::new(0);
         fd.style.stroke_color = Color::new(Color::GREEN);
@@ -294,11 +297,14 @@ mod tests {
         let mut td = ElementData::new(0);
         td.world_point.set(10.0, 10.0);
         td.style.fill_color = Some(Color::new(Color::WHITE));
-        s.add_element(Element::Text(Text {
-            data: td,
-            wrapped: WrappedText::new("line one\nline two\nline three"),
-            align: crate::model::TextAlign::Left,
-        }));
+        s.add_element(
+            Text {
+                data: td,
+                wrapped: WrappedText::new("line one\nline two\nline three"),
+                align: crate::model::TextAlign::Left,
+            }
+            .into(),
+        );
         let saved = save_to_string(&s).unwrap();
         let loaded = load_from_str(&saved).unwrap();
         assert_eq!(s, loaded);
@@ -332,7 +338,7 @@ mod tests {
         );
         chart.title = "Revenue Share".to_string();
         chart.palette = ChartPalette::Sunset;
-        scene.add_element(Element::Chart(chart));
+        scene.add_element(chart.into());
 
         let saved = save_to_string(&scene).unwrap();
         let loaded = load_from_str(&saved).unwrap();
@@ -352,7 +358,7 @@ mod tests {
             frame_order: 1,
         };
         f1.apply_preset(FramePreset::A4, FrameOrientation::Landscape);
-        scene.add_element(Element::Frame(f1));
+        scene.add_element(f1.into());
 
         let mut f2 = Frame {
             data: ElementData::new(0),
@@ -362,7 +368,7 @@ mod tests {
             frame_order: 2,
         };
         f2.apply_preset(FramePreset::B4, FrameOrientation::Portrait);
-        scene.add_element(Element::Frame(f2));
+        scene.add_element(f2.into());
 
         let saved = save_to_string(&scene).unwrap();
         let loaded = load_from_str(&saved).unwrap();
@@ -391,11 +397,14 @@ mod tests {
         td.world_point.set(50.0, 50.0);
         td.style.fill_color = Some(Color::new(Color::WHITE));
         td.style.font_size = 36.0;
-        s.add_element(Element::Text(Text {
-            data: td,
-            wrapped: WrappedText::new("big text"),
-            align: crate::model::TextAlign::Left,
-        }));
+        s.add_element(
+            Text {
+                data: td,
+                wrapped: WrappedText::new("big text"),
+                align: crate::model::TextAlign::Left,
+            }
+            .into(),
+        );
 
         let saved = save_to_string(&s).unwrap();
         let loaded = load_from_str(&saved).unwrap();
@@ -408,11 +417,14 @@ mod tests {
         let mut td = ElementData::new(0);
         td.world_point.set(10.0, 10.0);
         td.style.fill_color = Some(Color::new(Color::WHITE));
-        center_scene.add_element(Element::Text(Text {
-            data: td,
-            wrapped: WrappedText::new("aligned"),
-            align: TextAlign::Center,
-        }));
+        center_scene.add_element(
+            Text {
+                data: td,
+                wrapped: WrappedText::new("aligned"),
+                align: TextAlign::Center,
+            }
+            .into(),
+        );
         let saved = save_to_string(&center_scene).unwrap();
         let loaded = load_from_str(&saved).unwrap();
         assert_eq!(center_scene, loaded);
@@ -422,11 +434,14 @@ mod tests {
         // loads with the Left default; re-saving restores the field.
         let mut left_scene = Scene::new();
         let ld = ElementData::new(0);
-        left_scene.add_element(Element::Text(Text {
-            data: ld,
-            wrapped: WrappedText::new("aligned"),
-            align: TextAlign::Left,
-        }));
+        left_scene.add_element(
+            Text {
+                data: ld,
+                wrapped: WrappedText::new("aligned"),
+                align: TextAlign::Left,
+            }
+            .into(),
+        );
         let with_field = save_to_string(&left_scene).unwrap();
         let legacy = with_field.replace(r#","align":"left""#, "");
         let loaded = load_from_str(&legacy).unwrap();
@@ -489,21 +504,24 @@ mod tests {
 
         let mut cd = ElementData::new(0);
         cd.style.stroke_color = Color::new(Color::GREEN);
-        scene.add_element(Element::Connector(Connector {
-            data: cd,
-            points: vec![start, end].into_boxed_slice(),
-            line_style: LineStyle {
-                has_end_arrowhead: true,
-                ..Default::default()
-            },
-            variant: ConnectorVariant::Curved,
-            start_binding: Some(ConnectionEnd::new(1, 2)),
-            end_binding: Some(ConnectionEnd::new(2, 6)),
-            curve_bend: None,
-            elbow_split: None,
-            elbow_bends: Vec::new(),
-            elbow_angle: 0.0,
-        }));
+        scene.add_element(
+            Connector {
+                data: cd,
+                points: vec![start, end].into_boxed_slice(),
+                line_style: LineStyle {
+                    has_end_arrowhead: true,
+                    ..Default::default()
+                },
+                variant: ConnectorVariant::Curved,
+                start_binding: Some(ConnectionEnd::new(1, 2)),
+                end_binding: Some(ConnectionEnd::new(2, 6)),
+                curve_bend: None,
+                elbow_split: None,
+                elbow_bends: Vec::new(),
+                elbow_angle: 0.0,
+            }
+            .into(),
+        );
 
         let saved = save_to_string(&scene).unwrap();
         let loaded = load_from_str(&saved).unwrap();
@@ -521,7 +539,7 @@ mod tests {
         data.height = 90.0;
         let mut label = EmbeddedText::new(Color::new(Color::RED), 18.0, 180.0, 90.0);
         label.set_content("A bound label");
-        data.embedded_text = Some(label);
+        data.embedded_text = Some(Box::new(label));
         scene.add_element(Element::Rectangle(Rectangle { data }));
 
         let saved = save_to_string(&scene).unwrap();
@@ -571,18 +589,21 @@ mod tests {
         use crate::model::elements::ConnectorVariant;
 
         let mut scene = Scene::new();
-        scene.add_element(Element::Connector(Connector {
-            data: ElementData::new(0),
-            points: vec![Point::new(0.0, 0.0), Point::new(100.0, 100.0)].into_boxed_slice(),
-            line_style: LineStyle::default(),
-            variant: ConnectorVariant::Curved,
-            start_binding: None,
-            end_binding: None,
-            curve_bend: Some(-0.35),
-            elbow_split: Some(0.3),
-            elbow_bends: Vec::new(),
-            elbow_angle: 0.0,
-        }));
+        scene.add_element(
+            Connector {
+                data: ElementData::new(0),
+                points: vec![Point::new(0.0, 0.0), Point::new(100.0, 100.0)].into_boxed_slice(),
+                line_style: LineStyle::default(),
+                variant: ConnectorVariant::Curved,
+                start_binding: None,
+                end_binding: None,
+                curve_bend: Some(-0.35),
+                elbow_split: Some(0.3),
+                elbow_bends: Vec::new(),
+                elbow_angle: 0.0,
+            }
+            .into(),
+        );
 
         let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
         let Some(Element::Connector(connector)) = loaded.elements().first().cloned() else {
@@ -617,18 +638,21 @@ mod tests {
 
         let bends = vec![Point::new(0.25, 0.0), Point::new(0.25, 0.4)];
         let mut scene = Scene::new();
-        scene.add_element(Element::Connector(Connector {
-            data: ElementData::new(0),
-            points: vec![Point::new(0.0, 0.0), Point::new(100.0, 100.0)].into_boxed_slice(),
-            line_style: LineStyle::default(),
-            variant: ConnectorVariant::Straight,
-            start_binding: None,
-            end_binding: None,
-            curve_bend: None,
-            elbow_split: None,
-            elbow_bends: bends.clone(),
-            elbow_angle: 0.0,
-        }));
+        scene.add_element(
+            Connector {
+                data: ElementData::new(0),
+                points: vec![Point::new(0.0, 0.0), Point::new(100.0, 100.0)].into_boxed_slice(),
+                line_style: LineStyle::default(),
+                variant: ConnectorVariant::Straight,
+                start_binding: None,
+                end_binding: None,
+                curve_bend: None,
+                elbow_split: None,
+                elbow_bends: bends.clone(),
+                elbow_angle: 0.0,
+            }
+            .into(),
+        );
 
         let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
         let Some(Element::Connector(connector)) = loaded.elements().first().cloned() else {
@@ -659,18 +683,21 @@ mod tests {
         use crate::model::elements::ConnectorVariant;
 
         let mut scene = Scene::new();
-        scene.add_element(Element::Connector(Connector {
-            data: ElementData::new(0),
-            points: vec![Point::new(0.0, 0.0), Point::new(100.0, 100.0)].into_boxed_slice(),
-            line_style: LineStyle::default(),
-            variant: ConnectorVariant::Straight,
-            start_binding: None,
-            end_binding: None,
-            curve_bend: None,
-            elbow_split: None,
-            elbow_bends: vec![Point::new(0.25, 0.0), Point::new(0.25, 0.5)],
-            elbow_angle: 0.75,
-        }));
+        scene.add_element(
+            Connector {
+                data: ElementData::new(0),
+                points: vec![Point::new(0.0, 0.0), Point::new(100.0, 100.0)].into_boxed_slice(),
+                line_style: LineStyle::default(),
+                variant: ConnectorVariant::Straight,
+                start_binding: None,
+                end_binding: None,
+                curve_bend: None,
+                elbow_split: None,
+                elbow_bends: vec![Point::new(0.25, 0.0), Point::new(0.25, 0.5)],
+                elbow_angle: 0.75,
+            }
+            .into(),
+        );
 
         let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
         let Some(Element::Connector(connector)) = loaded.elements().first().cloned() else {
@@ -730,20 +757,23 @@ mod tests {
         scene.add_element(Element::Rectangle(Rectangle { data: rd }));
 
         let points = connection_points(&scene.elements()[0]).unwrap();
-        scene.add_element(Element::Connector(Connector {
-            data: ElementData::new(0),
-            // Deliberately stale: the file carries a binding but stores the
-            // endpoint somewhere else.
-            points: vec![Point::new(-500.0, -500.0), points[4]].into_boxed_slice(),
-            line_style: LineStyle::default(),
-            variant: ConnectorVariant::Direct,
-            start_binding: Some(ConnectionEnd::new(1, 0)),
-            end_binding: Some(ConnectionEnd::new(1, 4)),
-            curve_bend: None,
-            elbow_split: None,
-            elbow_bends: Vec::new(),
-            elbow_angle: 0.0,
-        }));
+        scene.add_element(
+            Connector {
+                data: ElementData::new(0),
+                // Deliberately stale: the file carries a binding but stores the
+                // endpoint somewhere else.
+                points: vec![Point::new(-500.0, -500.0), points[4]].into_boxed_slice(),
+                line_style: LineStyle::default(),
+                variant: ConnectorVariant::Direct,
+                start_binding: Some(ConnectionEnd::new(1, 0)),
+                end_binding: Some(ConnectionEnd::new(1, 4)),
+                curve_bend: None,
+                elbow_split: None,
+                elbow_bends: Vec::new(),
+                elbow_angle: 0.0,
+            }
+            .into(),
+        );
 
         let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
         let Some(Element::Connector(connector)) = loaded.elements().last().cloned() else {
@@ -759,18 +789,21 @@ mod tests {
         use crate::model::elements::ConnectorVariant;
 
         let mut scene = Scene::new();
-        scene.add_element(Element::Connector(Connector {
-            data: ElementData::new(0),
-            points: vec![Point::new(0.0, 0.0), Point::new(50.0, 50.0)].into_boxed_slice(),
-            line_style: LineStyle::default(),
-            variant: ConnectorVariant::Curved,
-            start_binding: Some(ConnectionEnd::new(99, 0)),
-            end_binding: Some(ConnectionEnd::new(99, 8)),
-            curve_bend: None,
-            elbow_split: None,
-            elbow_bends: Vec::new(),
-            elbow_angle: 0.0,
-        }));
+        scene.add_element(
+            Connector {
+                data: ElementData::new(0),
+                points: vec![Point::new(0.0, 0.0), Point::new(50.0, 50.0)].into_boxed_slice(),
+                line_style: LineStyle::default(),
+                variant: ConnectorVariant::Curved,
+                start_binding: Some(ConnectionEnd::new(99, 0)),
+                end_binding: Some(ConnectionEnd::new(99, 8)),
+                curve_bend: None,
+                elbow_split: None,
+                elbow_bends: Vec::new(),
+                elbow_angle: 0.0,
+            }
+            .into(),
+        );
 
         let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
         let Some(Element::Connector(connector)) = loaded.elements().first().cloned() else {
@@ -787,18 +820,21 @@ mod tests {
         use crate::model::elements::ConnectorVariant;
 
         let mut scene = Scene::new();
-        scene.add_element(Element::Connector(Connector {
-            data: ElementData::new(0),
-            points: vec![Point::new(0.0, 0.0), Point::new(50.0, 50.0)].into_boxed_slice(),
-            line_style: LineStyle::default(),
-            variant: ConnectorVariant::Curved,
-            start_binding: None,
-            end_binding: None,
-            curve_bend: None,
-            elbow_split: None,
-            elbow_bends: Vec::new(),
-            elbow_angle: 0.0,
-        }));
+        scene.add_element(
+            Connector {
+                data: ElementData::new(0),
+                points: vec![Point::new(0.0, 0.0), Point::new(50.0, 50.0)].into_boxed_slice(),
+                line_style: LineStyle::default(),
+                variant: ConnectorVariant::Curved,
+                start_binding: None,
+                end_binding: None,
+                curve_bend: None,
+                elbow_split: None,
+                elbow_bends: Vec::new(),
+                elbow_angle: 0.0,
+            }
+            .into(),
+        );
 
         let mut raw: serde_json::Value =
             serde_json::from_str(&save_to_string(&scene).unwrap()).unwrap();

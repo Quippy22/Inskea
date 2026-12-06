@@ -285,7 +285,7 @@ fn perf_bench_all() {
         label.set_content(
             "Distributed event pipeline service responsible for synchronizing canvas geometry and rendering vector nodes smoothly",
         );
-        data.embedded_text = Some(label);
+        data.embedded_text = Some(Box::new(label));
         let t0 = Instant::now();
         let mut lines = 0usize;
         for _ in 0..400 {
@@ -324,7 +324,7 @@ fn perf_bench_all() {
         let mut pscene = build_large_scene(2_000);
         let mut chart = Chart::new_at(Point::new(250.0, 250.0), ChartKind::Bar, Color::default());
         chart.title = "Metrics".into();
-        pscene.add_element(Element::Chart(chart));
+        pscene.add_element(chart.into());
         let frames = pscene.frames_ordered();
         let sample_frames: Vec<_> = frames.into_iter().take(10).collect();
         let t0 = Instant::now();

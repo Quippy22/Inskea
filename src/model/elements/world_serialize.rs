@@ -43,40 +43,46 @@ impl Serialize for WorldElementRef<'_> {
                 line_style,
             }
             .serialize(serializer),
-            Element::Connector(Connector {
-                data,
-                points,
-                line_style,
-                variant,
-                start_binding,
-                end_binding,
-                curve_bend,
-                elbow_split,
-                elbow_bends,
-                elbow_angle,
-            }) => TranslatedElementRef::Connector {
-                data: ElementDataRef::new(data, origin),
-                points: TranslatedPointsRef { points, origin },
-                line_style,
-                variant: *variant,
-                start_binding: *start_binding,
-                end_binding: *end_binding,
-                curve_bend: *curve_bend,
-                elbow_split: *elbow_split,
-                elbow_bends,
-                elbow_angle: *elbow_angle,
+            Element::Connector(c) => {
+                let Connector {
+                    data,
+                    points,
+                    line_style,
+                    variant,
+                    start_binding,
+                    end_binding,
+                    curve_bend,
+                    elbow_split,
+                    elbow_bends,
+                    elbow_angle,
+                } = c.as_ref();
+                TranslatedElementRef::Connector {
+                    data: ElementDataRef::new(data, origin),
+                    points: TranslatedPointsRef { points, origin },
+                    line_style,
+                    variant: *variant,
+                    start_binding: *start_binding,
+                    end_binding: *end_binding,
+                    curve_bend: *curve_bend,
+                    elbow_split: *elbow_split,
+                    elbow_bends,
+                    elbow_angle: *elbow_angle,
+                }
+                .serialize(serializer)
             }
-            .serialize(serializer),
-            Element::Text(Text {
-                data,
-                wrapped,
-                align,
-            }) => TranslatedElementRef::Text {
-                data: ElementDataRef::new(data, origin),
-                wrapped,
-                align: *align,
+            Element::Text(t) => {
+                let Text {
+                    data,
+                    wrapped,
+                    align,
+                } = t.as_ref();
+                TranslatedElementRef::Text {
+                    data: ElementDataRef::new(data, origin),
+                    wrapped,
+                    align: *align,
+                }
+                .serialize(serializer)
             }
-            .serialize(serializer),
             Element::Freehand(Freehand { data, points }) => TranslatedElementRef::Freehand {
                 data: ElementDataRef::new(data, origin),
                 points: TranslatedPointsRef { points, origin },
@@ -87,42 +93,48 @@ impl Serialize for WorldElementRef<'_> {
                 src: src.as_ref(),
             }
             .serialize(serializer),
-            Element::Chart(Chart {
-                data,
-                kind,
-                palette,
-                title,
-                items,
-                show_grid,
-                show_labels,
-                show_values,
-                show_legend,
-            }) => TranslatedElementRef::Chart {
-                data: ElementDataRef::new(data, origin),
-                kind: *kind,
-                palette: *palette,
-                title: title.as_str(),
-                items,
-                show_grid: *show_grid,
-                show_labels: *show_labels,
-                show_values: *show_values,
-                show_legend: *show_legend,
+            Element::Chart(c) => {
+                let Chart {
+                    data,
+                    kind,
+                    palette,
+                    title,
+                    items,
+                    show_grid,
+                    show_labels,
+                    show_values,
+                    show_legend,
+                } = c.as_ref();
+                TranslatedElementRef::Chart {
+                    data: ElementDataRef::new(data, origin),
+                    kind: *kind,
+                    palette: *palette,
+                    title: title.as_str(),
+                    items,
+                    show_grid: *show_grid,
+                    show_labels: *show_labels,
+                    show_values: *show_values,
+                    show_legend: *show_legend,
+                }
+                .serialize(serializer)
             }
-            .serialize(serializer),
-            Element::Frame(Frame {
-                data,
-                name,
-                preset,
-                orientation,
-                frame_order,
-            }) => TranslatedElementRef::Frame {
-                data: ElementDataRef::new(data, origin),
-                name: name.as_str(),
-                preset: *preset,
-                orientation: *orientation,
-                frame_order: *frame_order,
+            Element::Frame(f) => {
+                let Frame {
+                    data,
+                    name,
+                    preset,
+                    orientation,
+                    frame_order,
+                } = f.as_ref();
+                TranslatedElementRef::Frame {
+                    data: ElementDataRef::new(data, origin),
+                    name: name.as_str(),
+                    preset: *preset,
+                    orientation: *orientation,
+                    frame_order: *frame_order,
+                }
+                .serialize(serializer)
             }
-            .serialize(serializer),
         }
     }
 }
@@ -135,7 +147,7 @@ struct ElementDataRef<'a> {
     height: f64,
     rotation: f64,
     style: &'a ElementStyle,
-    embedded_text: &'a Option<EmbeddedText>,
+    embedded_text: &'a Option<Box<EmbeddedText>>,
 }
 
 impl<'a> ElementDataRef<'a> {

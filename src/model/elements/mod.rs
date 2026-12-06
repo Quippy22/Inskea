@@ -139,8 +139,9 @@ pub struct ElementData {
     /// Shared appearance properties (stroke, fill, etc.).
     pub style: ElementStyle,
     /// Optional text label attached to a shape, line, or connector.
+    /// Boxed so elements without a label pay only 8 bytes instead of 64+.
     #[serde(default)]
-    pub embedded_text: Option<EmbeddedText>,
+    pub embedded_text: Option<Box<EmbeddedText>>,
 }
 
 impl ElementData {
@@ -189,6 +190,10 @@ impl ElementData {
 }
 
 /// Every drawable shape on the canvas.
+///
+/// Larger/compound variants (`Connector`, `Text`, `Chart`, `Frame`) are boxed
+/// so common inline shapes (`Rectangle`, `Ellipse`, `Line`, `Freehand`, `Image`)
+/// stay compact in spatial chunk vectors and CPU caches.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 pub enum Element {
@@ -199,17 +204,17 @@ pub enum Element {
     /// A [`Line`] segment (optionally with an arrowhead).
     Line(Line),
     /// A [`Connector`] that can stay attached to two shapes.
-    Connector(Connector),
+    Connector(Box<Connector>),
     /// A [`Text`] label with word-wrapping.
-    Text(Text),
+    Text(Box<Text>),
     /// A [`Freehand`] stroke made of sampled points.
     Freehand(Freehand),
     /// An [`Image`] imported from a file and embedded as a data URL.
     Image(Image),
     /// A vector [`Chart`] visualization (bar, line, area, donut, sparkline).
-    Chart(Chart),
+    Chart(Box<Chart>),
     /// A named, ordered [`Frame`] / artboard with optional paper size presets.
-    Frame(Frame),
+    Frame(Box<Frame>),
 }
 
 // ── Element dispatch methods ───────────────────────────────────────────
@@ -305,17 +310,24 @@ macro_rules! impl_into_element {
             }
         }
     };
+    (boxed $variant:ident) => {
+        impl From<$variant> for Element {
+            fn from(e: $variant) -> Self {
+                Element::$variant(Box::new(e))
+            }
+        }
+    };
 }
 
 impl_into_element!(Rectangle);
 impl_into_element!(Ellipse);
 impl_into_element!(Line);
-impl_into_element!(Connector);
-impl_into_element!(Text);
+impl_into_element!(boxed Connector);
+impl_into_element!(boxed Text);
 impl_into_element!(Freehand);
 impl_into_element!(Image);
-impl_into_element!(Chart);
-impl_into_element!(Frame);
+impl_into_element!(boxed Chart);
+impl_into_element!(boxed Frame);
 
 // ── Trait definitions ──────────────────────────────────────────────────
 

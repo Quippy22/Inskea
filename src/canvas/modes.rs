@@ -116,7 +116,7 @@ pub(crate) fn build_drag_element(
                 return Element::Line(line);
             }
             let connector = Connector::from_line(line, variant, start_binding, end_binding);
-            Element::Connector(bound_endpoints(connector, anchor, current))
+            bound_endpoints(connector, anchor, current).into()
         }
         Tool::Text => Text::from_drag(anchor, current, color, shift).into(),
         Tool::Freehand => Freehand::from_drag(anchor, current, color, shift).into(),
@@ -203,11 +203,14 @@ pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasI
         data.style = props.default_style.get_untracked();
         let mut id = 0;
         props.scene.update(|s| {
-            id = s.add_element(Element::Text(Text {
-                data,
-                wrapped: WrappedText::new(""),
-                align: TextAlign::Left,
-            }));
+            id = s.add_element(
+                Text {
+                    data,
+                    wrapped: WrappedText::new(""),
+                    align: TextAlign::Left,
+                }
+                .into(),
+            );
         });
         st.text_edit.begin(id, false, true, String::new());
         return;

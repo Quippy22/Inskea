@@ -150,7 +150,7 @@ pub fn find_enclosing_frame(scene: &Scene, ids: &[ElementId]) -> Option<Frame> {
             scene
                 .with_element(id, |el, origin| match el {
                     Element::Frame(f) => {
-                        let mut frame = f.clone();
+                        let mut frame = f.as_ref().clone();
                         frame.offset(origin.x, origin.y);
                         Some(frame)
                     }
@@ -218,7 +218,7 @@ pub fn can_align_selection(scene: &Scene, ids: &[ElementId]) -> bool {
         return scene
             .with_element(ids[0], |el, origin| match el {
                 Element::Frame(frame) => {
-                    let mut world_frame = frame.clone();
+                    let mut world_frame = frame.as_ref().clone();
                     world_frame.offset(origin.x, origin.y);
                     !elements_inside_frame(scene, &world_frame).is_empty()
                 }
@@ -408,11 +408,12 @@ mod tests {
         data.world_point = Point::new(x, y);
         data.width = width;
         data.height = height;
-        Element::Text(Text {
+        Text {
             data,
             wrapped: WrappedText::new(raw),
             align: TextAlign::Left,
-        })
+        }
+        .into()
     }
 
     fn scene() -> Scene {
@@ -507,7 +508,7 @@ mod tests {
     use crate::model::elements::frame::{Frame, FrameOrientation, FramePreset};
 
     fn test_frame(id: ElementId, x: f64, y: f64, width: f64, height: f64, name: &str) -> Element {
-        Element::Frame(Frame {
+        Frame {
             data: ElementData {
                 id,
                 world_point: Point::new(x, y),
@@ -519,7 +520,8 @@ mod tests {
             preset: FramePreset::Freehand,
             orientation: FrameOrientation::Portrait,
             frame_order: 1,
-        })
+        }
+        .into()
     }
 
     #[test]

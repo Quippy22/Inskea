@@ -357,11 +357,12 @@ mod tests {
         data.width = 300.0;
         data.height = 200.0;
         data.style.font_size = 20.0;
-        let element = Element::Text(Text {
+        let element: Element = Text {
             data,
             wrapped: WrappedText::new("Hello"),
             align: TextAlign::Left,
-        });
+        }
+        .into();
 
         // The layout column is 300 wide and 200 tall; the guides read the
         // glyphs, which sit at the anchor and stay well inside it.

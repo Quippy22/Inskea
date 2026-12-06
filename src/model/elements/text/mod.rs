@@ -290,7 +290,7 @@ impl Render for Text {
                     style="user-select: none; -webkit-user-select: none;"
                     opacity=opacity
                 >
-                    {lines.first().cloned().unwrap_or_default()}
+                    {lines.first().map(|s| s.to_string()).unwrap_or_default()}
                 </text>
             }
             .into_view()
@@ -388,7 +388,7 @@ impl Text {
         let mut ascent = 0.0f64;
         let mut descent = 0.0f64;
         let mut num_lines = 0usize;
-        for line in &self.wrapped.lines {
+        for line in self.wrapped.lines.iter() {
             let (line_width, line_ascent, line_descent) = measure_text_extent(line, fs, ff);
             width = width.max(line_width);
             ascent = ascent.max(line_ascent);

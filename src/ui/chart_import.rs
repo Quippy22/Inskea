@@ -148,8 +148,7 @@ impl ChartImport {
 
         let mut new_id = 0;
         edit_ops::mutate_scene(self.doc.scene, &self.push_snapshot, |scene| {
-            scene.add_element(Element::Chart(chart));
-            new_id = scene.next_id - 1;
+            new_id = scene.add_element(chart.into());
         });
         self.doc.selected_ids.set(vec![new_id]);
         self.canvas_mode.set(CanvasMode::Select);
@@ -209,8 +208,7 @@ impl ChartImport {
         let mut ids = Vec::new();
         edit_ops::mutate_scene(self.doc.scene, &self.push_snapshot, |scene| {
             for chart in charts {
-                scene.add_element(Element::Chart(chart));
-                ids.push(scene.next_id - 1);
+                ids.push(scene.add_element(chart.into()));
             }
         });
         self.doc.selected_ids.set(ids);

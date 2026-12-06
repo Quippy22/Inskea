@@ -287,7 +287,7 @@ mod tests {
         };
         text.data.width = 200.0;
         text.data.height = 24.0;
-        let els = vec![Element::Text(text)];
+        let els = vec![text.into()];
         let box_bounds = Rect::new(0.0, 6.0, 40.0, 12.0);
 
         // The drawn box is the tight glyph box, not centred on the layout box

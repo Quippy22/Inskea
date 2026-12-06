@@ -113,7 +113,7 @@ fn chart_export_includes_bars_and_labels() {
         Color::new(Color::WHITE),
     );
     chart.title = "Quarterly Sales".to_string();
-    scene.add_element(Element::Chart(chart));
+    scene.add_element(chart.into());
 
     let svg = scene_to_svg_crop(&scene, Rect::new(0.0, 0.0, 400.0, 300.0), Theme::Storm);
     assert!(svg.contains("Quarterly Sales"));
@@ -134,7 +134,7 @@ fn frame_export_renders_rect_with_preset_size() {
         frame_order: 1,
     };
     frame.apply_preset(FramePreset::A4, FrameOrientation::Portrait);
-    scene.add_element(Element::Frame(frame));
+    scene.add_element(frame.into());
 
     let svg = scene_to_svg_crop(&scene, Rect::new(0.0, 0.0, 1000.0, 1300.0), Theme::Paper);
     assert!(svg.contains(r#"<rect x="0" y="0" width="794" height="1123""#));
@@ -194,7 +194,7 @@ fn thumbnail_crop_prioritizes_named_cover_frame() {
     cover.data.world_point = Point::new(10.0, 20.0);
     cover.data.width = 400.0;
     cover.data.height = 200.0;
-    scene.add_element(Element::Frame(cover));
+    scene.add_element(cover.into());
 
     let crop = preview_crop_rect(&scene).unwrap();
     assert_eq!(crop, Rect::new(10.0, 20.0, 400.0, 200.0));

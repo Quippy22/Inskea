@@ -328,7 +328,7 @@ pub fn paste_text_to_scene(
         target.y - text_elem.data.height / 2.0,
     );
 
-    Some(scene.add_element(Element::Text(text_elem)))
+    Some(scene.add_element(text_elem.into()))
 }
 
 /// Reorder the selection as one z-order block, including complete groups.
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn copied_connector_bindings_follow_cloned_shapes() {
-        let mut element = Element::Connector(Connector {
+        let mut element: Element = Connector {
             data: ElementData::new(1),
             points: vec![Point::new(0.0, 0.0), Point::new(50.0, 0.0)].into_boxed_slice(),
             line_style: LineStyle::default(),
@@ -439,7 +439,8 @@ mod tests {
             elbow_split: None,
             elbow_bends: Vec::new(),
             elbow_angle: 0.0,
-        });
+        }
+        .into();
 
         let bindings = take_connector_bindings(&mut element);
         if let Element::Connector(connector) = &element {

@@ -414,12 +414,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                     // Older arrows are plain lines. Routing is meaningless for
                     // a line, so choosing a route promotes it to a connector.
                     Element::Line(line) => {
-                        *element = Element::Connector(Connector::from_line(
-                            line.clone(),
-                            variant,
-                            None,
-                            None,
-                        ));
+                        *element = Connector::from_line(line.clone(), variant, None, None).into();
                     }
                     _ => {}
                 });

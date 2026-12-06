@@ -466,7 +466,7 @@ mod tests {
         let mut data = ElementData::new(1);
         let mut label = EmbeddedText::new(Color::new(Color::RED), 18.0, 300.0, 300.0);
         label.set_content(raw);
-        data.embedded_text = Some(label);
+        data.embedded_text = Some(Box::new(label));
         data
     }
 
@@ -536,7 +536,7 @@ mod tests {
         let mut stretched = ElementData::new(1);
         let mut label = EmbeddedText::new(Color::new(Color::WHITE), 12.0, 100.0, 100.0);
         label.set_content("stretched");
-        stretched.embedded_text = Some(label);
+        stretched.embedded_text = Some(Box::new(label));
         let long_pts = [Point::new(0.0, 0.0), Point::new(400.0, 0.0)];
 
         let layout = layout_line_for_zoom(&stretched, &long_pts, CurveMode::Straight, 0.5)
@@ -548,7 +548,7 @@ mod tests {
         let mut shrunk = ElementData::new(2);
         let mut label = EmbeddedText::new(Color::new(Color::WHITE), 24.0, 400.0, 400.0);
         label.set_content("shrunk");
-        shrunk.embedded_text = Some(label);
+        shrunk.embedded_text = Some(Box::new(label));
         let short_pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0)];
 
         assert!(layout_line_for_zoom(&shrunk, &short_pts, CurveMode::Straight, 0.5).is_none());
