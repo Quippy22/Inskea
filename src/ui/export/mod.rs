@@ -7,6 +7,8 @@ mod tests;
 pub use pdf::{export_all_frames_pdf, export_canvas_pdf_named, export_crop_pdf, export_frame_pdf};
 pub(crate) use raster::image_load_promise;
 pub use raster::render_scene_thumbnail_data_url;
+#[cfg(test)]
+pub(crate) use svg::scene_to_thumbnail_svg;
 pub use svg::{scene_to_svg, scene_to_svg_crop};
 
 use crate::canvas::settings::Theme;

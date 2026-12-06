@@ -923,4 +923,42 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    #[ignore]
+    fn bench_list_canvases_cold() {
+        let dir = std::env::temp_dir().join(format!("inskea-bench-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let blob = "A".repeat(120_000);
+        let elem = r##"{"type":"Rectangle","data":{"id":1,"world_point":{"x":10,"y":20},"width":100,"height":50,"rotation":0,"style":{"stroke_color":"#ffffff","fill_color":null,"stroke_width":2,"font_size":18,"stroke_style":"Solid","edge_style":"Sharp","roundness":6,"opacity":1},"embedded_text":null}}"##;
+        let mut elements = String::new();
+        for i in 0..40 {
+            if i > 0 {
+                elements.push(',');
+            }
+            elements.push_str(elem);
+        }
+        let img_elem = format!(
+            r##",{{"type":"Image","data":{{"id":99,"world_point":{{"x":0,"y":0}},"width":100,"height":100,"rotation":0,"style":{{"stroke_color":"#ffffff","fill_color":null,"stroke_width":2,"font_size":18,"stroke_style":"Solid","edge_style":"Sharp","roundness":6,"opacity":1}},"embedded_text":null}},"src":"data:image/png;base64,{blob}"}}"##
+        );
+        let payload = format!(
+            r#"{{"format_version":13,"scene":{{"elements":[{elements}{img_elem}],"next_id":100,"groups":[],"next_group_id":1}}}}"#
+        );
+
+        for i in 0..120 {
+            let p = dir.join(format!("board_{i:03}.skea"));
+            std::fs::write(&p, payload.as_bytes()).unwrap();
+        }
+
+        let t0 = std::time::Instant::now();
+        let entries = list_canvases_in_dir(&dir, &ElementCountCache::default()).unwrap();
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(entries.len(), 120);
+        assert!(entries.iter().all(|e| e.element_count == 41));
+        println!("tauri_list_canvases_cold (120 x 135KB): {:>8.2} ms", ms);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

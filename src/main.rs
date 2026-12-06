@@ -10,6 +10,8 @@ mod lifecycle;
 mod model;
 mod paste_drop;
 pub mod pdf;
+#[cfg(test)]
+mod perf_bench;
 mod skea;
 mod storage;
 mod tauri_bridge;

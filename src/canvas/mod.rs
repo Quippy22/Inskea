@@ -4,6 +4,9 @@ mod modes;
 mod overlays;
 mod selection;
 pub mod settings;
+#[cfg(test)]
+pub(crate) mod smart_guides;
+#[cfg(not(test))]
 mod smart_guides;
 mod state;
 mod text_edit;
