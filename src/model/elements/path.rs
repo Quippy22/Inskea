@@ -28,58 +28,58 @@ pub enum CurveMode {
 /// * 3+ points in `Straight` mode → `M x,y` followed by `L x,y` per point.
 /// * 3+ points in `Curved` mode → Catmull-Rom-to-Bezier conversion.
 pub fn path_d(points: &[Point], mode: CurveMode) -> String {
+    let cap = if points.len() <= 2 || mode == CurveMode::Straight {
+        points.len() * 20
+    } else {
+        points.len() * 32
+    };
+    let mut d = String::with_capacity(cap);
+    path_d_into(points, mode, &mut d);
+    d
+}
+
+/// Append an SVG path `d` attribute for `points` directly into `d`.
+pub(crate) fn path_d_into(points: &[Point], mode: CurveMode, d: &mut String) {
     let n = points.len();
     if n == 0 {
-        return String::new();
+        return;
     }
+    d.push('M');
+    write_coord(d, points[0].x);
+    d.push(' ');
+    write_coord(d, points[0].y);
     if n == 1 {
-        let mut d = String::with_capacity(20);
-        d.push('M');
-        write_coord(&mut d, points[0].x);
-        d.push(' ');
-        write_coord(&mut d, points[0].y);
-        return d;
+        return;
     }
 
     // For 2 points, both modes reduce to a single straight segment.
     if n == 2 || mode == CurveMode::Straight {
-        let mut d = String::with_capacity(n * 20);
-        d.push('M');
-        write_coord(&mut d, points[0].x);
-        d.push(' ');
-        write_coord(&mut d, points[0].y);
         for p in &points[1..] {
             d.push_str(" L");
-            write_coord(&mut d, p.x);
+            write_coord(d, p.x);
             d.push(' ');
-            write_coord(&mut d, p.y);
+            write_coord(d, p.y);
         }
-        return d;
+        return;
     }
 
-    let mut d = String::with_capacity(n * 32);
-    d.push('M');
-    write_coord(&mut d, points[0].x);
-    d.push(' ');
-    write_coord(&mut d, points[0].y);
     for i in 0..n - 1 {
         let Some((_, b1, b2, p1)) = segment_cubic_bezier(points, i) else {
             continue;
         };
         d.push_str(" C");
-        write_coord(&mut d, b1.x);
+        write_coord(d, b1.x);
         d.push(' ');
-        write_coord(&mut d, b1.y);
+        write_coord(d, b1.y);
         d.push(' ');
-        write_coord(&mut d, b2.x);
+        write_coord(d, b2.x);
         d.push(' ');
-        write_coord(&mut d, b2.y);
+        write_coord(d, b2.y);
         d.push(' ');
-        write_coord(&mut d, p1.x);
+        write_coord(d, p1.x);
         d.push(' ');
-        write_coord(&mut d, p1.y);
+        write_coord(d, p1.y);
     }
-    d
 }
 
 /// Return the four cubic-Bezier control points for segment `i` (between

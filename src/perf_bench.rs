@@ -343,8 +343,11 @@ fn perf_bench_all() {
             let mut pages = Vec::with_capacity(sample_frames.len());
             for frame in &sample_frames {
                 let bounds = frame.bounds();
-                let els = pscene.elements_in_view(bounds);
-                pages.push(pdf::render_scene_to_pdf_page(&els, bounds, Theme::Storm));
+                pages.push(pdf::render_scene_view_to_pdf_page(
+                    &pscene,
+                    bounds,
+                    Theme::Storm,
+                ));
             }
             total_bytes += pdf::build_pdf(&pages, "Bench").len();
         }

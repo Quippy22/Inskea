@@ -328,6 +328,27 @@ impl Scene {
         contained.into_iter().map(|(_, id)| id).collect()
     }
 
+    /// World-space union of every element's layout bounds without cloning or sorting.
+    pub fn content_bounds(&self) -> Option<Rect> {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for (&key, chunk) in &self.chunks {
+            let origin = chunk_origin(key);
+            for stored in &chunk.elements {
+                let b = stored.element.bounds();
+                min_x = min_x.min(b.x + origin.x);
+                min_y = min_y.min(b.y + origin.y);
+                max_x = max_x.max(b.x + origin.x + b.w);
+                max_y = max_y.max(b.y + origin.y + b.h);
+            }
+        }
+        min_x
+            .is_finite()
+            .then(|| Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
+    }
+
     /// True when at least one element intersects the view. Stops at the first
     /// hit instead of collecting the visible set.
     pub fn has_elements_in_view(&self, view: Rect) -> bool {

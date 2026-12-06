@@ -8,8 +8,21 @@ pub fn build_pdf(pages: &[PdfPage], title: &str) -> Vec<u8> {
         return Vec::new();
     }
 
-    let mut buf = Vec::new();
-    let mut offsets = Vec::new();
+    let est_size: usize = pages
+        .iter()
+        .map(|p| {
+            p.contents.len()
+                + p.images
+                    .iter()
+                    .map(|im| im.jpeg_data.len() + 256)
+                    .sum::<usize>()
+                + p.opacities.len() * 64
+                + 512
+        })
+        .sum::<usize>()
+        + 1024;
+    let mut buf = Vec::with_capacity(est_size);
+    let mut offsets = Vec::with_capacity(pages.len() * 3 + 8);
 
     // 1. PDF Header
     buf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");

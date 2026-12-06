@@ -16,8 +16,7 @@ mod tests;
 
 use crate::canvas::settings::Theme;
 use crate::model::elements::Element;
-use crate::model::{Color, Rect};
-use std::io::Write;
+use crate::model::{Color, Rect, Scene};
 
 use page_builder::PageBuilder;
 pub use writer::build_pdf;
@@ -54,24 +53,40 @@ pub struct PdfPage {
 /// Render a set of elements and canvas background into a native vector [`PdfPage`].
 pub fn render_scene_to_pdf_page(elements: &[Element], view: Rect, bg: Theme) -> PdfPage {
     let bg_color = Color::new(bg.canvas());
-    let mut builder = PageBuilder::new(view, bg_color);
+    let mut builder = PageBuilder::with_capacity(view, bg_color, elements.len() * 160 + 256);
 
     // 1. Canvas background
     builder.set_fill_color(bg_color);
     let w_pt = px_to_pt(view.w);
     let h_pt = px_to_pt(view.h);
-    let _ = write!(builder.out, "0 0 {:.2} {:.2} re f\n", w_pt, h_pt);
+    builder.write_bg_rect(w_pt, h_pt);
 
     // 2. Scene elements
     for el in elements {
         elements::render_element(el, &mut builder);
     }
 
-    PdfPage {
-        width_pt: w_pt,
-        height_pt: h_pt,
-        contents: builder.out,
-        images: builder.images,
-        opacities: builder.opacities,
+    builder.finish(w_pt, h_pt)
+}
+
+/// Render all scene elements intersecting `view` directly from chunk storage
+/// into a native vector [`PdfPage`] without cloning any element payloads.
+pub fn render_scene_view_to_pdf_page(scene: &Scene, view: Rect, bg: Theme) -> PdfPage {
+    let visible = scene.visible_elements(view);
+    let bg_color = Color::new(bg.canvas());
+    let mut builder = PageBuilder::with_capacity(view, bg_color, visible.len() * 160 + 256);
+
+    builder.set_fill_color(bg_color);
+    let w_pt = px_to_pt(view.w);
+    let h_pt = px_to_pt(view.h);
+    builder.write_bg_rect(w_pt, h_pt);
+
+    for v in visible {
+        // Shift `builder.view` by `-origin` so chunk-local coordinates map
+        // directly to page points without cloning or translating elements.
+        builder.view = Rect::new(view.x - v.origin.x, view.y - v.origin.y, view.w, view.h);
+        elements::render_element(v.element, &mut builder);
     }
+
+    builder.finish(w_pt, h_pt)
 }

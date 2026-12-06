@@ -616,3 +616,64 @@ fn pdf_renders_ellipse_line_connector_freehand_and_frame() {
         0
     );
 }
+
+#[test]
+fn zero_clone_pdf_view_matches_materialized_page_across_chunks() {
+    use crate::model::Scene;
+
+    let mut scene = Scene::new();
+    let mut r = Rectangle {
+        data: ElementData::new(0),
+    };
+    r.data.world_point = Point::new(2200.0, 1400.0);
+    r.data.width = 160.0;
+    r.data.height = 90.0;
+    r.data.style.fill_color = Some(Color::new("#3b82f6"));
+    scene.add_element(Element::Rectangle(r));
+
+    let mut fh = Freehand {
+        data: ElementData::new(0),
+        points: vec![
+            Point::new(2210.0, 1520.0),
+            Point::new(2260.0, 1550.0),
+            Point::new(2310.0, 1510.0),
+            Point::new(2360.0, 1560.0),
+        ],
+    };
+    fh.data.style.stroke_width = 2.0;
+    scene.add_element(Element::Freehand(fh));
+
+    let view = Rect::new(2100.0, 1300.0, 700.0, 500.0);
+    let materialized = scene.elements_in_view(view);
+    let expected = render_scene_to_pdf_page(&materialized, view, Theme::Storm);
+    let actual = render_scene_view_to_pdf_page(&scene, view, Theme::Storm);
+    assert_eq!(actual, expected);
+
+    // Chart in a non-zero chunk produces the same structure, opacities, and coordinates within 0.01 pt.
+    let chart = Chart::new_at(
+        Point::new(2500.0, 1500.0),
+        ChartKind::Bar,
+        Color::new("#22c55e"),
+    );
+    scene.add_element(chart.into());
+    let mat_chart = scene.elements_in_view(view);
+    let exp_chart = render_scene_to_pdf_page(&mat_chart, view, Theme::Storm);
+    let act_chart = render_scene_view_to_pdf_page(&scene, view, Theme::Storm);
+    assert_eq!(act_chart.opacities, exp_chart.opacities);
+    assert_eq!(act_chart.images, exp_chart.images);
+    let act_str = String::from_utf8(act_chart.contents).unwrap();
+    let exp_str = String::from_utf8(exp_chart.contents).unwrap();
+    let act_tokens: Vec<&str> = act_str.split_whitespace().collect();
+    let exp_tokens: Vec<&str> = exp_str.split_whitespace().collect();
+    assert_eq!(act_tokens.len(), exp_tokens.len());
+    for (a, b) in act_tokens.iter().zip(exp_tokens.iter()) {
+        if a != b {
+            let fa: f64 = a.parse().expect("only float rounding may differ");
+            let fb: f64 = b.parse().expect("only float rounding may differ");
+            assert!(
+                (fa - fb).abs() <= 0.011,
+                "coordinate mismatch: actual={fa} vs expected={fb}"
+            );
+        }
+    }
+}

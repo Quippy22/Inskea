@@ -119,33 +119,97 @@ fn non_winansi_fallback(c: char) -> &'static str {
     }
 }
 
-fn push_pdf_escaped_byte(out: &mut String, b: u8) {
+#[inline]
+fn push_pdf_escaped_byte_vec(out: &mut Vec<u8>, b: u8) {
     match b {
-        b'\\' => out.push_str("\\\\"),
-        b'(' => out.push_str("\\("),
-        b')' => out.push_str("\\)"),
-        b'\r' => out.push_str("\\r"),
-        b'\n' => out.push_str("\\n"),
-        32..=126 => out.push(b as char),
-        _ => {
-            use std::fmt::Write;
-            let _ = write!(out, "\\{:03o}", b);
+        b'\\' => out.extend_from_slice(b"\\\\"),
+        b'(' => out.extend_from_slice(b"\\("),
+        b')' => out.extend_from_slice(b"\\)"),
+        b'\r' => out.extend_from_slice(b"\\r"),
+        b'\n' => out.extend_from_slice(b"\\n"),
+        32..=126 => out.push(b),
+        _ => out.extend_from_slice(&[
+            b'\\',
+            b'0' + (b >> 6),
+            b'0' + ((b >> 3) & 7),
+            b'0' + (b & 7),
+        ]),
+    }
+}
+
+pub(super) fn write_escaped_pdf_text(out: &mut Vec<u8>, s: &str) {
+    for ch in s.chars() {
+        if let Some(b) = char_to_winansi(ch) {
+            push_pdf_escaped_byte_vec(out, b);
+        } else {
+            for &b in non_winansi_fallback(ch).as_bytes() {
+                push_pdf_escaped_byte_vec(out, b);
+            }
         }
     }
 }
 
 pub(super) fn escape_pdf_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for ch in s.chars() {
-        if let Some(b) = char_to_winansi(ch) {
-            push_pdf_escaped_byte(&mut out, b);
-        } else {
-            for &b in non_winansi_fallback(ch).as_bytes() {
-                push_pdf_escaped_byte(&mut out, b);
-            }
-        }
+    let mut out = Vec::with_capacity(s.len() + 8);
+    write_escaped_pdf_text(&mut out, s);
+    // SAFETY: `write_escaped_pdf_text` emits only printable ASCII bytes.
+    unsafe { String::from_utf8_unchecked(out) }
+}
+
+/// Fast ASCII writer for unsigned integers directly into a PDF byte stream.
+#[inline]
+pub(super) fn write_usize_bytes(out: &mut Vec<u8>, mut n: usize) {
+    if n == 0 {
+        out.push(b'0');
+        return;
     }
-    out
+    let mut buf = [0u8; 20];
+    let mut idx = buf.len();
+    while n > 0 {
+        idx -= 1;
+        buf[idx] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    out.extend_from_slice(&buf[idx..]);
+}
+
+/// Fast fixed-2-decimal formatter matching `{:.2}` without `core::fmt` overhead.
+#[inline]
+pub(super) fn write_f2(out: &mut Vec<u8>, v: f64) {
+    if !v.is_finite() || v.abs() >= 1e12 {
+        let _ = write!(out, "{v:.2}");
+        return;
+    }
+    let scaled = (v * 100.0).round() as i64;
+    if scaled < 0 {
+        out.push(b'-');
+    }
+    let abs = scaled.unsigned_abs();
+    write_usize_bytes(out, (abs / 100) as usize);
+    let frac = (abs % 100) as u8;
+    out.extend_from_slice(&[b'.', b'0' + frac / 10, b'0' + frac % 10]);
+}
+
+/// Fast fixed-3-decimal formatter matching `{:.3}` without `core::fmt` overhead.
+#[inline]
+pub(super) fn write_f3(out: &mut Vec<u8>, v: f64) {
+    if !v.is_finite() || v.abs() >= 1e12 {
+        let _ = write!(out, "{v:.3}");
+        return;
+    }
+    let scaled = (v * 1000.0).round() as i64;
+    if scaled < 0 {
+        out.push(b'-');
+    }
+    let abs = scaled.unsigned_abs();
+    write_usize_bytes(out, (abs / 1000) as usize);
+    let frac = (abs % 1000) as u16;
+    out.extend_from_slice(&[
+        b'.',
+        b'0' + (frac / 100) as u8,
+        b'0' + ((frac / 10) % 10) as u8,
+        b'0' + (frac % 10) as u8,
+    ]);
 }
 
 pub(super) fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
@@ -210,12 +274,16 @@ pub(super) struct PageBuilder {
 }
 
 impl PageBuilder {
-    pub(super) fn new(view: Rect, bg_color: Color) -> Self {
-        let mut out = Vec::new();
+    pub(super) fn with_capacity(view: Rect, bg_color: Color, capacity: usize) -> Self {
+        let mut out = Vec::with_capacity(capacity);
         // Page bounds clipping
         let w_pt = px_to_pt(view.w);
         let h_pt = px_to_pt(view.h);
-        let _ = write!(out, "0 0 {:.2} {:.2} re W n\n", w_pt, h_pt);
+        out.extend_from_slice(b"0 0 ");
+        write_f2(&mut out, w_pt);
+        out.push(b' ');
+        write_f2(&mut out, h_pt);
+        out.extend_from_slice(b" re W n\n");
 
         Self {
             view,
@@ -226,12 +294,70 @@ impl PageBuilder {
         }
     }
 
+    pub(super) fn write_bg_rect(&mut self, w_pt: f64, h_pt: f64) {
+        self.out.extend_from_slice(b"0 0 ");
+        write_f2(&mut self.out, w_pt);
+        self.out.push(b' ');
+        write_f2(&mut self.out, h_pt);
+        self.out.extend_from_slice(b" re f\n");
+    }
+
+    pub(super) fn finish(self, width_pt: f64, height_pt: f64) -> super::PdfPage {
+        super::PdfPage {
+            width_pt,
+            height_pt,
+            contents: self.out,
+            images: self.images,
+            opacities: self.opacities,
+        }
+    }
+
+    #[inline]
     pub(super) fn map_x(&self, x: f64) -> f64 {
         px_to_pt(x - self.view.x)
     }
 
+    #[inline]
     pub(super) fn map_y(&self, y: f64) -> f64 {
         px_to_pt(self.view.h - (y - self.view.y))
+    }
+
+    #[inline]
+    pub(super) fn write_line_width(&mut self, width_pt: f64) {
+        write_f2(&mut self.out, width_pt);
+        self.out.extend_from_slice(b" w\n");
+    }
+
+    #[inline]
+    pub(super) fn write_moveto(&mut self, x_pt: f64, y_pt: f64) {
+        write_f2(&mut self.out, x_pt);
+        self.out.push(b' ');
+        write_f2(&mut self.out, y_pt);
+        self.out.extend_from_slice(b" m\n");
+    }
+
+    #[inline]
+    pub(super) fn write_lineto(&mut self, x_pt: f64, y_pt: f64) {
+        write_f2(&mut self.out, x_pt);
+        self.out.push(b' ');
+        write_f2(&mut self.out, y_pt);
+        self.out.extend_from_slice(b" l\n");
+    }
+
+    #[inline]
+    pub(super) fn write_curveto(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
+        write_f2(&mut self.out, x1);
+        self.out.push(b' ');
+        write_f2(&mut self.out, y1);
+        self.out.push(b' ');
+        write_f2(&mut self.out, x2);
+        self.out.push(b' ');
+        write_f2(&mut self.out, y2);
+        self.out.push(b' ');
+        write_f2(&mut self.out, x3);
+        self.out.push(b' ');
+        write_f2(&mut self.out, y3);
+        self.out.extend_from_slice(b" c\n");
     }
 
     fn register_opacity(&mut self, op: f64) -> usize {
@@ -251,57 +377,69 @@ impl PageBuilder {
     pub(super) fn set_opacity(&mut self, op: f64) {
         if (op - 1.0).abs() > 1e-3 {
             let idx = self.register_opacity(op);
-            let _ = write!(self.out, "/GS{} gs\n", idx);
+            self.out.extend_from_slice(b"/GS");
+            write_usize_bytes(&mut self.out, idx);
+            self.out.extend_from_slice(b" gs\n");
         } else {
-            let _ = write!(self.out, "/GS0 gs\n");
+            self.out.extend_from_slice(b"/GS0 gs\n");
         }
     }
 
     pub(super) fn set_stroke_style(&mut self, style: StrokeStyle) {
-        self.set_dasharray(style.stroke_dasharray());
+        match style {
+            StrokeStyle::Solid => self.out.extend_from_slice(b"[] 0 d\n"),
+            StrokeStyle::Dashed => self.out.extend_from_slice(b"[4.50 2.25] 0 d\n"),
+            StrokeStyle::Dotted => self.out.extend_from_slice(b"[1.50 3.00] 0 d\n"),
+        }
     }
 
     pub(super) fn set_dasharray(&mut self, dash: &str) {
         let trimmed = dash.trim();
         if trimmed.is_empty() || trimmed == "none" {
-            let _ = write!(self.out, "[] 0 d\n");
+            self.out.extend_from_slice(b"[] 0 d\n");
             return;
         }
         let mut any = false;
-        let _ = write!(self.out, "[");
+        self.out.push(b'[');
         for token in trimmed.split(|c: char| c.is_ascii_whitespace() || c == ',') {
             if let Ok(val) = token.parse::<f64>() {
                 if val.is_finite() && val >= 0.0 {
                     if any {
-                        let _ = write!(self.out, " ");
+                        self.out.push(b' ');
                     }
-                    let _ = write!(self.out, "{:.2}", px_to_pt(val));
+                    write_f2(&mut self.out, px_to_pt(val));
                     any = true;
                 }
             }
         }
-        let _ = write!(self.out, "] 0 d\n");
+        self.out.extend_from_slice(b"] 0 d\n");
     }
 
     pub(super) fn set_edge_style(&mut self, style: EdgeStyle) {
         match style {
-            EdgeStyle::Sharp => {
-                let _ = write!(self.out, "0 j 0 J\n");
-            }
-            EdgeStyle::Rounded => {
-                let _ = write!(self.out, "1 j 1 J\n");
-            }
+            EdgeStyle::Sharp => self.out.extend_from_slice(b"0 j 0 J\n"),
+            EdgeStyle::Rounded => self.out.extend_from_slice(b"1 j 1 J\n"),
         }
     }
 
     pub(super) fn set_stroke_color(&mut self, color: Color) {
         let (r, g, b) = color.to_pdf_rgb();
-        let _ = write!(self.out, "{:.3} {:.3} {:.3} RG\n", r, g, b);
+        write_f3(&mut self.out, r);
+        self.out.push(b' ');
+        write_f3(&mut self.out, g);
+        self.out.push(b' ');
+        write_f3(&mut self.out, b);
+        self.out.extend_from_slice(b" RG\n");
     }
 
     pub(super) fn set_fill_color(&mut self, color: Color) {
         let (r, g, b) = color.to_pdf_rgb();
-        let _ = write!(self.out, "{:.3} {:.3} {:.3} rg\n", r, g, b);
+        write_f3(&mut self.out, r);
+        self.out.push(b' ');
+        write_f3(&mut self.out, g);
+        self.out.push(b' ');
+        write_f3(&mut self.out, b);
+        self.out.extend_from_slice(b" rg\n");
     }
 
     pub(super) fn push_rotation(&mut self, cx: f64, cy: f64, rot: f64) {
@@ -310,8 +448,7 @@ impl PageBuilder {
         }
         let cx_pt = self.map_x(cx);
         let cy_pt = self.map_y(cy);
-        let cos = rot.cos();
-        let sin = rot.sin();
+        let (sin, cos) = rot.sin_cos();
         let a = cos;
         let b = -sin;
         let c = sin;
@@ -327,7 +464,7 @@ impl PageBuilder {
 
     pub(super) fn pop_rotation(&mut self, rot: f64) {
         if rot.abs() >= 1e-4 {
-            let _ = write!(self.out, "Q\n");
+            self.out.extend_from_slice(b"Q\n");
         }
     }
 
@@ -339,27 +476,47 @@ impl PageBuilder {
 
         let r = px_to_pt(roundness).min(w_pt / 2.0).min(h_pt / 2.0);
         if r <= 0.5 {
-            let _ = write!(
-                self.out,
-                "{:.2} {:.2} {:.2} {:.2} re\n",
-                x_pt, y_pt, w_pt, h_pt
-            );
+            write_f2(&mut self.out, x_pt);
+            self.out.push(b' ');
+            write_f2(&mut self.out, y_pt);
+            self.out.push(b' ');
+            write_f2(&mut self.out, w_pt);
+            self.out.push(b' ');
+            write_f2(&mut self.out, h_pt);
+            self.out.extend_from_slice(b" re\n");
         } else {
-            let k = 0.55228475;
-            let rk = r * k;
-            let _ = write!(
-                self.out,
-                "{:.2} {:.2} m\n{:.2} {:.2} l\n{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n{:.2} {:.2} l\n{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n{:.2} {:.2} l\n{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n{:.2} {:.2} l\n{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\nh\n",
-                x_pt + r, y_pt,
-                x_pt + w_pt - r, y_pt,
-                x_pt + w_pt - r + rk, y_pt, x_pt + w_pt, y_pt + r - rk, x_pt + w_pt, y_pt + r,
-                x_pt + w_pt, y_pt + h_pt - r,
-                x_pt + w_pt, y_pt + h_pt - r + rk, x_pt + w_pt - r + rk, y_pt + h_pt, x_pt + w_pt - r, y_pt + h_pt,
-                x_pt + r, y_pt + h_pt,
-                x_pt + r - rk, y_pt + h_pt, x_pt, y_pt + h_pt - r + rk, x_pt, y_pt + h_pt - r,
-                x_pt, y_pt + r,
-                x_pt, y_pt + r - rk, x_pt + r - rk, y_pt, x_pt + r, y_pt
+            let rk = r * 0.55228475;
+            self.write_moveto(x_pt + r, y_pt);
+            self.write_lineto(x_pt + w_pt - r, y_pt);
+            self.write_curveto(
+                x_pt + w_pt - r + rk,
+                y_pt,
+                x_pt + w_pt,
+                y_pt + r - rk,
+                x_pt + w_pt,
+                y_pt + r,
             );
+            self.write_lineto(x_pt + w_pt, y_pt + h_pt - r);
+            self.write_curveto(
+                x_pt + w_pt,
+                y_pt + h_pt - r + rk,
+                x_pt + w_pt - r + rk,
+                y_pt + h_pt,
+                x_pt + w_pt - r,
+                y_pt + h_pt,
+            );
+            self.write_lineto(x_pt + r, y_pt + h_pt);
+            self.write_curveto(
+                x_pt + r - rk,
+                y_pt + h_pt,
+                x_pt,
+                y_pt + h_pt - r + rk,
+                x_pt,
+                y_pt + h_pt - r,
+            );
+            self.write_lineto(x_pt, y_pt + r);
+            self.write_curveto(x_pt, y_pt + r - rk, x_pt + r - rk, y_pt, x_pt + r, y_pt);
+            self.out.extend_from_slice(b"h\n");
         }
     }
 
@@ -371,15 +528,40 @@ impl PageBuilder {
         let kx = rx_pt * 0.55228475;
         let ky = ry_pt * 0.55228475;
 
-        let _ = write!(
-            self.out,
-            "{:.2} {:.2} m\n{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\n{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c\nh\n",
-            cx_pt + rx_pt, cy_pt,
-            cx_pt + rx_pt, cy_pt + ky, cx_pt + kx, cy_pt + ry_pt, cx_pt, cy_pt + ry_pt,
-            cx_pt - kx, cy_pt + ry_pt, cx_pt - rx_pt, cy_pt + ky, cx_pt - rx_pt, cy_pt,
-            cx_pt - rx_pt, cy_pt - ky, cx_pt - kx, cy_pt - ry_pt, cx_pt, cy_pt - ry_pt,
-            cx_pt + kx, cy_pt - ry_pt, cx_pt + rx_pt, cy_pt - ky, cx_pt + rx_pt, cy_pt
+        self.write_moveto(cx_pt + rx_pt, cy_pt);
+        self.write_curveto(
+            cx_pt + rx_pt,
+            cy_pt + ky,
+            cx_pt + kx,
+            cy_pt + ry_pt,
+            cx_pt,
+            cy_pt + ry_pt,
         );
+        self.write_curveto(
+            cx_pt - kx,
+            cy_pt + ry_pt,
+            cx_pt - rx_pt,
+            cy_pt + ky,
+            cx_pt - rx_pt,
+            cy_pt,
+        );
+        self.write_curveto(
+            cx_pt - rx_pt,
+            cy_pt - ky,
+            cx_pt - kx,
+            cy_pt - ry_pt,
+            cx_pt,
+            cy_pt - ry_pt,
+        );
+        self.write_curveto(
+            cx_pt + kx,
+            cy_pt - ry_pt,
+            cx_pt + rx_pt,
+            cy_pt - ky,
+            cx_pt + rx_pt,
+            cy_pt,
+        );
+        self.out.extend_from_slice(b"h\n");
     }
 
     pub(super) fn render_polyline_points(&mut self, points: &[Point]) {
@@ -389,21 +571,15 @@ impl PageBuilder {
         if rest.is_empty() {
             return;
         }
-        let _ = write!(
-            self.out,
-            "{:.2} {:.2} m\n",
-            self.map_x(first.x),
-            self.map_y(first.y)
-        );
+        let fx = self.map_x(first.x);
+        let fy = self.map_y(first.y);
+        self.write_moveto(fx, fy);
         for p in rest {
-            let _ = write!(
-                self.out,
-                "{:.2} {:.2} l\n",
-                self.map_x(p.x),
-                self.map_y(p.y)
-            );
+            let x = self.map_x(p.x);
+            let y = self.map_y(p.y);
+            self.write_lineto(x, y);
         }
-        let _ = write!(self.out, "S\n");
+        self.out.extend_from_slice(b"S\n");
     }
 
     pub(super) fn render_text_line(
@@ -414,11 +590,16 @@ impl PageBuilder {
         y_pt: f64,
         text: &str,
     ) {
-        let escaped = escape_pdf_text(text);
-        let _ = write!(
-            self.out,
-            "BT\n{} {:.2} Tf\n1 0 0 1 {:.2} {:.2} Tm\n({}) Tj\nET\n",
-            font, font_size_pt, x_pt, y_pt, escaped
-        );
+        self.out.extend_from_slice(b"BT\n");
+        self.out.extend_from_slice(font.as_bytes());
+        self.out.push(b' ');
+        write_f2(&mut self.out, font_size_pt);
+        self.out.extend_from_slice(b" Tf\n1 0 0 1 ");
+        write_f2(&mut self.out, x_pt);
+        self.out.push(b' ');
+        write_f2(&mut self.out, y_pt);
+        self.out.extend_from_slice(b" Tm\n(");
+        write_escaped_pdf_text(&mut self.out, text);
+        self.out.extend_from_slice(b") Tj\nET\n");
     }
 }

@@ -203,40 +203,40 @@ impl Render for Freehand {
 /// segment endpoints and the original points as control points, producing
 /// a smooth curve that passes through every original point.
 pub(crate) fn build_smooth_path(points: &[Point]) -> String {
+    let mut d = String::with_capacity(points.len() * 24);
+    build_smooth_path_into(points, &mut d);
+    d
+}
+
+/// Append a smooth quadratic SVG path `d` for `points` directly into `d`.
+pub(crate) fn build_smooth_path_into(points: &[Point], d: &mut String) {
     let n = points.len();
     if n == 0 {
-        return String::new();
+        return;
     }
-    if n == 1 {
-        let mut d = String::with_capacity(20);
-        d.push('M');
-        write_coord(&mut d, points[0].x);
-        d.push(' ');
-        write_coord(&mut d, points[0].y);
-        return d;
-    }
-
-    let mut d = String::with_capacity(n * 24);
+    d.reserve(n * 20);
     d.push('M');
-    write_coord(&mut d, points[0].x);
+    write_coord(d, points[0].x);
     d.push(' ');
-    write_coord(&mut d, points[0].y);
-
+    write_coord(d, points[0].y);
+    if n == 1 {
+        return;
+    }
     if n == 2 {
         d.push_str(" L");
-        write_coord(&mut d, points[1].x);
+        write_coord(d, points[1].x);
         d.push(' ');
-        write_coord(&mut d, points[1].y);
-        return d;
+        write_coord(d, points[1].y);
+        return;
     }
 
     // Lead-in: straight line from the first point to the first midpoint
     let mx = (points[0].x + points[1].x) / 2.0;
     let my = (points[0].y + points[1].y) / 2.0;
     d.push_str(" L");
-    write_coord(&mut d, mx);
+    write_coord(d, mx);
     d.push(' ');
-    write_coord(&mut d, my);
+    write_coord(d, my);
 
     // Quadratic bezier through each intermediate point, landing at the
     // midpoint between it and the next point.
@@ -245,22 +245,20 @@ pub(crate) fn build_smooth_path(points: &[Point]) -> String {
         let mid_x = (cp.x + points[i + 1].x) / 2.0;
         let mid_y = (cp.y + points[i + 1].y) / 2.0;
         d.push_str(" Q");
-        write_coord(&mut d, cp.x);
+        write_coord(d, cp.x);
         d.push(' ');
-        write_coord(&mut d, cp.y);
+        write_coord(d, cp.y);
         d.push(' ');
-        write_coord(&mut d, mid_x);
+        write_coord(d, mid_x);
         d.push(' ');
-        write_coord(&mut d, mid_y);
+        write_coord(d, mid_y);
     }
 
     // Lead-out: straight line from the last midpoint to the final point
     d.push_str(" L");
-    write_coord(&mut d, points[n - 1].x);
+    write_coord(d, points[n - 1].x);
     d.push(' ');
-    write_coord(&mut d, points[n - 1].y);
-
-    d
+    write_coord(d, points[n - 1].y);
 }
 
 // ── Geometry traits ────────────────────────────────────────────────────

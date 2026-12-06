@@ -73,6 +73,13 @@ impl Color {
         self.0
     }
 
+    /// Append `#rrggbb` directly to `out` without allocating an intermediate `String`.
+    #[inline]
+    pub(crate) fn write_hex(self, out: &mut String) {
+        let buf = self.to_hex_bytes();
+        out.push_str(std::str::from_utf8(&buf).expect("ASCII hex"));
+    }
+
     /// Convert channels to PDF RGB floats (0.0 to 1.0).
     pub fn to_pdf_rgb(self) -> (f64, f64, f64) {
         (

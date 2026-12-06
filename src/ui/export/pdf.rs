@@ -48,8 +48,7 @@ pub fn export_all_frames_pdf(scene: &Scene, bg: Theme, notifications: Notificati
     let mut pages = Vec::with_capacity(frames.len());
     for frame in &frames {
         let bounds = frame.bounds();
-        let elements = scene.elements_in_view(bounds);
-        pages.push(crate::pdf::render_scene_to_pdf_page(&elements, bounds, bg));
+        pages.push(crate::pdf::render_scene_view_to_pdf_page(scene, bounds, bg));
     }
 
     let pdf_bytes = crate::pdf::build_pdf(&pages, "Frames Gallery");
@@ -68,11 +67,14 @@ pub fn export_frame_pdf(
     use crate::model::elements::Bounds;
 
     let Some((bounds, stem)) = scene
-        .with_element(frame_id, |el, _| match el {
-            Element::Frame(frame) => Some((
-                frame.bounds(),
-                frame_filename_stem(&frame.name, frame.frame_order),
-            )),
+        .with_element(frame_id, |el, origin| match el {
+            Element::Frame(frame) => {
+                let b = frame.bounds();
+                Some((
+                    Rect::new(b.x + origin.x, b.y + origin.y, b.w, b.h),
+                    frame_filename_stem(&frame.name, frame.frame_order),
+                ))
+            }
             _ => None,
         })
         .flatten()
@@ -80,8 +82,7 @@ pub fn export_frame_pdf(
         notify::error(notifications, "Select a frame to export.");
         return;
     };
-    let elements = scene.elements_in_view(bounds);
-    let page = crate::pdf::render_scene_to_pdf_page(&elements, bounds, bg);
+    let page = crate::pdf::render_scene_view_to_pdf_page(scene, bounds, bg);
     let filename = format!("{stem}.pdf");
     let pdf_bytes = crate::pdf::build_pdf(&[page], &stem);
     let toast = format!("Exported {filename}");
@@ -98,7 +99,7 @@ pub fn export_canvas_pdf_named(
     default_name: String,
     notifications: Notifications,
 ) {
-    let (view, elements, filename): (Rect, Vec<Element>, String) = match selected {
+    let (page, filename) = match selected {
         Some(ids) if !ids.is_empty() => {
             let elements: Vec<_> = ids
                 .iter()
@@ -107,7 +108,10 @@ pub fn export_canvas_pdf_named(
             if let Some(b) = combined_bounds(ids, &elements) {
                 let pad = 10.0;
                 let crop = Rect::new(b.x - pad, b.y - pad, b.w + pad * 2.0, b.h + pad * 2.0);
-                (crop, elements, default_name)
+                (
+                    crate::pdf::render_scene_to_pdf_page(&elements, crop, bg),
+                    default_name,
+                )
             } else {
                 notify::error(notifications, "Nothing to export.");
                 return;
@@ -115,12 +119,12 @@ pub fn export_canvas_pdf_named(
         }
         _ => {
             let view = viewport.visible_rect(screen);
-            let elements = scene.elements_in_view(view);
-            (view, elements, default_name)
+            (
+                crate::pdf::render_scene_view_to_pdf_page(scene, view, bg),
+                default_name,
+            )
         }
     };
-
-    let page = crate::pdf::render_scene_to_pdf_page(&elements, view, bg);
     let title = if filename.contains("selection") {
         "Inskea Selection"
     } else {
@@ -140,8 +144,7 @@ pub fn export_crop_pdf(
     default_name: String,
     notifications: Notifications,
 ) {
-    let elements = scene.elements_in_view(crop);
-    let page = crate::pdf::render_scene_to_pdf_page(&elements, crop, bg);
+    let page = crate::pdf::render_scene_view_to_pdf_page(scene, crop, bg);
     let pdf_bytes = crate::pdf::build_pdf(&[page], &default_name);
     let filename = with_extension(default_name, "pdf");
     let toast = format!("Exported {filename}");

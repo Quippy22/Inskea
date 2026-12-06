@@ -14,7 +14,7 @@ fn apply_stroke_setup(b: &mut PageBuilder, style: &ElementStyle) {
     b.set_opacity(style.opacity);
     b.set_stroke_style(style.stroke_style);
     b.set_edge_style(style.edge_style);
-    let _ = write!(b.out, "{:.2} w\n", px_to_pt(style.stroke_width));
+    b.write_line_width(px_to_pt(style.stroke_width));
     b.set_stroke_color(style.stroke_color);
 }
 
@@ -157,11 +157,43 @@ pub(super) fn render_element(el: &Element, b: &mut PageBuilder) {
         }
         Element::Freehand(f) => {
             apply_stroke_setup(b, &f.data.style);
-
-            let d = crate::model::elements::freehand::build_smooth_path(&f.points);
-            if !d.is_empty() {
-                render_svg_path(&d, b.view, &mut b.out);
-                let _ = write!(b.out, "S\n");
+            let pts = &f.points;
+            let n = pts.len();
+            if n == 0 {
+                // empty
+            } else {
+                let x0 = b.map_x(pts[0].x);
+                let y0 = b.map_y(pts[0].y);
+                b.write_moveto(x0, y0);
+                if n == 2 {
+                    let x1 = b.map_x(pts[1].x);
+                    let y1 = b.map_y(pts[1].y);
+                    b.write_lineto(x1, y1);
+                } else if n >= 3 {
+                    let mut cur_x = (pts[0].x + pts[1].x) * 0.5;
+                    let mut cur_y = (pts[0].y + pts[1].y) * 0.5;
+                    let mx0 = b.map_x(cur_x);
+                    let my0 = b.map_y(cur_y);
+                    b.write_lineto(mx0, my0);
+                    for i in 1..n - 1 {
+                        let cp = pts[i];
+                        let end_x = (cp.x + pts[i + 1].x) * 0.5;
+                        let end_y = (cp.y + pts[i + 1].y) * 0.5;
+                        let c1x = b.map_x(cur_x + (2.0 / 3.0) * (cp.x - cur_x));
+                        let c1y = b.map_y(cur_y + (2.0 / 3.0) * (cp.y - cur_y));
+                        let c2x = b.map_x(end_x + (2.0 / 3.0) * (cp.x - end_x));
+                        let c2y = b.map_y(end_y + (2.0 / 3.0) * (cp.y - end_y));
+                        let ex = b.map_x(end_x);
+                        let ey = b.map_y(end_y);
+                        b.write_curveto(c1x, c1y, c2x, c2y, ex, ey);
+                        cur_x = end_x;
+                        cur_y = end_y;
+                    }
+                    let lx = b.map_x(pts[n - 1].x);
+                    let ly = b.map_y(pts[n - 1].y);
+                    b.write_lineto(lx, ly);
+                }
+                b.out.extend_from_slice(b"S\n");
             }
         }
         Element::Image(i) => {
