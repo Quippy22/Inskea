@@ -336,8 +336,8 @@ fn binding_index_follows_rebinding_and_removal() {
 fn measured_world_bounds(s: &Scene, id: ElementId) -> Rect {
     let (key, _) = *s.locations.get(&id).unwrap();
     let origin = chunk_origin(key);
-    let stored = s.stored_element(id).unwrap();
-    let mut bounds = element_bounds(&stored.element);
+    let element = s.stored_element(id).unwrap();
+    let mut bounds = element_bounds(element);
     bounds.x += origin.x;
     bounds.y += origin.y;
     bounds
@@ -358,7 +358,7 @@ fn translating_an_element_moves_payload_and_cached_bounds() {
     // The cached bounds must match what a fresh measurement would produce;
     // culling and hit testing read the cached copy.
     assert_eq!(
-        s.stored_element(1).unwrap().bounds,
+        s.stored_meta(1).unwrap().bounds,
         measured_world_bounds(&s, 1)
     );
 }
@@ -367,13 +367,13 @@ fn translating_an_element_moves_payload_and_cached_bounds() {
 fn translating_across_a_chunk_moves_the_element_to_its_new_chunk() {
     let mut s = scene_with_three();
     s.translate_element(1, 5000.0, 3000.0);
-    let stored = s.stored_element(1).unwrap();
+    let meta = s.stored_meta(1).unwrap();
     assert_eq!(
         s.locations.get(&1).map(|&(key, _)| key),
-        Some(chunk_of(stored.bounds.center()))
+        Some(chunk_of(meta.bounds.center()))
     );
     assert_eq!(
-        s.stored_element(1).unwrap().bounds,
+        s.stored_meta(1).unwrap().bounds,
         measured_world_bounds(&s, 1)
     );
     assert_eq!(s.element_count(), 3);

@@ -12,11 +12,10 @@ impl Scene {
         self.frame_ids
             .iter()
             .filter_map(|&id| {
-                self.stored_element(id)
-                    .and_then(|stored| match &stored.element {
-                        Element::Frame(f) => Some(f.frame_order),
-                        _ => None,
-                    })
+                self.stored_element(id).and_then(|element| match element {
+                    Element::Frame(f) => Some(f.frame_order),
+                    _ => None,
+                })
             })
             .max()
             .unwrap_or(0)
@@ -32,10 +31,7 @@ impl Scene {
         let mut taken =
             FastHashSet::with_capacity_and_hasher(self.frame_ids.len(), Default::default());
         for &id in &self.frame_ids {
-            let Some(stored) = self.stored_element(id) else {
-                continue;
-            };
-            let Element::Frame(f) = &stored.element else {
+            let Some(Element::Frame(f)) = self.stored_element(id) else {
                 continue;
             };
             let bytes = f.name.as_bytes();
@@ -101,11 +97,10 @@ impl Scene {
             .frame_ids
             .iter()
             .filter_map(|&id| {
-                self.stored_element(id)
-                    .and_then(|stored| match &stored.element {
-                        Element::Frame(f) => Some((f.frame_order, f.data.id)),
-                        _ => None,
-                    })
+                self.stored_element(id).and_then(|element| match element {
+                    Element::Frame(f) => Some((f.frame_order, f.data.id)),
+                    _ => None,
+                })
             })
             .collect();
         frame_keys.sort_unstable();

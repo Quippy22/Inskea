@@ -434,8 +434,8 @@ pub(super) fn compute_scene_digest(scene: &Scene) -> SceneDigest {
 
     let ordered = scene.ordered_stored();
     hasher.write_usize(ordered.len());
-    for (key, stored) in ordered {
-        hasher.write_element(&stored.element, chunk_origin(key));
+    for (key, element) in ordered {
+        hasher.write_element(element, chunk_origin(key));
     }
     hasher.finish()
 }

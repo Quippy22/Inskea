@@ -210,21 +210,21 @@ impl Scene {
             threshold * 2.0,
         );
         let mut best: Option<(f64, u64, Point, ConnectionEnd)> = None;
-        let _ = self.find_stored_in_view(view, |stored, origin| {
-            let id = stored.element.id();
-            if exclude == Some(id) || !bounds_intersect(stored.bounds, view) {
+        let _ = self.find_stored_in_view(view, |meta, element, origin| {
+            let id = meta.id;
+            if exclude == Some(id) || !bounds_intersect(meta.bounds, view) {
                 return None;
             }
-            let local_pts = connector::all_connection_points(&stored.element)?;
+            let local_pts = connector::all_connection_points(element)?;
             for (index, pt) in local_pts.into_iter().enumerate() {
                 let world = Point::new(pt.x + origin.x, pt.y + origin.y);
                 let dist = (world.x - point.x).hypot(world.y - point.y);
                 if dist <= threshold
                     && best.is_none_or(|(best_d, best_ord, _, _)| {
-                        dist < best_d || (dist == best_d && stored.order > best_ord)
+                        dist < best_d || (dist == best_d && meta.order > best_ord)
                     })
                 {
-                    best = Some((dist, stored.order, world, ConnectionEnd::new(id, index)));
+                    best = Some((dist, meta.order, world, ConnectionEnd::new(id, index)));
                 }
             }
             None::<()>
@@ -264,29 +264,29 @@ impl Scene {
             margin * 2.0,
             margin * 2.0,
         );
-        let mut best: Option<(u64, &StoredElement, Point)> = None;
-        let _ = self.find_stored_in_view(view, |stored, origin| {
-            let id = stored.element.id();
+        let mut best: Option<(u64, ElementId, &Element, Point)> = None;
+        let _ = self.find_stored_in_view(view, |meta, element, origin| {
+            let id = meta.id;
             if exclude == Some(id)
-                || !bounds_intersect(stored.bounds, view)
-                || connector::connection_points(&stored.element).is_none()
+                || !bounds_intersect(meta.bounds, view)
+                || connector::connection_points(element).is_none()
             {
                 return None;
             }
             let local = Point::new(point.x - origin.x, point.y - origin.y);
-            if stored.element.bounds().padded(margin).contains_point(local)
-                && best.is_none_or(|(best_ord, _, _)| stored.order > best_ord)
+            if element.bounds().padded(margin).contains_point(local)
+                && best.is_none_or(|(best_ord, _, _, _)| meta.order > best_ord)
             {
-                best = Some((stored.order, stored, origin));
+                best = Some((meta.order, id, element, origin));
             }
             None::<()>
         });
-        let (_, stored, origin) = best?;
-        let points = connector::all_connection_points(&stored.element)?
+        let (_, id, element, origin) = best?;
+        let points = connector::all_connection_points(element)?
             .into_iter()
             .map(|p| Point::new(p.x + origin.x, p.y + origin.y))
             .collect();
-        Some((stored.element.id(), points))
+        Some((id, points))
     }
 
     /// The connection grid of the shape nearest to `point`, for the hover
@@ -304,11 +304,11 @@ impl Scene {
             threshold * 2.0,
         );
         let mut best: Option<(f64, u64, ElementId, Vec<Point>, usize)> = None;
-        let _ = self.find_stored_in_view(view, |stored, origin| {
-            if !bounds_intersect(stored.bounds, view) {
+        let _ = self.find_stored_in_view(view, |meta, element, origin| {
+            if !bounds_intersect(meta.bounds, view) {
                 return None;
             }
-            let local_pts = connector::all_connection_points(&stored.element)?;
+            let local_pts = connector::all_connection_points(element)?;
             let mut closest_idx = None;
             let mut closest_dist = threshold;
             for (index, pt) in local_pts.iter().enumerate() {
@@ -320,19 +320,13 @@ impl Scene {
             }
             if let Some(index) = closest_idx {
                 if best.as_ref().is_none_or(|(best_d, best_ord, _, _, _)| {
-                    closest_dist < *best_d || (closest_dist == *best_d && stored.order > *best_ord)
+                    closest_dist < *best_d || (closest_dist == *best_d && meta.order > *best_ord)
                 }) {
                     let world_pts = local_pts
                         .into_iter()
                         .map(|p| Point::new(p.x + origin.x, p.y + origin.y))
                         .collect();
-                    best = Some((
-                        closest_dist,
-                        stored.order,
-                        stored.element.id(),
-                        world_pts,
-                        index,
-                    ));
+                    best = Some((closest_dist, meta.order, meta.id, world_pts, index));
                 }
             }
             None::<()>

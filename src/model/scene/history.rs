@@ -199,13 +199,15 @@ impl Scene {
 
     fn box_world_pos_and_order(&self, id: ElementId) -> Option<(Point, u64)> {
         let &(key, idx) = self.locations.get(&id)?;
-        let stored = self.chunks.get(&key)?.elements.get(idx)?;
-        if !is_box_element(&stored.element) {
+        let chunk = self.chunks.get(&key)?;
+        let element = chunk.elements.get(idx)?;
+        if !is_box_element(element) {
             return None;
         }
+        let meta = chunk.meta.get(idx)?;
         let origin = chunk_origin(key);
-        let wp = stored.element.data().world_point;
-        Some((Point::new(wp.x + origin.x, wp.y + origin.y), stored.order))
+        let wp = element.data().world_point;
+        Some((Point::new(wp.x + origin.x, wp.y + origin.y), meta.order))
     }
 
     /// Record an order-only change without cloning the element.

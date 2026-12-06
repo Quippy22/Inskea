@@ -11,7 +11,6 @@ pub use chunks::VisibleKey;
 pub use digest::{SceneBaseline, SceneDigest};
 pub use groups::{Group, GroupId};
 pub use history::ChangeSet;
-#[cfg(test)]
 pub(crate) use history::ElementSnapshot;
 
 use crate::catalogue::Snippet;
@@ -23,7 +22,8 @@ use crate::model::{
 };
 use chunks::{
     bounds_intersect, chunk_of, chunk_origin, element_bounds, is_oversized, recompute_chunk_bounds,
-    touches_chunk_edge, SceneChunk, StoredElement,
+    recompute_chunk_max_order, touches_chunk_edge, translation_shrinks_chunk_edge, SceneChunk,
+    ZKeysCache,
 };
 use groups::default_next_group_id;
 use history::{GroupSnapshot, PendingChange};
@@ -72,6 +72,8 @@ pub struct Scene {
     /// Cached `(mutation_version, digest)` so repeated dirty checks at the same
     /// scene revision avoid re-walking chunks.
     digest_cache: Mutex<Option<(u64, SceneDigest)>>,
+    /// Lazily built z-sorted [`VisibleKey`] list for zoomed-out pan/zoom frames.
+    z_keys_cache: Mutex<Option<ZKeysCache>>,
     pub(crate) next_id: u64,
     pub(crate) groups: Vec<Group>,
     pub(crate) next_group_id: GroupId,
@@ -98,6 +100,7 @@ impl Clone for Scene {
             render_generation: self.render_generation,
             mutation_version: self.mutation_version,
             digest_cache: Mutex::new(None),
+            z_keys_cache: Mutex::new(None),
             next_id: self.next_id,
             groups: self.groups.clone(),
             next_group_id: self.next_group_id,
@@ -112,14 +115,14 @@ impl Clone for Scene {
     }
 }
 
-struct SceneElementsRef<'a>(Vec<((i32, i32), &'a StoredElement)>);
+struct SceneElementsRef<'a>(Vec<((i32, i32), &'a Element)>);
 
 impl Serialize for SceneElementsRef<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for &(key, stored) in &self.0 {
+        for &(key, element) in &self.0 {
             seq.serialize_element(&WorldElementRef {
-                element: &stored.element,
+                element,
                 origin: chunk_origin(key),
             })?;
         }
@@ -187,12 +190,12 @@ impl PartialEq for Scene {
         ours.len() == theirs.len()
             && ours.iter().zip(theirs.iter()).all(|((lk, l), (rk, r))| {
                 if lk == rk {
-                    l.element == r.element
+                    *l == *r
                 } else {
                     let lo = chunk_origin(*lk);
                     let ro = chunk_origin(*rk);
-                    let mut le = l.element.clone();
-                    let mut re = r.element.clone();
+                    let mut le = (*l).clone();
+                    let mut re = (*r).clone();
                     le.translate_storage(lo.x, lo.y);
                     re.translate_storage(ro.x, ro.y);
                     le == re
@@ -255,6 +258,7 @@ impl Scene {
             render_generation: NEXT_SCENE_RENDER_GENERATION.fetch_add(1, Ordering::Relaxed),
             mutation_version: 0,
             digest_cache: Mutex::new(None),
+            z_keys_cache: Mutex::new(None),
             next_id: 1,
             groups: Vec::new(),
             next_group_id: 1,
@@ -285,11 +289,15 @@ impl Scene {
             .iter()
             .flat_map(|(key, chunk)| {
                 let origin = chunk_origin(*key);
-                chunk.elements.iter().map(move |stored| {
-                    let mut element = stored.element.clone();
-                    element.translate_storage(origin.x, origin.y);
-                    (stored.order, element)
-                })
+                chunk
+                    .meta
+                    .iter()
+                    .zip(&chunk.elements)
+                    .map(move |(meta, element)| {
+                        let mut element = element.clone();
+                        element.translate_storage(origin.x, origin.y);
+                        (meta.order, element)
+                    })
             })
             .collect();
         ordered.sort_unstable_by_key(|(order, _)| *order);
@@ -303,8 +311,8 @@ impl Scene {
         F: FnMut(&Element),
     {
         for chunk in self.chunks.values() {
-            for stored in &chunk.elements {
-                f(&stored.element);
+            for element in &chunk.elements {
+                f(element);
             }
         }
     }
@@ -382,7 +390,7 @@ impl Scene {
 
     pub fn element_by_id(&self, id: ElementId) -> Option<Element> {
         let &(key, idx) = self.locations.get(&id)?;
-        let mut element = self.chunks.get(&key)?.elements.get(idx)?.element.clone();
+        let mut element = self.chunks.get(&key)?.elements.get(idx)?.clone();
         let origin = chunk_origin(key);
         element.translate_storage(origin.x, origin.y);
         Some(element)
@@ -397,15 +405,15 @@ impl Scene {
         f: impl FnOnce(&Element, Point) -> R,
     ) -> Option<R> {
         let &(key, idx) = self.locations.get(&id)?;
-        let stored = self.chunks.get(&key)?.elements.get(idx)?;
-        Some(f(&stored.element, chunk_origin(key)))
+        let element = self.chunks.get(&key)?.elements.get(idx)?;
+        Some(f(element, chunk_origin(key)))
     }
 
     /// A counter that changes whenever `id`'s payload is written. Returns
     /// `None` for an element that is not in the scene.
     #[cfg(test)]
     pub fn element_revision(&self, id: ElementId) -> Option<u64> {
-        self.stored_element(id).map(|stored| stored.revision)
+        self.stored_meta(id).map(|meta| meta.revision)
     }
 
     /// Generation for render keys, changed whenever a new scene is created.
@@ -464,18 +472,21 @@ impl Scene {
         let Some(&(key, idx)) = self.locations.get(&id) else {
             return;
         };
-        let Some(stored) = self.chunks.get(&key).and_then(|c| c.elements.get(idx)) else {
+        let Some(chunk) = self.chunks.get_mut(&key) else {
             return;
         };
-        // A connector's bound end stays pinned, so its box does not simply
-        // translate; and crossing a chunk changes the payload's frame. Both
-        // cases go through the regular remove/reinsert path.
-        let box_element = is_box_element(&stored.element);
-        let center = stored.bounds.center();
-        let rehome = matches!(stored.element, Element::Connector(_))
-            || chunk_of(center) != chunk_of(Point::new(center.x + dx, center.y + dy));
-        if rehome {
-            let order = stored.order;
+        let (Some(meta), Some(element)) = (chunk.meta.get_mut(idx), chunk.elements.get_mut(idx))
+        else {
+            return;
+        };
+
+        let box_element = is_box_element(element);
+        let old_bounds = meta.bounds;
+        let center = old_bounds.center();
+        if matches!(element, Element::Connector(_))
+            || chunk_of(center) != chunk_of(Point::new(center.x + dx, center.y + dy))
+        {
+            let order = meta.order;
             if box_element {
                 self.record_move_before(id);
                 if let Some(mut element) = self.take_element_raw(id) {
@@ -489,42 +500,83 @@ impl Scene {
             return;
         }
 
-        if box_element {
-            self.record_move_before(id);
-        } else {
-            self.record_before(id);
+        // Split-borrow journal update: zero redundant `locations` or `chunks` lookups.
+        match self.pending_index.get(&id).copied() {
+            Some(pidx) => {
+                if let ElementSnapshot::Present {
+                    element: None,
+                    order,
+                } = self.pending[pidx].before
+                {
+                    let origin = chunk_origin(key);
+                    self.pending[pidx].before = if box_element {
+                        let wp = element.data().world_point;
+                        ElementSnapshot::BoxPos {
+                            pos: Point::new(wp.x + origin.x, wp.y + origin.y),
+                            order,
+                        }
+                    } else {
+                        let mut snapshot = element.clone();
+                        snapshot.translate_storage(origin.x, origin.y);
+                        ElementSnapshot::Present {
+                            element: Some(Box::new(snapshot)),
+                            order,
+                        }
+                    };
+                }
+            }
+            None => {
+                let origin = chunk_origin(key);
+                let before = if box_element {
+                    let wp = element.data().world_point;
+                    ElementSnapshot::BoxPos {
+                        pos: Point::new(wp.x + origin.x, wp.y + origin.y),
+                        order: meta.order,
+                    }
+                } else {
+                    let mut snapshot = element.clone();
+                    snapshot.translate_storage(origin.x, origin.y);
+                    ElementSnapshot::Present {
+                        element: Some(Box::new(snapshot)),
+                        order: meta.order,
+                    }
+                };
+                self.pending_index.insert(id, self.pending.len());
+                self.pending.push(PendingChange { id, before });
+            }
         }
+
         let revision = self.next_revision;
         self.next_revision = self.next_revision.wrapping_add(1);
         self.mutation_version = self.mutation_version.wrapping_add(1);
-        if let Some(chunk) = self.chunks.get_mut(&key) {
-            if let Some(stored) = chunk.elements.get_mut(idx) {
-                let old_bounds = stored.bounds;
-                stored.element.offset(dx, dy);
-                let new_bounds = Rect::new(
-                    old_bounds.x + dx,
-                    old_bounds.y + dy,
-                    old_bounds.w,
-                    old_bounds.h,
-                );
-                stored.bounds = new_bounds;
-                stored.revision = revision;
-                if chunk.elements.len() == 1 {
-                    chunk.bounds = new_bounds;
-                } else if touches_chunk_edge(chunk.bounds, old_bounds) {
-                    chunk.bounds = recompute_chunk_bounds(&chunk.elements);
-                } else {
-                    chunk.bounds = chunk.bounds.union(&new_bounds);
-                }
-            }
+        element.offset(dx, dy);
+        let new_bounds = Rect::new(
+            old_bounds.x + dx,
+            old_bounds.y + dy,
+            old_bounds.w,
+            old_bounds.h,
+        );
+        meta.bounds = new_bounds;
+        meta.revision = revision;
+        if chunk.meta.len() == 1 {
+            chunk.bounds = new_bounds;
+        } else if translation_shrinks_chunk_edge(chunk.bounds, old_bounds, dx, dy) {
+            chunk.bounds = recompute_chunk_bounds(&chunk.meta);
+        } else {
+            chunk.bounds = chunk.bounds.union(&new_bounds);
         }
     }
 
     fn element_order(&self, id: ElementId) -> Option<u64> {
-        self.stored_element(id).map(|stored| stored.order)
+        self.stored_meta(id).map(|meta| meta.order)
     }
 
-    fn stored_element(&self, id: ElementId) -> Option<&StoredElement> {
+    pub(super) fn stored_meta(&self, id: ElementId) -> Option<VisibleKey> {
+        let &(key, idx) = self.locations.get(&id)?;
+        self.chunks.get(&key)?.meta.get(idx).copied()
+    }
+
+    pub(super) fn stored_element(&self, id: ElementId) -> Option<&Element> {
         let &(key, idx) = self.locations.get(&id)?;
         self.chunks.get(&key)?.elements.get(idx)
     }
@@ -534,39 +586,49 @@ impl Scene {
         let mut ordered: Vec<_> = self
             .chunks
             .values()
-            .flat_map(|chunk| {
-                chunk
-                    .elements
-                    .iter()
-                    .map(|stored| (stored.order, stored.element.id()))
-            })
+            .flat_map(|chunk| chunk.meta.iter().map(|meta| (meta.order, meta.id)))
             .collect();
         ordered.sort_unstable_by_key(|(order, _)| *order);
         ordered
     }
 
     /// Stored elements with their chunk keys in canvas z-order, without cloning geometry.
-    fn ordered_stored(&self) -> Vec<((i32, i32), &StoredElement)> {
-        let mut ordered: Vec<_> = self
+    fn ordered_stored(&self) -> Vec<((i32, i32), &Element)> {
+        let mut ordered: Vec<(u64, (i32, i32), &Element)> = self
             .chunks
             .iter()
-            .flat_map(|(&key, chunk)| chunk.elements.iter().map(move |stored| (key, stored)))
+            .flat_map(|(&key, chunk)| {
+                chunk
+                    .meta
+                    .iter()
+                    .zip(&chunk.elements)
+                    .map(move |(meta, element)| (meta.order, key, element))
+            })
             .collect();
-        ordered.sort_unstable_by_key(|(_, stored)| stored.order);
+        ordered.sort_unstable_by_key(|(order, _, _)| *order);
         ordered
+            .into_iter()
+            .map(|(_, key, element)| (key, element))
+            .collect()
     }
 
     fn take_element_raw(&mut self, id: ElementId) -> Option<Element> {
         let (key, index) = self.locations.remove(&id)?;
-        let (stored, empty, moved_id) = {
+        let (meta, element, empty, moved_id) = {
             let chunk = self.chunks.get_mut(&key)?;
-            let stored = chunk.elements.swap_remove(index);
-            let moved_id = chunk.elements.get(index).map(|s| s.element.id());
-            let empty = chunk.elements.is_empty();
-            if !empty && touches_chunk_edge(chunk.bounds, stored.bounds) {
-                chunk.bounds = recompute_chunk_bounds(&chunk.elements);
+            let meta = chunk.meta.swap_remove(index);
+            let element = chunk.elements.swap_remove(index);
+            let moved_id = chunk.meta.get(index).map(|m| m.id);
+            let empty = chunk.meta.is_empty();
+            if !empty {
+                if touches_chunk_edge(chunk.bounds, meta.bounds) {
+                    chunk.bounds = recompute_chunk_bounds(&chunk.meta);
+                }
+                if meta.order == chunk.max_order {
+                    chunk.max_order = recompute_chunk_max_order(&chunk.meta);
+                }
             }
-            (stored, empty, moved_id)
+            (meta, element, empty, moved_id)
         };
         if let Some(moved_id) = moved_id {
             self.locations.insert(moved_id, (key, index));
@@ -575,9 +637,9 @@ impl Scene {
             self.chunks.remove(&key);
         }
         self.mutation_version = self.mutation_version.wrapping_add(1);
-        let oversized = is_oversized(stored.bounds);
+        let oversized = is_oversized(meta.bounds);
         let origin = chunk_origin(key);
-        let mut element = stored.element;
+        let mut element = element;
         match &element {
             Element::Frame(_) => {
                 if let Some(pos) = self.frame_ids.iter().position(|&fid| fid == id) {
@@ -626,18 +688,22 @@ impl Scene {
         self.mutation_version = self.mutation_version.wrapping_add(1);
         let chunk = self.chunks.entry(home).or_insert_with(|| SceneChunk {
             bounds,
+            max_order: order,
+            meta: Vec::new(),
             elements: Vec::new(),
         });
-        if !chunk.elements.is_empty() {
+        if !chunk.meta.is_empty() {
             chunk.bounds = chunk.bounds.union(&bounds);
+            chunk.max_order = chunk.max_order.max(order);
         }
-        let idx = chunk.elements.len();
-        chunk.elements.push(StoredElement {
+        let idx = chunk.meta.len();
+        chunk.meta.push(VisibleKey {
+            id,
             order,
-            bounds,
             revision,
-            element,
+            bounds,
         });
+        chunk.elements.push(element);
         self.locations.insert(id, (home, idx));
         self.next_order = self.next_order.max(order.saturating_add(1));
 
@@ -657,14 +723,18 @@ impl Scene {
         let Some(&(key, idx)) = self.locations.get(&id) else {
             return;
         };
-        let Some(stored) = self.chunks.get(&key).and_then(|c| c.elements.get(idx)) else {
+        let Some(chunk) = self.chunks.get_mut(&key) else {
+            return;
+        };
+        let (Some(meta), Some(element)) = (chunk.meta.get_mut(idx), chunk.elements.get_mut(idx))
+        else {
             return;
         };
         let origin = chunk_origin(key);
-        let cur_local = stored.element.data().world_point;
+        let cur_local = element.data().world_point;
         let dx = world_pos.x - (cur_local.x + origin.x);
         let dy = world_pos.y - (cur_local.y + origin.y);
-        let old_bounds = stored.bounds;
+        let old_bounds = meta.bounds;
         let new_center = Point::new(old_bounds.center().x + dx, old_bounds.center().y + dy);
         if chunk_of(new_center) != key {
             if let Some(mut element) = self.take_element_raw(id) {
@@ -677,28 +747,29 @@ impl Scene {
         let revision = self.next_revision;
         self.next_revision = self.next_revision.wrapping_add(1);
         self.next_order = self.next_order.max(order.saturating_add(1));
-        self.bump_mutation();
-        if let Some(chunk) = self.chunks.get_mut(&key) {
-            if let Some(stored) = chunk.elements.get_mut(idx) {
-                stored.element.data_mut().world_point =
-                    Point::new(world_pos.x - origin.x, world_pos.y - origin.y);
-                stored.order = order;
-                let new_bounds = Rect::new(
-                    old_bounds.x + dx,
-                    old_bounds.y + dy,
-                    old_bounds.w,
-                    old_bounds.h,
-                );
-                stored.bounds = new_bounds;
-                stored.revision = revision;
-                if chunk.elements.len() == 1 {
-                    chunk.bounds = new_bounds;
-                } else if touches_chunk_edge(chunk.bounds, old_bounds) {
-                    chunk.bounds = recompute_chunk_bounds(&chunk.elements);
-                } else {
-                    chunk.bounds = chunk.bounds.union(&new_bounds);
-                }
-            }
+        self.mutation_version = self.mutation_version.wrapping_add(1);
+        let old_order = meta.order;
+        element.data_mut().world_point = Point::new(world_pos.x - origin.x, world_pos.y - origin.y);
+        meta.order = order;
+        let new_bounds = Rect::new(
+            old_bounds.x + dx,
+            old_bounds.y + dy,
+            old_bounds.w,
+            old_bounds.h,
+        );
+        meta.bounds = new_bounds;
+        meta.revision = revision;
+        if order >= chunk.max_order {
+            chunk.max_order = order;
+        } else if old_order == chunk.max_order {
+            chunk.max_order = recompute_chunk_max_order(&chunk.meta);
+        }
+        if chunk.meta.len() == 1 {
+            chunk.bounds = new_bounds;
+        } else if translation_shrinks_chunk_edge(chunk.bounds, old_bounds, dx, dy) {
+            chunk.bounds = recompute_chunk_bounds(&chunk.meta);
+        } else {
+            chunk.bounds = chunk.bounds.union(&new_bounds);
         }
     }
 
@@ -707,13 +778,17 @@ impl Scene {
             return;
         };
         let mut found = false;
-        if let Some(stored) = self
-            .chunks
-            .get_mut(&key)
-            .and_then(|c| c.elements.get_mut(idx))
-        {
-            stored.order = order;
-            found = true;
+        if let Some(chunk) = self.chunks.get_mut(&key) {
+            if let Some(meta) = chunk.meta.get_mut(idx) {
+                let old_order = meta.order;
+                meta.order = order;
+                if order >= chunk.max_order {
+                    chunk.max_order = order;
+                } else if old_order == chunk.max_order {
+                    chunk.max_order = recompute_chunk_max_order(&chunk.meta);
+                }
+                found = true;
+            }
         }
         if found {
             self.next_order = self.next_order.max(order.saturating_add(1));
