@@ -293,10 +293,7 @@ impl PageBuilder {
         let w_pt = px_to_pt(view.w);
         let h_pt = px_to_pt(view.h);
         out.extend_from_slice(b"0 0 ");
-        write_f2(&mut out, w_pt);
-        out.push(b' ');
-        write_f2(&mut out, h_pt);
-        out.extend_from_slice(b" re W n\n");
+        write_f2_op(&mut out, &[w_pt, h_pt], b" re W n\n");
 
         Self {
             view,
@@ -309,10 +306,7 @@ impl PageBuilder {
 
     pub(super) fn write_bg_rect(&mut self, w_pt: f64, h_pt: f64) {
         self.out.extend_from_slice(b"0 0 ");
-        write_f2(&mut self.out, w_pt);
-        self.out.push(b' ');
-        write_f2(&mut self.out, h_pt);
-        self.out.extend_from_slice(b" re f\n");
+        write_f2_op(&mut self.out, &[w_pt, h_pt], b" re f\n");
     }
 
     pub(super) fn finish(self, width_pt: f64, height_pt: f64) -> super::PdfPage {
@@ -460,14 +454,7 @@ impl PageBuilder {
 
         let r = px_to_pt(roundness).min(w_pt / 2.0).min(h_pt / 2.0);
         if r <= 0.5 {
-            write_f2(&mut self.out, x_pt);
-            self.out.push(b' ');
-            write_f2(&mut self.out, y_pt);
-            self.out.push(b' ');
-            write_f2(&mut self.out, w_pt);
-            self.out.push(b' ');
-            write_f2(&mut self.out, h_pt);
-            self.out.extend_from_slice(b" re\n");
+            write_f2_op(&mut self.out, &[x_pt, y_pt, w_pt, h_pt], b" re\n");
         } else {
             let rk = r * 0.55228475;
             self.write_moveto(x_pt + r, y_pt);

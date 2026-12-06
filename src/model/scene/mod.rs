@@ -499,6 +499,23 @@ impl Scene {
         }
 
         // Split-borrow journal update: zero redundant `locations` or `chunks` lookups.
+        let make_before = |order: u64| {
+            let origin = chunk_origin(key);
+            if box_element {
+                let wp = element.data().world_point;
+                ElementSnapshot::BoxPos {
+                    pos: Point::new(wp.x + origin.x, wp.y + origin.y),
+                    order,
+                }
+            } else {
+                let mut snapshot = element.clone();
+                snapshot.translate_storage(origin.x, origin.y);
+                ElementSnapshot::Present {
+                    element: Some(Box::new(snapshot)),
+                    order,
+                }
+            }
+        };
         match self.pending_index.get(&id).copied() {
             Some(pidx) => {
                 if let ElementSnapshot::Present {
@@ -506,41 +523,15 @@ impl Scene {
                     order,
                 } = self.pending[pidx].before
                 {
-                    let origin = chunk_origin(key);
-                    self.pending[pidx].before = if box_element {
-                        let wp = element.data().world_point;
-                        ElementSnapshot::BoxPos {
-                            pos: Point::new(wp.x + origin.x, wp.y + origin.y),
-                            order,
-                        }
-                    } else {
-                        let mut snapshot = element.clone();
-                        snapshot.translate_storage(origin.x, origin.y);
-                        ElementSnapshot::Present {
-                            element: Some(Box::new(snapshot)),
-                            order,
-                        }
-                    };
+                    self.pending[pidx].before = make_before(order);
                 }
             }
             None => {
-                let origin = chunk_origin(key);
-                let before = if box_element {
-                    let wp = element.data().world_point;
-                    ElementSnapshot::BoxPos {
-                        pos: Point::new(wp.x + origin.x, wp.y + origin.y),
-                        order: meta.order,
-                    }
-                } else {
-                    let mut snapshot = element.clone();
-                    snapshot.translate_storage(origin.x, origin.y);
-                    ElementSnapshot::Present {
-                        element: Some(Box::new(snapshot)),
-                        order: meta.order,
-                    }
-                };
                 self.pending_index.insert(id, self.pending.len());
-                self.pending.push(PendingChange { id, before });
+                self.pending.push(PendingChange {
+                    id,
+                    before: make_before(meta.order),
+                });
             }
         }
 

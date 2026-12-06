@@ -39,57 +39,25 @@ pub struct CanvasFileEntry {
 
 /// Zero-allocation streaming JSON scanner that counts top-level entries inside
 /// `root.scene.elements` and stops immediately when that array closes.
-struct SkeaElementCounter<R>(R);
+struct SkeaElementCounter<R> {
+    reader: R,
+    stack: Vec<u8>,
+}
 
 impl<R: BufRead> SkeaElementCounter<R> {
     fn new(reader: R) -> Self {
-        Self(reader)
+        Self {
+            reader,
+            stack: Vec::new(),
+        }
     }
 
     fn count(mut self) -> Option<usize> {
-        self.find_object_key(b"scene")?;
-        self.find_object_key(b"elements")?;
-        self.count_array()
-    }
-
-    fn find_object_key(&mut self, target: &[u8]) -> Option<()> {
-        if self.skip_ws()? != b'{' {
-            return None;
-        }
-        self.0.consume(1);
-        loop {
-            match self.skip_ws()? {
-                b'}' => return None,
-                b'"' => {
-                    let matched = self.key_matches(target)?;
-                    if self.skip_ws()? != b':' {
-                        return None;
-                    }
-                    self.0.consume(1);
-                    if matched {
-                        return Some(());
-                    }
-                    if !self.skip_value() {
-                        return None;
-                    }
-                    match self.skip_ws()? {
-                        b',' => self.0.consume(1),
-                        b'}' => return None,
-                        _ => return None,
-                    }
-                }
-                _ => return None,
-            }
-        }
-    }
-
-    fn count_array(&mut self) -> Option<usize> {
-        if self.skip_ws()? != b'[' {
-            return None;
-        }
-        self.0.consume(1);
+        self.find_key(b"scene")?;
+        self.find_key(b"elements")?;
+        self.expect(b'[')?;
         if self.skip_ws()? == b']' {
-            self.0.consume(1);
+            self.reader.consume(1);
             return Some(0);
         }
         let mut count = 0usize;
@@ -99,9 +67,9 @@ impl<R: BufRead> SkeaElementCounter<R> {
             }
             count += 1;
             match self.skip_ws()? {
-                b',' => self.0.consume(1),
+                b',' => self.reader.consume(1),
                 b']' => {
-                    self.0.consume(1);
+                    self.reader.consume(1);
                     return Some(count);
                 }
                 _ => return None,
@@ -109,56 +77,70 @@ impl<R: BufRead> SkeaElementCounter<R> {
         }
     }
 
+    fn expect(&mut self, byte: u8) -> Option<()> {
+        (self.skip_ws()? == byte).then(|| self.reader.consume(1))
+    }
+
+    fn find_key(&mut self, target: &[u8]) -> Option<()> {
+        self.expect(b'{')?;
+        loop {
+            self.expect(b'"')?;
+            let (mut ok, mut pos) = (true, 0usize);
+            loop {
+                match self.next_byte()? {
+                    b'"' => break,
+                    b'\\' => {
+                        self.next_byte()?;
+                        ok = false;
+                    }
+                    b => {
+                        ok = ok && target.get(pos) == Some(&b);
+                        pos += 1;
+                    }
+                }
+            }
+            self.expect(b':')?;
+            if ok && pos == target.len() {
+                return Some(());
+            }
+            if !self.skip_value() {
+                return None;
+            }
+            self.expect(b',')?;
+        }
+    }
+
     fn next_byte(&mut self) -> Option<u8> {
-        let byte = *self.0.fill_buf().ok()?.first()?;
-        self.0.consume(1);
+        let byte = *self.reader.fill_buf().ok()?.first()?;
+        self.reader.consume(1);
         Some(byte)
     }
 
-    fn skip_ws(&mut self) -> Option<u8> {
+    fn skip_until(&mut self, stop: impl Fn(u8) -> bool) -> Option<u8> {
         loop {
-            let buf = self.0.fill_buf().ok()?;
+            let buf = self.reader.fill_buf().ok()?;
             if buf.is_empty() {
                 return None;
             }
-            if let Some(i) = buf
-                .iter()
-                .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-            {
+            if let Some(i) = buf.iter().position(|&b| stop(b)) {
                 let b = buf[i];
-                self.0.consume(i);
+                self.reader.consume(i);
                 return Some(b);
             }
             let len = buf.len();
-            self.0.consume(len);
+            self.reader.consume(len);
         }
     }
 
-    fn key_matches(&mut self, target: &[u8]) -> Option<bool> {
-        if self.next_byte()? != b'"' {
-            return None;
-        }
-        let (mut ok, mut pos) = (true, 0usize);
-        loop {
-            match self.next_byte()? {
-                b'"' => return Some(ok && pos == target.len()),
-                b'\\' => {
-                    self.next_byte()?;
-                    ok = false;
-                }
-                b => {
-                    ok = ok && target.get(pos) == Some(&b);
-                    pos += 1;
-                }
-            }
-        }
+    fn skip_ws(&mut self) -> Option<u8> {
+        self.skip_until(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
     }
 
     fn skip_string(&mut self) -> bool {
         let mut escaped = false;
         loop {
             let (done, n) = {
-                let Ok(buf) = self.0.fill_buf() else {
+                let Ok(buf) = self.reader.fill_buf() else {
                     return false;
                 };
                 if buf.is_empty() {
@@ -187,7 +169,7 @@ impl<R: BufRead> SkeaElementCounter<R> {
                 }
                 (done, i)
             };
-            self.0.consume(n);
+            self.reader.consume(n);
             if done {
                 return true;
             }
@@ -195,13 +177,11 @@ impl<R: BufRead> SkeaElementCounter<R> {
     }
 
     fn skip_container(&mut self, close: u8) -> bool {
-        let mut stack = [0u8; 64];
-        stack[0] = close;
-        let mut depth = 1usize;
-        let mut overflow = Vec::new();
-        while depth > 0 {
+        self.stack.clear();
+        self.stack.push(close);
+        while !self.stack.is_empty() {
             let (hit_str, failed, n) = {
-                let Ok(buf) = self.0.fill_buf() else {
+                let Ok(buf) = self.reader.fill_buf() else {
                     return false;
                 };
                 if buf.is_empty() {
@@ -219,38 +199,24 @@ impl<R: BufRead> SkeaElementCounter<R> {
                             hit_str = true;
                             break;
                         }
-                        b @ (b'{' | b'[') => {
-                            let c = if b == b'{' { b'}' } else { b']' };
-                            if depth < stack.len() {
-                                stack[depth] = c;
-                            } else {
-                                overflow.push(c);
-                            }
-                            depth += 1;
-                        }
+                        b @ (b'{' | b'[') => self.stack.push(if b == b'{' { b'}' } else { b']' }),
                         b => {
-                            let expected = if depth <= stack.len() {
-                                stack[depth - 1]
-                            } else {
-                                overflow.pop().unwrap_or(0)
-                            };
-                            if expected != b {
+                            if self.stack.pop() != Some(b) {
                                 failed = true;
                                 break;
                             }
-                            depth -= 1;
-                            if depth == 0 {
+                            if self.stack.is_empty() {
                                 break;
                             }
                         }
                     }
                 }
-                if !hit_str && !failed && depth > 0 {
+                if !hit_str && !failed && !self.stack.is_empty() {
                     i = buf.len();
                 }
                 (hit_str, failed, i)
             };
-            self.0.consume(n);
+            self.reader.consume(n);
             if failed || (hit_str && !self.skip_string()) {
                 return false;
             }
@@ -261,29 +227,19 @@ impl<R: BufRead> SkeaElementCounter<R> {
     fn skip_value(&mut self) -> bool {
         match self.skip_ws() {
             Some(b'"') => {
-                self.0.consume(1);
+                self.reader.consume(1);
                 self.skip_string()
             }
             Some(b @ (b'{' | b'[')) => {
-                self.0.consume(1);
+                self.reader.consume(1);
                 self.skip_container(if b == b'{' { b'}' } else { b']' })
             }
-            Some(b't' | b'f' | b'n' | b'-' | b'0'..=b'9') => loop {
-                let Ok(buf) = self.0.fill_buf() else {
-                    return false;
-                };
-                if buf.is_empty() {
-                    return true;
-                }
-                if let Some(pos) = buf.iter().position(|b| {
+            Some(b't' | b'f' | b'n' | b'-' | b'0'..=b'9') => {
+                let _ = self.skip_until(|b| {
                     matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b']' | b'}' | b':')
-                }) {
-                    self.0.consume(pos);
-                    return true;
-                }
-                let len = buf.len();
-                self.0.consume(len);
-            },
+                });
+                true
+            }
             _ => false,
         }
     }

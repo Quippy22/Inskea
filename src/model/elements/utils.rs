@@ -203,7 +203,7 @@ pub(crate) fn write_coord(d: &mut String, v: f64) {
         if frac != 0 {
             d.push('.');
             d.push((b'0' + frac / 10) as char);
-            if frac % 10 != 0 {
+            if !frac.is_multiple_of(10) {
                 d.push((b'0' + frac % 10) as char);
             }
         }

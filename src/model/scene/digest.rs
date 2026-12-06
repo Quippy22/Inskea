@@ -105,6 +105,21 @@ macro_rules! ser_prim {
     };
 }
 
+macro_rules! ser_open {
+    ($($fn:ident($($arg:ty),*) => $tag:expr),* $(,)?) => {
+        $(fn $fn(self, $(_: $arg),*) -> Result<Self, DigestError> { self.mix($tag); Ok(self) })*
+    };
+}
+
+macro_rules! ser_open_var {
+    ($($fn:ident => $tag:expr),* $(,)?) => {
+        $(fn $fn(self, _: &'static str, idx: u32, _: &'static str, _: usize) -> Result<Self, DigestError> {
+            self.mix(u64::from(idx) ^ $tag);
+            Ok(self)
+        })*
+    };
+}
+
 macro_rules! impl_seq_like {
     ($($trait:ident :: $method:ident => $end:expr),* $(,)?) => {
         $(impl $trait for &mut DigestHasher {
@@ -218,46 +233,14 @@ impl Serializer for &mut DigestHasher {
         self.mix(u64::from(idx) ^ 0x2000);
         v.serialize(self)
     }
-    fn serialize_seq(self, _: Option<usize>) -> Result<Self, DigestError> {
-        self.mix(0x3001);
-        Ok(self)
-    }
-    fn serialize_tuple(self, _: usize) -> Result<Self, DigestError> {
-        self.mix(0x3002);
-        Ok(self)
-    }
-    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, DigestError> {
-        self.mix(0x3003);
-        Ok(self)
-    }
-    fn serialize_tuple_variant(
-        self,
-        _: &'static str,
-        idx: u32,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Self, DigestError> {
-        self.mix(u64::from(idx) ^ 0x3004);
-        Ok(self)
-    }
-    fn serialize_map(self, _: Option<usize>) -> Result<Self, DigestError> {
-        self.mix(0x3005);
-        Ok(self)
-    }
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, DigestError> {
-        self.mix(0x3006);
-        Ok(self)
-    }
-    fn serialize_struct_variant(
-        self,
-        _: &'static str,
-        idx: u32,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Self, DigestError> {
-        self.mix(u64::from(idx) ^ 0x3007);
-        Ok(self)
-    }
+    ser_open!(
+        serialize_seq(Option<usize>) => 0x3001,
+        serialize_tuple(usize) => 0x3002,
+        serialize_tuple_struct(&'static str, usize) => 0x3003,
+        serialize_map(Option<usize>) => 0x3005,
+        serialize_struct(&'static str, usize) => 0x3006,
+    );
+    ser_open_var!(serialize_tuple_variant => 0x3004, serialize_struct_variant => 0x3007);
 }
 
 impl_seq_like!(

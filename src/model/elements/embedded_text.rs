@@ -271,134 +271,94 @@ pub fn layout_with_text(element: &Element, text: &str) -> Option<EmbeddedTextLay
     }
 }
 
-/// Count wrapped lines without allocating intermediate `String`s or `Vec`s.
-/// Matches `wrap_text` line-breaking decisions identically.
 fn count_wrapped_lines(raw: &str, max_width: f64, font_size: f64) -> usize {
-    let space_w = measure_text_width(" ", font_size, FONT_FAMILY);
-    let mut total = 0usize;
-    for line in raw.split('\n') {
-        total += count_wrapped_line(line, max_width, font_size, space_w);
-    }
-    total
-}
-
-fn count_wrapped_line(line: &str, max_width: f64, font_size: f64, space_w: f64) -> usize {
-    if line.is_empty() {
-        return 1;
-    }
-    let mut lines = 0usize;
-    let mut cur_w = 0.0;
-    let mut has_cur = false;
-    let mut utf8 = [0u8; 4];
-
-    for word in line.split_whitespace() {
-        let word_w = measure_text_width(word, font_size, FONT_FAMILY);
-        if has_cur {
-            if cur_w + space_w + word_w <= max_width {
-                cur_w += space_w + word_w;
-                continue;
-            }
-            lines += 1;
-        }
-        if word_w <= max_width {
-            has_cur = true;
-            cur_w = word_w;
-            continue;
-        }
-        // Single word exceeds `max_width`: break by character incrementally.
-        let mut part_w = 0.0;
-        let mut has_part = false;
-        for ch in word.chars() {
-            let ch_w = measure_text_width(ch.encode_utf8(&mut utf8), font_size, FONT_FAMILY);
-            if !has_part {
-                part_w = ch_w;
-                has_part = true;
-                continue;
-            }
-            if part_w + ch_w > max_width {
-                lines += 1;
-                part_w = ch_w;
-            } else {
-                part_w += ch_w;
-            }
-        }
-        has_cur = has_part;
-        cur_w = part_w;
-    }
-    if has_cur {
-        lines += 1;
-    }
-    lines.max(1)
+    wrap_lines(raw, max_width, font_size, None)
 }
 
 fn wrap_text(raw: &str, max_width: f64, font_size: f64) -> Vec<String> {
-    let space_w = measure_text_width(" ", font_size, FONT_FAMILY);
     let mut out = Vec::new();
-    for line in raw.split('\n') {
-        wrap_line_into(line, max_width, font_size, space_w, &mut out);
-    }
+    wrap_lines(raw, max_width, font_size, Some(&mut out));
     out
 }
 
-fn wrap_line_into(
-    line: &str,
+/// Unified incremental line wrapper: counts lines with zero allocations when
+/// `out` is `None`, or populates `out` with the exact same line breaks when `Some`.
+fn wrap_lines(
+    raw: &str,
     max_width: f64,
     font_size: f64,
-    space_w: f64,
-    result: &mut Vec<String>,
-) {
-    if line.is_empty() {
-        result.push(String::new());
-        return;
-    }
-    let start_len = result.len();
-    let mut current = String::new();
-    let mut cur_w = 0.0;
+    mut out: Option<&mut Vec<String>>,
+) -> usize {
+    let space_w = measure_text_width(" ", font_size, FONT_FAMILY);
+    let mut total = 0usize;
     let mut utf8 = [0u8; 4];
 
-    for word in line.split_whitespace() {
-        let word_w = measure_text_width(word, font_size, FONT_FAMILY);
-        if !current.is_empty() {
-            if cur_w + space_w + word_w <= max_width {
-                current.push(' ');
-                current.push_str(word);
-                cur_w += space_w + word_w;
-                continue;
+    for line in raw.split('\n') {
+        if line.is_empty() {
+            if let Some(ref mut v) = out {
+                v.push(String::new());
             }
-            result.push(std::mem::take(&mut current));
-        }
-        if word_w <= max_width {
-            current.push_str(word);
-            cur_w = word_w;
+            total += 1;
             continue;
         }
-        let mut part = String::new();
-        let mut part_w = 0.0;
-        for ch in word.chars() {
-            let ch_w = measure_text_width(ch.encode_utf8(&mut utf8), font_size, FONT_FAMILY);
-            if part.is_empty() {
-                part.push(ch);
-                part_w = ch_w;
+        let mut cur = String::new();
+        let mut cur_w = 0.0;
+        let mut has_cur = false;
+        let mut emitted = 0usize;
+
+        for word in line.split_whitespace() {
+            let word_w = measure_text_width(word, font_size, FONT_FAMILY);
+            if has_cur {
+                if cur_w + space_w + word_w <= max_width {
+                    if out.is_some() {
+                        cur.push(' ');
+                        cur.push_str(word);
+                    }
+                    cur_w += space_w + word_w;
+                    continue;
+                }
+                if let Some(ref mut v) = out {
+                    v.push(std::mem::take(&mut cur));
+                }
+                emitted += 1;
+            }
+            if word_w <= max_width {
+                if out.is_some() {
+                    cur.push_str(word);
+                }
+                cur_w = word_w;
+                has_cur = true;
                 continue;
             }
-            if part_w + ch_w > max_width {
-                result.push(std::mem::take(&mut part));
-                part.push(ch);
-                part_w = ch_w;
-            } else {
-                part.push(ch);
+            let mut part_w = 0.0;
+            let mut has_part = false;
+            for ch in word.chars() {
+                let ch_w = measure_text_width(ch.encode_utf8(&mut utf8), font_size, FONT_FAMILY);
+                if has_part && part_w + ch_w > max_width {
+                    if let Some(ref mut v) = out {
+                        v.push(std::mem::take(&mut cur));
+                    }
+                    emitted += 1;
+                    part_w = 0.0;
+                }
+                if out.is_some() {
+                    cur.push(ch);
+                }
                 part_w += ch_w;
+                has_part = true;
             }
+            cur_w = part_w;
+            has_cur = has_part;
         }
-        current = part;
-        cur_w = part_w;
+        if has_cur || emitted == 0 {
+            if let Some(ref mut v) = out {
+                v.push(cur);
+            }
+            emitted += 1;
+        }
+        total += emitted;
     }
-    if !current.is_empty() {
-        result.push(current);
-    }
-    if result.len() == start_len {
-        result.push(String::new());
-    }
+    total
 }
 
 const MAX_FONT_SCALE: f64 = 4.0;

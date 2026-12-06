@@ -279,50 +279,41 @@ pub(super) fn inline_pair_indices(
     lane: f64,
     moving_band: Option<(Rect, f64)>,
 ) -> Vec<(u16, u16)> {
-    let mut pairs = Vec::new();
-    if let Some((proposed, band_pad)) = moving_band {
-        let mut in_band: Vec<u16> = Vec::new();
-        let mut in_band_flags = vec![false; ordered.len()];
+    let band = moving_band.map(|(proposed, pad)| {
+        let mut indices = Vec::new();
+        let mut flags = vec![false; ordered.len()];
         for (idx, b) in ordered.iter().enumerate() {
-            if perpendicular_gap(proposed, b.bounds, axis) <= band_pad {
-                in_band.push(idx as u16);
-                in_band_flags[idx] = true;
+            if perpendicular_gap(proposed, b.bounds, axis) <= pad {
+                indices.push(idx as u16);
+                flags[idx] = true;
             }
         }
-        if in_band.is_empty() {
-            return pairs;
-        }
-        for (i, left) in ordered.iter().enumerate() {
-            let left_end = along_end(left.bounds, axis);
-            let first_right = (i + 1)
-                + ordered[i + 1..].partition_point(|r| along_start(r.bounds, axis) <= left_end);
-            if in_band_flags[i] {
-                for (offset, right) in ordered[first_right..].iter().enumerate() {
-                    if perpendicular_gap(left.bounds, right.bounds, axis) <= lane {
-                        pairs.push((i as u16, (first_right + offset) as u16));
-                    }
-                }
-            } else {
-                let start_pos = in_band.partition_point(|&j| (j as usize) < first_right);
-                for &j in &in_band[start_pos..] {
+        (indices, flags)
+    });
+    if band.as_ref().is_some_and(|(idx, _)| idx.is_empty()) {
+        return Vec::new();
+    }
+
+    let mut pairs = Vec::new();
+    for (i, left) in ordered.iter().enumerate() {
+        let left_end = along_end(left.bounds, axis);
+        let first_right =
+            (i + 1) + ordered[i + 1..].partition_point(|r| along_start(r.bounds, axis) <= left_end);
+        match &band {
+            Some((in_band, flags)) if !flags[i] => {
+                let start = in_band.partition_point(|&j| (j as usize) < first_right);
+                for &j in &in_band[start..] {
                     if perpendicular_gap(left.bounds, ordered[j as usize].bounds, axis) <= lane {
                         pairs.push((i as u16, j));
                     }
                 }
             }
-        }
-        return pairs;
-    }
-
-    for (i, left) in ordered.iter().enumerate() {
-        let left_end = along_end(left.bounds, axis);
-        // Since `ordered` is sorted by `along_start`, jump straight to the
-        // first box that begins strictly past `left_end`.
-        let first_right =
-            (i + 1) + ordered[i + 1..].partition_point(|r| along_start(r.bounds, axis) <= left_end);
-        for (offset, right) in ordered[first_right..].iter().enumerate() {
-            if perpendicular_gap(left.bounds, right.bounds, axis) <= lane {
-                pairs.push((i as u16, (first_right + offset) as u16));
+            _ => {
+                for (offset, right) in ordered[first_right..].iter().enumerate() {
+                    if perpendicular_gap(left.bounds, right.bounds, axis) <= lane {
+                        pairs.push((i as u16, (first_right + offset) as u16));
+                    }
+                }
             }
         }
     }
