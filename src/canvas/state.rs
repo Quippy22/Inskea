@@ -240,14 +240,9 @@ impl DefaultStyles {
     }
 
     /// Allocate a fresh set of default style signals with standard defaults.
+    #[cfg(test)]
     pub fn new() -> Self {
-        Self {
-            element: create_rw_signal(ElementStyle::default()),
-            line: create_rw_signal(LineStyle::default()),
-            connector_variant: create_rw_signal(ConnectorVariant::default()),
-            chart: create_rw_signal(ChartStyle::default()),
-            frame: create_rw_signal(FrameStyle::default()),
-        }
+        Self::with_stroke(crate::model::Color::default())
     }
 
     /// Subscribe the current reactive scope to all five default style signals

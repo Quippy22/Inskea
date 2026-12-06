@@ -60,7 +60,7 @@ impl Scene {
     pub fn frames_ordered(&self) -> Vec<Frame> {
         let mut frames: Vec<Frame> = Vec::with_capacity(self.frame_ids.len());
         for &id in &self.frame_ids {
-            if let Some(frame) = self.with_element(id, |el, origin| {
+            if let Some(Some(frame)) = self.with_element(id, |el, origin| {
                 let Element::Frame(f) = el else {
                     return None;
                 };
@@ -68,9 +68,7 @@ impl Scene {
                 frame.offset(origin.x, origin.y);
                 Some(frame)
             }) {
-                if let Some(frame) = frame {
-                    frames.push(frame);
-                }
+                frames.push(frame);
             }
         }
         frames.sort_unstable_by_key(|f| (f.frame_order, f.data.id));

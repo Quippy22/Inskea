@@ -26,13 +26,16 @@ const THUMB_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 const COVER_CACHE_MAX_ENTRIES: usize = 32;
 const COVER_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
 
+type ThumbCache = crate::util::BoundedCache<(String, u64, &'static str), Rc<str>>;
+type CoverCache = crate::util::BoundedCache<(String, String), Rc<str>>;
+
 thread_local! {
     /// Bounded cache of reduced-resolution PNG data URLs keyed by `(path, modified_ms, theme_attr)`.
-    static THUMB_CACHE: std::cell::RefCell<crate::util::BoundedCache<(String, u64, &'static str), Rc<str>>> =
-        std::cell::RefCell::new(crate::util::BoundedCache::new(THUMB_CACHE_MAX_ENTRIES, THUMB_CACHE_MAX_BYTES));
+    static THUMB_CACHE: std::cell::RefCell<ThumbCache> =
+        std::cell::RefCell::new(ThumbCache::new(THUMB_CACHE_MAX_ENTRIES, THUMB_CACHE_MAX_BYTES));
     /// Bounded cache of custom cover image data URLs keyed by `(canvas_path, image_path)`.
-    static COVER_CACHE: std::cell::RefCell<crate::util::BoundedCache<(String, String), Rc<str>>> =
-        std::cell::RefCell::new(crate::util::BoundedCache::new(COVER_CACHE_MAX_ENTRIES, COVER_CACHE_MAX_BYTES));
+    static COVER_CACHE: std::cell::RefCell<CoverCache> =
+        std::cell::RefCell::new(CoverCache::new(COVER_CACHE_MAX_ENTRIES, COVER_CACHE_MAX_BYTES));
 }
 
 fn evict_cover_cache(canvas_path: &str) {

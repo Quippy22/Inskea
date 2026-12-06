@@ -15,6 +15,7 @@ impl Rotation2D {
     }
 
     /// Inverse rotation (`-radians`) without recomputing `sin`/`cos`.
+    #[cfg(test)]
     #[inline]
     pub fn inverse(self) -> Self {
         Self {

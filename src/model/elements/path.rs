@@ -131,15 +131,13 @@ pub fn eval_cubic_bezier(p0: &Point, p1: &Point, p2: &Point, p3: &Point, t: f64)
 /// `subdivisions` straight-line segments. Rejects early using the control-point
 /// convex hull AABB before subdividing.
 fn hit_test_cubic_bezier(
-    p0: &Point,
-    p1: &Point,
-    p2: &Point,
-    p3: &Point,
+    pts: &[Point; 4],
     q: (f64, f64),
     tolerance: f64,
     tol_sq: f64,
     subdivisions: usize,
 ) -> bool {
+    let [p0, p1, p2, p3] = pts;
     let (qx, qy) = q;
     let min_x = p0.x.min(p1.x).min(p2.x).min(p3.x) - tolerance;
     let max_x = p0.x.max(p1.x).max(p2.x).max(p3.x) + tolerance;
@@ -196,7 +194,7 @@ pub fn hit_test_path(points: &[Point], mode: CurveMode, point: (f64, f64), toler
     } else {
         for i in 0..points.len() - 1 {
             if let Some((p0, p1, p2, p3)) = segment_cubic_bezier(points, i) {
-                if hit_test_cubic_bezier(&p0, &p1, &p2, &p3, point, tolerance, tol_sq, 12) {
+                if hit_test_cubic_bezier(&[p0, p1, p2, p3], point, tolerance, tol_sq, 12) {
                     return true;
                 }
             }
