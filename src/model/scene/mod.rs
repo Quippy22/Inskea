@@ -16,6 +16,7 @@ pub(crate) use history::ElementSnapshot;
 
 use crate::catalogue::Snippet;
 use crate::model::elements::world_serialize::WorldElementRef;
+use crate::model::fast_hash::{FastHashMap, FastHashSet};
 use crate::model::{
     connector, interaction, Bounds, ConnectionEnd, Connector, Element, ElementId, Frame, Offset,
     Point, Rect,
@@ -28,23 +29,36 @@ use groups::default_next_group_id;
 use history::{GroupSnapshot, PendingChange};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 static NEXT_SCENE_RENDER_GENERATION: AtomicU32 = AtomicU32::new(0);
 
+#[inline]
+pub(super) fn is_box_element(element: &Element) -> bool {
+    !matches!(
+        element,
+        Element::Line(_) | Element::Connector(_) | Element::Freehand(_)
+    )
+}
+
 #[derive(Debug)]
 pub struct Scene {
-    chunks: HashMap<(i32, i32), SceneChunk>,
+    chunks: FastHashMap<(i32, i32), SceneChunk>,
     /// Element id -> `(chunk_key, index_in_chunk.elements)` for O(1) lookup.
-    locations: HashMap<ElementId, ((i32, i32), usize)>,
+    locations: FastHashMap<ElementId, ((i32, i32), usize)>,
     oversized: Vec<ElementId>,
+    /// Secondary index of [`Element::Frame`] ids so frame queries are O(F) instead of O(N).
+    frame_ids: Vec<ElementId>,
+    /// Secondary index of [`Element::Connector`] ids so connector sync is O(C) instead of O(N).
+    connector_ids: Vec<ElementId>,
     /// Shape id → connectors bound to it. Kept in sync with the stored element
     /// payloads so refreshing a moved shape touches only its own connectors
     /// instead of scanning every element in the document.
-    bindings: HashMap<ElementId, Vec<ElementId>>,
+    bindings: FastHashMap<ElementId, Vec<ElementId>>,
+    /// Member id -> index in `groups` for O(1) group lookup.
+    group_of: FastHashMap<ElementId, usize>,
     next_order: u64,
     /// Monotonic counter handed to each stored element so renderers can tell
     /// whether that element's payload changed without cloning or comparing it.
@@ -64,7 +78,7 @@ pub struct Scene {
     /// Snippets saved with this document. Local to the open drawing.
     catalogue: Vec<Snippet>,
     pending: Vec<PendingChange>,
-    pending_index: HashMap<ElementId, usize>,
+    pending_index: FastHashMap<ElementId, usize>,
     groups_before: Option<GroupSnapshot>,
     next_id_before: Option<u64>,
 }
@@ -75,7 +89,10 @@ impl Clone for Scene {
             chunks: self.chunks.clone(),
             locations: self.locations.clone(),
             oversized: self.oversized.clone(),
+            frame_ids: self.frame_ids.clone(),
+            connector_ids: self.connector_ids.clone(),
             bindings: self.bindings.clone(),
+            group_of: self.group_of.clone(),
             next_order: self.next_order,
             next_revision: self.next_revision,
             render_generation: self.render_generation,
@@ -88,7 +105,7 @@ impl Clone for Scene {
             // A clone is a baseline/snapshot of committed state; unsealed
             // journal entries belong only to the live scene.
             pending: Vec::new(),
-            pending_index: HashMap::new(),
+            pending_index: FastHashMap::default(),
             groups_before: None,
             next_id_before: None,
         }
@@ -226,10 +243,13 @@ impl Scene {
     /// Creates an empty scene with no elements (IDs start at 1).
     pub fn new() -> Self {
         Self {
-            chunks: HashMap::new(),
-            locations: HashMap::new(),
+            chunks: FastHashMap::default(),
+            locations: FastHashMap::default(),
             oversized: Vec::new(),
-            bindings: HashMap::new(),
+            frame_ids: Vec::new(),
+            connector_ids: Vec::new(),
+            bindings: FastHashMap::default(),
+            group_of: FastHashMap::default(),
             next_order: 0,
             next_revision: 0,
             render_generation: NEXT_SCENE_RENDER_GENERATION.fetch_add(1, Ordering::Relaxed),
@@ -240,7 +260,7 @@ impl Scene {
             next_group_id: 1,
             catalogue: Vec::new(),
             pending: Vec::new(),
-            pending_index: HashMap::new(),
+            pending_index: FastHashMap::default(),
             groups_before: None,
             next_id_before: None,
         }
@@ -253,6 +273,7 @@ impl Scene {
         scene.next_group_id = file.next_group_id;
         scene.catalogue = file.catalogue;
         scene.replace_all(file.elements);
+        scene.rebuild_group_index();
         scene.sync_all_connectors();
         scene
     }
@@ -449,19 +470,30 @@ impl Scene {
         // A connector's bound end stays pinned, so its box does not simply
         // translate; and crossing a chunk changes the payload's frame. Both
         // cases go through the regular remove/reinsert path.
+        let box_element = is_box_element(&stored.element);
         let center = stored.bounds.center();
         let rehome = matches!(stored.element, Element::Connector(_))
             || chunk_of(center) != chunk_of(Point::new(center.x + dx, center.y + dy));
         if rehome {
             let order = stored.order;
-            if let Some(mut element) = self.take_element(id) {
+            if box_element {
+                self.record_move_before(id);
+                if let Some(mut element) = self.take_element_raw(id) {
+                    element.offset(dx, dy);
+                    self.put_element_raw(element, order);
+                }
+            } else if let Some(mut element) = self.take_element(id) {
                 element.offset(dx, dy);
                 self.put_element_raw(element, order);
             }
             return;
         }
 
-        self.record_before(id);
+        if box_element {
+            self.record_move_before(id);
+        } else {
+            self.record_before(id);
+        }
         let revision = self.next_revision;
         self.next_revision = self.next_revision.wrapping_add(1);
         self.mutation_version = self.mutation_version.wrapping_add(1);
@@ -546,10 +578,25 @@ impl Scene {
         let oversized = is_oversized(stored.bounds);
         let origin = chunk_origin(key);
         let mut element = stored.element;
+        match &element {
+            Element::Frame(_) => {
+                if let Some(pos) = self.frame_ids.iter().position(|&fid| fid == id) {
+                    self.frame_ids.swap_remove(pos);
+                }
+            }
+            Element::Connector(_) => {
+                if let Some(pos) = self.connector_ids.iter().position(|&cid| cid == id) {
+                    self.connector_ids.swap_remove(pos);
+                }
+            }
+            _ => {}
+        }
         self.unindex_bindings(&element);
         element.translate_storage(origin.x, origin.y);
         if oversized {
-            self.oversized.retain(|candidate| *candidate != id);
+            if let Some(pos) = self.oversized.iter().position(|&oid| oid == id) {
+                self.oversized.swap_remove(pos);
+            }
         }
         Some(element)
     }
@@ -567,6 +614,11 @@ impl Scene {
         let bounds = element_bounds(&element);
         let home = chunk_of(bounds.center());
         let origin = chunk_origin(home);
+        match &element {
+            Element::Frame(_) => self.frame_ids.push(id),
+            Element::Connector(_) => self.connector_ids.push(id),
+            _ => {}
+        }
         self.index_bindings(&element);
         element.translate_storage(-origin.x, -origin.y);
         let revision = self.next_revision;
@@ -599,6 +651,57 @@ impl Scene {
         self.put_element_raw(element, order);
     }
 
+    /// Move a box-positioned element directly to `world_pos` and set its z-order
+    /// without cloning its payload. Used by undo/redo of move drags.
+    pub(super) fn set_box_world_pos_raw(&mut self, id: ElementId, world_pos: Point, order: u64) {
+        let Some(&(key, idx)) = self.locations.get(&id) else {
+            return;
+        };
+        let Some(stored) = self.chunks.get(&key).and_then(|c| c.elements.get(idx)) else {
+            return;
+        };
+        let origin = chunk_origin(key);
+        let cur_local = stored.element.data().world_point;
+        let dx = world_pos.x - (cur_local.x + origin.x);
+        let dy = world_pos.y - (cur_local.y + origin.y);
+        let old_bounds = stored.bounds;
+        let new_center = Point::new(old_bounds.center().x + dx, old_bounds.center().y + dy);
+        if chunk_of(new_center) != key {
+            if let Some(mut element) = self.take_element_raw(id) {
+                element.data_mut().world_point = world_pos;
+                self.put_element_raw(element, order);
+            }
+            return;
+        }
+
+        let revision = self.next_revision;
+        self.next_revision = self.next_revision.wrapping_add(1);
+        self.next_order = self.next_order.max(order.saturating_add(1));
+        self.bump_mutation();
+        if let Some(chunk) = self.chunks.get_mut(&key) {
+            if let Some(stored) = chunk.elements.get_mut(idx) {
+                stored.element.data_mut().world_point =
+                    Point::new(world_pos.x - origin.x, world_pos.y - origin.y);
+                stored.order = order;
+                let new_bounds = Rect::new(
+                    old_bounds.x + dx,
+                    old_bounds.y + dy,
+                    old_bounds.w,
+                    old_bounds.h,
+                );
+                stored.bounds = new_bounds;
+                stored.revision = revision;
+                if chunk.elements.len() == 1 {
+                    chunk.bounds = new_bounds;
+                } else if touches_chunk_edge(chunk.bounds, old_bounds) {
+                    chunk.bounds = recompute_chunk_bounds(&chunk.elements);
+                } else {
+                    chunk.bounds = chunk.bounds.union(&new_bounds);
+                }
+            }
+        }
+    }
+
     fn set_element_order_raw(&mut self, id: ElementId, order: u64) {
         let Some(&(key, idx)) = self.locations.get(&id) else {
             return;
@@ -628,6 +731,8 @@ impl Scene {
         self.chunks.clear();
         self.locations.clear();
         self.oversized.clear();
+        self.frame_ids.clear();
+        self.connector_ids.clear();
         self.bindings.clear();
         self.next_order = 0;
         self.mutation_version = self.mutation_version.wrapping_add(1);
@@ -646,7 +751,7 @@ impl Scene {
         if ids.is_empty() {
             return;
         }
-        let removed_set: HashSet<ElementId> = ids.iter().copied().collect();
+        let removed_set: FastHashSet<ElementId> = ids.iter().copied().collect();
         self.record_groups_before();
         for id in ids {
             let _ = self.take_element(*id);
@@ -694,7 +799,7 @@ impl Scene {
 
     /// Move a selection as one z-order block while preserving internal order.
     pub fn reorder_selection(&mut self, ids: &[ElementId], direction: LayerOrder) {
-        let selected_set: HashSet<ElementId> = self.expand_to_groups(ids).into_iter().collect();
+        let selected_set: FastHashSet<ElementId> = self.expand_to_groups(ids).into_iter().collect();
         if selected_set.is_empty() {
             return;
         }

@@ -49,13 +49,20 @@ fn normalize_snapshots(
     }
 }
 
-/// Snapshot of one element's contribution to a scene change. `element: None`
-/// means the element's geometry did not change and only its z-order matters.
+/// Snapshot of one element's contribution to a scene change.
+///
+/// - `Present { element: None, .. }` means only the z-order changed.
+/// - `BoxPos { pos, order }` records a pure translation of a box-positioned
+///   element without cloning its payload.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementSnapshot {
     Absent,
     Present {
         element: Option<Box<Element>>,
+        order: u64,
+    },
+    BoxPos {
+        pos: Point,
         order: u64,
     },
 }
@@ -116,22 +123,31 @@ impl Scene {
     /// transaction. Repeated mutations keep the original before-state.
     pub(super) fn record_before(&mut self, id: ElementId) {
         if let Some(&index) = self.pending_index.get(&id) {
-            // An order-only record may be followed by a content change later
-            // in the same transaction; upgrade it to a full before snapshot.
-            let order = match &self.pending[index].before {
+            // An order-only or move-only record may be followed by a full
+            // content mutation later in the same transaction; upgrade it to a
+            // full before snapshot with the original position/order restored.
+            match self.pending[index].before {
                 ElementSnapshot::Present {
                     element: None,
                     order,
-                } => Some(*order),
-                _ => None,
-            };
-            if let Some(order) = order {
-                if let Some(element) = self.element_by_id(id) {
-                    self.pending[index].before = ElementSnapshot::Present {
-                        element: Some(Box::new(element)),
-                        order,
-                    };
+                } => {
+                    if let Some(element) = self.element_by_id(id) {
+                        self.pending[index].before = ElementSnapshot::Present {
+                            element: Some(Box::new(element)),
+                            order,
+                        };
+                    }
                 }
+                ElementSnapshot::BoxPos { pos, order } => {
+                    if let Some(mut element) = self.element_by_id(id) {
+                        element.data_mut().world_point = pos;
+                        self.pending[index].before = ElementSnapshot::Present {
+                            element: Some(Box::new(element)),
+                            order,
+                        };
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -144,6 +160,52 @@ impl Scene {
         };
         self.pending_index.insert(id, self.pending.len());
         self.pending.push(PendingChange { id, before });
+    }
+
+    /// Record a pure translation of a box-positioned element without cloning it.
+    pub(super) fn record_move_before(&mut self, id: ElementId) {
+        if let Some(&index) = self.pending_index.get(&id) {
+            if let ElementSnapshot::Present {
+                element: None,
+                order,
+            } = self.pending[index].before
+            {
+                if let Some(pos) = self.box_world_pos(id) {
+                    self.pending[index].before = ElementSnapshot::BoxPos { pos, order };
+                }
+            }
+            return;
+        }
+        let Some((pos, order)) = self.box_world_pos_and_order(id) else {
+            self.record_before(id);
+            return;
+        };
+        self.pending_index.insert(id, self.pending.len());
+        self.pending.push(PendingChange {
+            id,
+            before: ElementSnapshot::BoxPos { pos, order },
+        });
+    }
+
+    fn box_world_pos(&self, id: ElementId) -> Option<Point> {
+        self.with_element(id, |el, origin| {
+            is_box_element(el).then(|| {
+                let wp = el.data().world_point;
+                Point::new(wp.x + origin.x, wp.y + origin.y)
+            })
+        })
+        .flatten()
+    }
+
+    fn box_world_pos_and_order(&self, id: ElementId) -> Option<(Point, u64)> {
+        let &(key, idx) = self.locations.get(&id)?;
+        let stored = self.chunks.get(&key)?.elements.get(idx)?;
+        if !is_box_element(&stored.element) {
+            return None;
+        }
+        let origin = chunk_origin(key);
+        let wp = stored.element.data().world_point;
+        Some((Point::new(wp.x + origin.x, wp.y + origin.y), stored.order))
     }
 
     /// Record an order-only change without cloning the element.
@@ -193,7 +255,7 @@ impl Scene {
     /// the transaction had no net effect.
     pub fn seal_pending(&mut self) -> Option<ChangeSet> {
         let pending = std::mem::take(&mut self.pending);
-        self.pending_index = HashMap::new();
+        self.pending_index.clear();
         let groups_before = self.groups_before.take();
         let next_id_before = self.next_id_before.take();
 
@@ -209,6 +271,10 @@ impl Scene {
                         None => ElementSnapshot::Absent,
                     }
                 }
+                ElementSnapshot::BoxPos { .. } => match self.box_world_pos_and_order(change.id) {
+                    Some((pos, order)) => ElementSnapshot::BoxPos { pos, order },
+                    None => ElementSnapshot::Absent,
+                },
                 _ => self.element_state(change.id),
             };
             if change.before == after {
@@ -283,6 +349,7 @@ impl Scene {
                 self.groups = groups.before.clone();
                 self.next_group_id = groups.before_next_id;
             }
+            self.rebuild_group_index();
             self.bump_mutation();
         }
         if let Some(next_id) = &changes.next_id {
@@ -313,6 +380,9 @@ impl Scene {
             } => {
                 self.set_element_order_raw(id, *order);
             }
+            ElementSnapshot::BoxPos { pos, order } => {
+                self.set_box_world_pos_raw(id, *pos, *order);
+            }
         }
     }
 
@@ -323,7 +393,7 @@ impl Scene {
 
     pub fn clear_pending(&mut self) {
         self.pending = Vec::new();
-        self.pending_index = HashMap::new();
+        self.pending_index.clear();
         self.groups_before = None;
         self.next_id_before = None;
     }

@@ -16,11 +16,21 @@ pub(super) fn default_next_group_id() -> GroupId {
 }
 
 impl Scene {
+    /// Rebuild the `group_of` secondary index from `self.groups`.
+    pub(super) fn rebuild_group_index(&mut self) {
+        self.group_of.clear();
+        for (idx, group) in self.groups.iter().enumerate() {
+            for &member in &group.members {
+                self.group_of.insert(member, idx);
+            }
+        }
+    }
+
     /// Assign IDs to legacy or duplicated groups loaded from older files.
     pub fn ensure_group_ids(&mut self) {
         self.record_groups_before();
         let mut next = self.next_group_id.max(1);
-        let mut used = HashSet::with_capacity(self.groups.len());
+        let mut used = FastHashSet::with_capacity_and_hasher(self.groups.len(), Default::default());
         for group in &mut self.groups {
             if group.id == 0 || used.contains(&group.id) {
                 group.id = next;
@@ -30,6 +40,7 @@ impl Scene {
             next = next.max(group.id.saturating_add(1));
         }
         self.next_group_id = next;
+        self.rebuild_group_index();
         self.bump_mutation();
     }
 
@@ -40,7 +51,7 @@ impl Scene {
     /// after normalization, making serialized scenes deterministic.
     pub fn normalize_groups(&mut self) {
         self.ensure_group_ids();
-        let mut claimed = HashSet::new();
+        let mut claimed = FastHashSet::default();
         let mut groups = Vec::with_capacity(self.groups.len());
 
         for mut group in std::mem::take(&mut self.groups) {
@@ -49,7 +60,7 @@ impl Scene {
                 .retain(|id| self.locations.contains_key(id) && !claimed.contains(id));
             group
                 .members
-                .sort_by_key(|id| self.element_order(*id).unwrap_or(u64::MAX));
+                .sort_unstable_by_key(|id| self.element_order(*id).unwrap_or(u64::MAX));
             group.members.dedup();
             if group.members.len() >= 2 {
                 claimed.extend(group.members.iter().copied());
@@ -58,12 +69,15 @@ impl Scene {
         }
 
         self.groups = groups;
+        self.rebuild_group_index();
         self.bump_mutation();
     }
 
-    /// The group that contains `id`, if any.
+    /// The group that contains `id`, if any (O(1) via `group_of`).
+    #[inline]
     pub fn group_containing(&self, id: ElementId) -> Option<&Group> {
-        self.groups.iter().find(|g| g.members.contains(&id))
+        let &idx = self.group_of.get(&id)?;
+        self.groups.get(idx)
     }
 
     /// Groups restricted to members present in `ids`, keeping only groups with
@@ -72,27 +86,46 @@ impl Scene {
         if self.groups.is_empty() || ids.len() < 2 {
             return Vec::new();
         }
-        let id_set: HashSet<ElementId> = ids.iter().copied().collect();
-        self.groups
-            .iter()
-            .filter_map(|group| {
-                let members: Vec<ElementId> = group
-                    .members
-                    .iter()
-                    .copied()
-                    .filter(|member| id_set.contains(member))
-                    .collect();
-                (members.len() >= 2).then_some(Group {
+        let id_set: FastHashSet<ElementId> = ids.iter().copied().collect();
+        let mut seen_groups = FastHashSet::default();
+        let mut result = Vec::new();
+        for &id in ids {
+            let Some(&gidx) = self.group_of.get(&id) else {
+                continue;
+            };
+            if !seen_groups.insert(gidx) {
+                continue;
+            }
+            let group = &self.groups[gidx];
+            let members: Vec<ElementId> = group
+                .members
+                .iter()
+                .copied()
+                .filter(|member| id_set.contains(member))
+                .collect();
+            if members.len() >= 2 {
+                result.push(Group {
                     id: group.id,
                     members,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        result
     }
 
     /// Expand `ids` to full groups: every id belonging to a group brings all its members.
     pub fn expand_to_groups(&self, ids: &[ElementId]) -> Vec<ElementId> {
-        let mut seen = HashSet::with_capacity(ids.len());
+        if self.group_of.is_empty() {
+            let mut seen = FastHashSet::with_capacity_and_hasher(ids.len(), Default::default());
+            let mut out = Vec::with_capacity(ids.len());
+            for &id in ids {
+                if seen.insert(id) {
+                    out.push(id);
+                }
+            }
+            return out;
+        }
+        let mut seen = FastHashSet::with_capacity_and_hasher(ids.len(), Default::default());
         let mut out = Vec::with_capacity(ids.len());
         for &id in ids {
             if let Some(g) = self.group_containing(id) {
@@ -127,19 +160,20 @@ impl Scene {
         if members.len() < 2 {
             return;
         }
-        let member_set: HashSet<ElementId> = members.iter().copied().collect();
+        let member_set: FastHashSet<ElementId> = members.iter().copied().collect();
         self.groups
             .retain(|g| !g.members.iter().any(|m| member_set.contains(m)));
         let id = self.next_group_id;
         self.next_group_id += 1;
         self.groups.push(Group { id, members });
+        self.rebuild_group_index();
         self.bump_mutation();
     }
 
     /// Remove every group containing any of `ids`, returning the affected member ids.
     pub fn remove_groups_containing(&mut self, ids: &[ElementId]) -> Vec<ElementId> {
         self.record_groups_before();
-        let id_set: HashSet<ElementId> = ids.iter().copied().collect();
+        let id_set: FastHashSet<ElementId> = ids.iter().copied().collect();
         let mut removed = Vec::new();
         self.groups.retain(|g| {
             let hit = g.members.iter().any(|m| id_set.contains(m));

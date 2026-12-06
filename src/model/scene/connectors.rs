@@ -49,8 +49,8 @@ impl Scene {
         if ids.is_empty() {
             return Vec::new();
         }
-        let id_set: HashSet<ElementId> = ids.iter().copied().collect();
-        let mut seen = HashSet::new();
+        let id_set: FastHashSet<ElementId> = ids.iter().copied().collect();
+        let mut seen = FastHashSet::default();
         let mut result = Vec::new();
         for &shape_id in ids {
             let Some(bound) = self.bindings.get(&shape_id) else {
@@ -170,17 +170,15 @@ impl Scene {
     /// Resolve every connector binding without journaling. Used after undo,
     /// redo, and loading, where snapshots already carry the intended geometry.
     pub fn sync_all_connectors(&mut self) {
+        if self.connector_ids.is_empty() {
+            return;
+        }
         let mut connector_ids: Vec<(u64, ElementId)> = self
-            .chunks
-            .values()
-            .flat_map(|chunk| {
-                chunk.elements.iter().filter_map(|stored| {
-                    matches!(stored.element, Element::Connector(_))
-                        .then_some((stored.order, stored.element.id()))
-                })
-            })
+            .connector_ids
+            .iter()
+            .filter_map(|&id| self.element_order(id).map(|order| (order, id)))
             .collect();
-        connector_ids.sort_by_key(|(order, _)| *order);
+        connector_ids.sort_unstable_by_key(|(order, _)| *order);
 
         for (_, id) in connector_ids {
             let Some(update) = self.compute_repin(id) else {
@@ -352,9 +350,12 @@ impl Scene {
     pub(super) fn detach_connectors_from(
         &mut self,
         removed: &[ElementId],
-        removed_set: &HashSet<ElementId>,
+        removed_set: &FastHashSet<ElementId>,
     ) {
-        let mut seen = HashSet::new();
+        if self.bindings.is_empty() {
+            return;
+        }
+        let mut seen = FastHashSet::default();
         let mut connector_ids = Vec::new();
         for shape_id in removed {
             if let Some(bound) = self.bindings.get(shape_id) {

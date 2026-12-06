@@ -1478,3 +1478,47 @@ fn scene_baseline_detects_edits_and_clears_on_undo_or_round_trip() {
     let loaded: Scene = serde_json::from_str(&saved).unwrap();
     assert!(!base.is_dirty(&loaded));
 }
+
+#[test]
+fn move_drag_uses_box_pos_snapshots_and_upgrades_on_mixed_edits() {
+    let mut s = scene_with_three();
+    let orig_pos = s.element_by_id(1).unwrap().data().world_point;
+    s.clear_pending();
+
+    // Pure move across multiple chunk boundaries uses BoxPos (zero element clone).
+    s.translate_element(1, 500.0, 250.0);
+    s.translate_element(1, 2000.0, -1800.0);
+    let cs = s.seal_pending().expect("move should seal");
+    assert_eq!(cs.elements.len(), 1);
+    assert!(matches!(
+        (&cs.elements[0].before, &cs.elements[0].after),
+        (
+            ElementSnapshot::BoxPos { .. },
+            ElementSnapshot::BoxPos { .. }
+        )
+    ));
+
+    // Undo and redo are bit-exact across chunk boundaries.
+    let moved_pos = s.element_by_id(1).unwrap().data().world_point;
+    s.apply_change_set(&cs, false);
+    assert_eq!(s.element_by_id(1).unwrap().data().world_point, orig_pos);
+    s.apply_change_set(&cs, true);
+    assert_eq!(s.element_by_id(1).unwrap().data().world_point, moved_pos);
+
+    // Move followed by a width mutation in the same transaction upgrades BoxPos to Present.
+    s.translate_element(1, 30.0, 40.0);
+    if let Some(mut el) = s.element_by_id_mut(1) {
+        el.data_mut().width = 999.0;
+    }
+    let mixed = s.seal_pending().expect("mixed edit should seal");
+    assert!(matches!(
+        &mixed.elements[0].before,
+        ElementSnapshot::Present {
+            element: Some(_),
+            ..
+        }
+    ));
+    s.apply_change_set(&mixed, false);
+    assert_eq!(s.element_by_id(1).unwrap().data().world_point, moved_pos);
+    assert_ne!(s.element_by_id(1).unwrap().data().width, 999.0);
+}

@@ -149,7 +149,7 @@ impl Scene {
             }
             None::<()>
         });
-        out.sort_by_key(|element| element.order);
+        out.sort_unstable_by_key(|element| element.order);
     }
 
     /// Populate `out` with z-ordered `VisibleKey`s intersecting `view`, reusing
@@ -167,7 +167,7 @@ impl Scene {
             }
             None::<()>
         });
-        out.sort_by_key(|entry| entry.order);
+        out.sort_unstable_by_key(|entry| entry.order);
     }
 
     /// Materialize just the elements intersecting the view.
@@ -197,7 +197,7 @@ impl Scene {
             y1.saturating_add(1),
         );
 
-        if chunk_count(x0, y0, x1, y1) > 4096 {
+        if chunk_count(x0, y0, x1, y1) >= self.chunks.len() as i64 {
             for (&key, chunk) in &self.chunks {
                 if !bounds_intersect(chunk.bounds, view) {
                     continue;
@@ -263,7 +263,7 @@ impl Scene {
     }
 
     /// Return the frontmost element hit by `point` within `margin` world units,
-    /// searching only nearby chunks and testing without cloning.
+    /// searching only nearby chunks and testing without cloning or heap allocation.
     pub fn hit_test_topmost(&self, point: Point, margin: f64) -> Option<ElementId> {
         let query = Rect::new(
             point.x - margin,
@@ -271,21 +271,20 @@ impl Scene {
             margin * 2.0,
             margin * 2.0,
         );
-        let mut candidates: Vec<(&StoredElement, Point)> = Vec::new();
+        let mut best: Option<(u64, ElementId)> = None;
         let _ = self.find_stored_in_view(query, |stored, origin| {
+            if best.is_some_and(|(best_order, _)| stored.order <= best_order) {
+                return None;
+            }
             if bounds_intersect(stored.bounds, query) {
-                candidates.push((stored, origin));
+                let local = Point::new(point.x - origin.x, point.y - origin.y);
+                if stored.element.hit_test(local, margin) {
+                    best = Some((stored.order, stored.element.id()));
+                }
             }
             None::<()>
         });
-        candidates.sort_by_key(|a| std::cmp::Reverse(a.0.order));
-        candidates.into_iter().find_map(|(stored, origin)| {
-            let local = Point::new(point.x - origin.x, point.y - origin.y);
-            stored
-                .element
-                .hit_test(local, margin)
-                .then(|| stored.element.id())
-        })
+        best.map(|(_, id)| id)
     }
 
     /// True if `point` lies inside any element's padded bounds, searching only
@@ -325,7 +324,7 @@ impl Scene {
             }
             None::<()>
         });
-        contained.sort_by_key(|(order, _)| *order);
+        contained.sort_unstable_by_key(|(order, _)| *order);
         contained.into_iter().map(|(_, id)| id).collect()
     }
 

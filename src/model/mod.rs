@@ -1,6 +1,7 @@
 pub mod alignment;
 mod color;
 pub mod elements;
+pub(crate) mod fast_hash;
 pub mod interaction;
 pub mod point;
 pub mod rect;
