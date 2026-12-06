@@ -9,8 +9,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::fs_ops::{
-    has_extension, open_folder_in_file_manager, remove_if_exists, run_blocking, validate_dir_path,
-    validate_file_path, write_atomic,
+    file_stat, has_extension, open_folder_in_file_manager, remove_if_exists, run_blocking,
+    validate_dir_path, validate_file_path, write_atomic, FileStat, FileStatCache,
 };
 use crate::setup;
 
@@ -20,108 +20,12 @@ static CANVAS_META_LOCK: Mutex<()> = Mutex::new(());
 /// Maximum entries retained in the `.skea` element-count cache before clearing.
 const MAX_ELEMENT_COUNT_CACHE_ENTRIES: usize = 2048;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CachedElementCount {
-    modified_ms: u64,
-    size_bytes: u64,
-    element_count: usize,
-}
-
-#[derive(Default)]
-struct ElementCountCache {
-    entries: Mutex<HashMap<PathBuf, CachedElementCount>>,
-}
-
-impl ElementCountCache {
-    #[cfg(test)]
-    fn get_or_count(
-        &self,
-        path: &Path,
-        modified_ms: u64,
-        size_bytes: u64,
-        counter: impl FnOnce(&Path) -> usize,
-    ) -> usize {
-        if modified_ms != 0 {
-            let guard = self
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(entry) = guard.get(path) {
-                if entry.modified_ms == modified_ms && entry.size_bytes == size_bytes {
-                    return entry.element_count;
-                }
-            }
-        }
-
-        let element_count = counter(path);
-
-        if modified_ms != 0 {
-            let mut guard = self
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.len() >= MAX_ELEMENT_COUNT_CACHE_ENTRIES && !guard.contains_key(path) {
-                guard.clear();
-            }
-            guard.insert(
-                path.to_path_buf(),
-                CachedElementCount {
-                    modified_ms,
-                    size_bytes,
-                    element_count,
-                },
-            );
-        }
-
-        element_count
-    }
-
-    fn lookup_batch(&self, candidates: &[CanvasCandidate]) -> Vec<Option<usize>> {
-        let guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        candidates
-            .iter()
-            .map(|c| {
-                (c.modified_ms != 0)
-                    .then(|| guard.get(&c.path))
-                    .flatten()
-                    .filter(|e| e.modified_ms == c.modified_ms && e.size_bytes == c.size_bytes)
-                    .map(|e| e.element_count)
-            })
-            .collect()
-    }
-
-    fn insert_batch(&self, items: impl IntoIterator<Item = (PathBuf, CachedElementCount)>) {
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for (path, entry) in items {
-            if entry.modified_ms == 0 {
-                continue;
-            }
-            if guard.len() >= MAX_ELEMENT_COUNT_CACHE_ENTRIES && !guard.contains_key(&path) {
-                guard.clear();
-            }
-            guard.insert(path, entry);
-        }
-    }
-
-    fn remove(&self, path: &Path) {
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.remove(path);
-    }
-}
+type ElementCountCache = FileStatCache<usize>;
 
 static ELEMENT_COUNT_CACHE: OnceLock<ElementCountCache> = OnceLock::new();
 
 fn element_count_cache() -> &'static ElementCountCache {
-    ELEMENT_COUNT_CACHE.get_or_init(ElementCountCache::default)
+    ELEMENT_COUNT_CACHE.get_or_init(|| FileStatCache::new(MAX_ELEMENT_COUNT_CACHE_ENTRIES))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,79 +37,44 @@ pub struct CanvasFileEntry {
     pub element_count: usize,
 }
 
-struct CanvasCandidate {
-    path: PathBuf,
-    size_bytes: u64,
-    modified_ms: u64,
-}
-
 /// Zero-allocation streaming JSON scanner that counts top-level entries inside
 /// `root.scene.elements` and stops immediately when that array closes.
-struct SkeaElementCounter<R> {
-    reader: R,
-}
+struct SkeaElementCounter<R>(R);
 
 impl<R: BufRead> SkeaElementCounter<R> {
     fn new(reader: R) -> Self {
-        Self { reader }
+        Self(reader)
     }
 
     fn count(mut self) -> Option<usize> {
-        if self.skip_ws()? != b'{' {
-            return None;
-        }
-        self.reader.consume(1);
-
-        loop {
-            match self.skip_ws()? {
-                b'}' => return Some(0),
-                b'"' => {
-                    let is_scene = self.read_key_matches(b"scene")?;
-                    if self.skip_ws()? != b':' {
-                        return None;
-                    }
-                    self.reader.consume(1);
-                    if is_scene {
-                        return self.count_inside_scene();
-                    }
-                    if !self.skip_value() {
-                        return None;
-                    }
-                    match self.skip_ws()? {
-                        b',' => self.reader.consume(1),
-                        b'}' => return Some(0),
-                        _ => return None,
-                    }
-                }
-                _ => return None,
-            }
-        }
+        self.find_object_key(b"scene")?;
+        self.find_object_key(b"elements")?;
+        self.count_array()
     }
 
-    fn count_inside_scene(&mut self) -> Option<usize> {
+    fn find_object_key(&mut self, target: &[u8]) -> Option<()> {
         if self.skip_ws()? != b'{' {
             return None;
         }
-        self.reader.consume(1);
-
+        self.0.consume(1);
         loop {
             match self.skip_ws()? {
-                b'}' => return Some(0),
+                b'}' => return None,
                 b'"' => {
-                    let is_elements = self.read_key_matches(b"elements")?;
+                    let matched = self.key_matches(target)?;
                     if self.skip_ws()? != b':' {
                         return None;
                     }
-                    self.reader.consume(1);
-                    if is_elements {
-                        return self.count_array();
+                    self.0.consume(1);
+                    if matched {
+                        return Some(());
                     }
                     if !self.skip_value() {
                         return None;
                     }
                     match self.skip_ws()? {
-                        b',' => self.reader.consume(1),
-                        b'}' => return Some(0),
+                        b',' => self.0.consume(1),
+                        b'}' => return None,
                         _ => return None,
                     }
                 }
@@ -218,13 +87,11 @@ impl<R: BufRead> SkeaElementCounter<R> {
         if self.skip_ws()? != b'[' {
             return None;
         }
-        self.reader.consume(1);
-
+        self.0.consume(1);
         if self.skip_ws()? == b']' {
-            self.reader.consume(1);
+            self.0.consume(1);
             return Some(0);
         }
-
         let mut count = 0usize;
         loop {
             if !self.skip_value() {
@@ -232,9 +99,9 @@ impl<R: BufRead> SkeaElementCounter<R> {
             }
             count += 1;
             match self.skip_ws()? {
-                b',' => self.reader.consume(1),
+                b',' => self.0.consume(1),
                 b']' => {
-                    self.reader.consume(1);
+                    self.0.consume(1);
                     return Some(count);
                 }
                 _ => return None,
@@ -243,145 +110,125 @@ impl<R: BufRead> SkeaElementCounter<R> {
     }
 
     fn next_byte(&mut self) -> Option<u8> {
-        let buf = self.reader.fill_buf().ok()?;
-        let byte = *buf.first()?;
-        self.reader.consume(1);
+        let byte = *self.0.fill_buf().ok()?.first()?;
+        self.0.consume(1);
         Some(byte)
     }
 
     fn skip_ws(&mut self) -> Option<u8> {
         loop {
-            let buf = self.reader.fill_buf().ok()?;
+            let buf = self.0.fill_buf().ok()?;
             if buf.is_empty() {
                 return None;
             }
-            if let Some(idx) = buf
+            if let Some(i) = buf
                 .iter()
                 .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
             {
-                let byte = buf[idx];
-                if idx > 0 {
-                    self.reader.consume(idx);
-                }
-                return Some(byte);
+                let b = buf[i];
+                self.0.consume(i);
+                return Some(b);
             }
             let len = buf.len();
-            self.reader.consume(len);
+            self.0.consume(len);
         }
     }
 
-    fn read_key_matches(&mut self, target: &[u8]) -> Option<bool> {
+    fn key_matches(&mut self, target: &[u8]) -> Option<bool> {
         if self.next_byte()? != b'"' {
             return None;
         }
-        let mut matched = true;
-        let mut pos = 0usize;
+        let (mut ok, mut pos) = (true, 0usize);
         loop {
             match self.next_byte()? {
-                b'"' => return Some(matched && pos == target.len()),
+                b'"' => return Some(ok && pos == target.len()),
                 b'\\' => {
-                    let _ = self.next_byte()?;
-                    matched = false;
+                    self.next_byte()?;
+                    ok = false;
                 }
                 b => {
-                    if matched && pos < target.len() && target[pos] == b {
-                        pos += 1;
-                    } else {
-                        matched = false;
-                    }
+                    ok = ok && target.get(pos) == Some(&b);
+                    pos += 1;
                 }
             }
         }
     }
 
-    /// Skip the remainder of a JSON string after its opening `"` has been consumed.
     fn skip_string(&mut self) -> bool {
         let mut escaped = false;
         loop {
-            let (found_end, consume_len) = {
-                let buf = match self.reader.fill_buf() {
-                    Ok(b) if !b.is_empty() => b,
-                    _ => return false,
+            let (done, n) = {
+                let Ok(buf) = self.0.fill_buf() else {
+                    return false;
                 };
+                if buf.is_empty() {
+                    return false;
+                }
                 let mut i = usize::from(escaped);
                 escaped = false;
-                let mut found = false;
-                while i < buf.len() {
-                    if let Some(rel) = buf[i..].iter().position(|&b| b == b'"' || b == b'\\') {
-                        let pos = i + rel;
-                        if buf[pos] == b'"' {
-                            i = pos + 1;
-                            found = true;
-                            break;
-                        }
-                        if pos + 1 < buf.len() {
-                            i = pos + 2;
-                        } else {
-                            escaped = true;
-                            i = buf.len();
-                        }
+                let mut done = false;
+                while let Some(rel) = buf[i..].iter().position(|&b| b == b'"' || b == b'\\') {
+                    let pos = i + rel;
+                    if buf[pos] == b'"' {
+                        i = pos + 1;
+                        done = true;
+                        break;
+                    }
+                    if pos + 1 < buf.len() {
+                        i = pos + 2;
                     } else {
+                        escaped = true;
                         i = buf.len();
+                        break;
                     }
                 }
-                (found, i)
+                if !done && !escaped {
+                    i = buf.len();
+                }
+                (done, i)
             };
-            self.reader.consume(consume_len);
-            if found_end {
+            self.0.consume(n);
+            if done {
                 return true;
             }
         }
     }
 
-    fn skip_container(&mut self, close_byte: u8) -> bool {
+    fn skip_container(&mut self, close: u8) -> bool {
         let mut stack = [0u8; 64];
-        stack[0] = close_byte;
-        let mut depth: usize = 1;
-        let mut overflow: Vec<u8> = Vec::new();
-
+        stack[0] = close;
+        let mut depth = 1usize;
+        let mut overflow = Vec::new();
         while depth > 0 {
-            let (hit_string, failed, consume_len) = {
-                let buf = match self.reader.fill_buf() {
-                    Ok(b) if !b.is_empty() => b,
-                    _ => return false,
+            let (hit_str, failed, n) = {
+                let Ok(buf) = self.0.fill_buf() else {
+                    return false;
                 };
-                let mut i = 0;
-                let mut hit_string = false;
-                let mut failed = false;
-                while i < buf.len() {
-                    let Some(rel) = buf[i..]
-                        .iter()
-                        .position(|&b| matches!(b, b'"' | b'{' | b'[' | b'}' | b']'))
-                    else {
-                        i = buf.len();
-                        break;
-                    };
+                if buf.is_empty() {
+                    return false;
+                }
+                let (mut i, mut hit_str, mut failed) = (0, false, false);
+                while let Some(rel) = buf[i..]
+                    .iter()
+                    .position(|&b| matches!(b, b'"' | b'{' | b'[' | b'}' | b']'))
+                {
                     let pos = i + rel;
+                    i = pos + 1;
                     match buf[pos] {
                         b'"' => {
-                            i = pos + 1;
-                            hit_string = true;
+                            hit_str = true;
                             break;
                         }
-                        b'{' => {
+                        b @ (b'{' | b'[') => {
+                            let c = if b == b'{' { b'}' } else { b']' };
                             if depth < stack.len() {
-                                stack[depth] = b'}';
+                                stack[depth] = c;
                             } else {
-                                overflow.push(b'}');
+                                overflow.push(c);
                             }
                             depth += 1;
-                            i = pos + 1;
                         }
-                        b'[' => {
-                            if depth < stack.len() {
-                                stack[depth] = b']';
-                            } else {
-                                overflow.push(b']');
-                            }
-                            depth += 1;
-                            i = pos + 1;
-                        }
-                        b @ (b'}' | b']') => {
+                        b => {
                             let expected = if depth <= stack.len() {
                                 stack[depth - 1]
                             } else {
@@ -392,79 +239,62 @@ impl<R: BufRead> SkeaElementCounter<R> {
                                 break;
                             }
                             depth -= 1;
-                            i = pos + 1;
                             if depth == 0 {
                                 break;
                             }
                         }
-                        _ => unreachable!(),
                     }
                 }
-                (hit_string, failed, i)
+                if !hit_str && !failed && depth > 0 {
+                    i = buf.len();
+                }
+                (hit_str, failed, i)
             };
-            self.reader.consume(consume_len);
-            if failed {
-                return false;
-            }
-            if hit_string && !self.skip_string() {
+            self.0.consume(n);
+            if failed || (hit_str && !self.skip_string()) {
                 return false;
             }
         }
         true
     }
 
-    fn skip_primitive(&mut self) -> bool {
-        loop {
-            let buf = match self.reader.fill_buf() {
-                Ok(b) if !b.is_empty() => b,
-                Ok(_) => return true,
-                Err(_) => return false,
-            };
-            if let Some(pos) = buf.iter().position(|b| {
-                matches!(
-                    b,
-                    b' ' | b'\t' | b'\r' | b'\n' | b',' | b']' | b'}' | b':'
-                )
-            }) {
-                self.reader.consume(pos);
-                return true;
-            }
-            let len = buf.len();
-            self.reader.consume(len);
-        }
-    }
-
     fn skip_value(&mut self) -> bool {
-        let Some(first) = self.skip_ws() else {
-            return false;
-        };
-        match first {
-            b'"' => {
-                self.reader.consume(1);
+        match self.skip_ws() {
+            Some(b'"') => {
+                self.0.consume(1);
                 self.skip_string()
             }
-            b'{' => {
-                self.reader.consume(1);
-                self.skip_container(b'}')
+            Some(b @ (b'{' | b'[')) => {
+                self.0.consume(1);
+                self.skip_container(if b == b'{' { b'}' } else { b']' })
             }
-            b'[' => {
-                self.reader.consume(1);
-                self.skip_container(b']')
-            }
-            b't' | b'f' | b'n' | b'-' | b'0'..=b'9' => self.skip_primitive(),
+            Some(b't' | b'f' | b'n' | b'-' | b'0'..=b'9') => loop {
+                let Ok(buf) = self.0.fill_buf() else {
+                    return false;
+                };
+                if buf.is_empty() {
+                    return true;
+                }
+                if let Some(pos) = buf.iter().position(|b| {
+                    matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b']' | b'}' | b':')
+                }) {
+                    self.0.consume(pos);
+                    return true;
+                }
+                let len = buf.len();
+                self.0.consume(len);
+            },
             _ => false,
         }
     }
 }
 
-/// Stream-count elements in a `.skea` file without allocating element payloads
-/// (such as embedded base64 images or freehand point arrays).
+/// Stream-count elements in a `.skea` file without allocating element payloads.
 fn count_skea_elements(path: &Path) -> usize {
-    let Ok(file) = fs::File::open(path) else {
-        return 0;
-    };
-    let reader = BufReader::with_capacity(64 * 1024, file);
-    SkeaElementCounter::new(reader).count().unwrap_or(0)
+    fs::File::open(path)
+        .ok()
+        .and_then(|f| SkeaElementCounter::new(BufReader::with_capacity(64 * 1024, f)).count())
+        .unwrap_or(0)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -734,25 +564,6 @@ fn restore_canvas_meta_in_store(
     }
 }
 
-fn stat_canvas_candidate(path: PathBuf) -> Option<CanvasCandidate> {
-    let meta = fs::metadata(&path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let size_bytes = meta.len();
-    let modified_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    Some(CanvasCandidate {
-        path,
-        size_bytes,
-        modified_ms,
-    })
-}
-
 fn list_canvases_in_dir(
     folder: &Path,
     cache: &ElementCountCache,
@@ -764,75 +575,29 @@ fn list_canvases_in_dir(
         .filter(|path| has_extension(path, "skea"))
         .collect();
 
-    let candidates: Vec<CanvasCandidate> = if skea_paths.len() >= 8 {
-        skea_paths
-            .into_par_iter()
-            .filter_map(stat_canvas_candidate)
-            .collect()
+    let stat_pair = |path: PathBuf| file_stat(&path).ok().map(|stat| (path, stat));
+    let candidates: Vec<(PathBuf, FileStat)> = if skea_paths.len() >= 8 {
+        skea_paths.into_par_iter().filter_map(stat_pair).collect()
     } else {
-        skea_paths
-            .into_iter()
-            .filter_map(stat_canvas_candidate)
-            .collect()
+        skea_paths.into_iter().filter_map(stat_pair).collect()
     };
 
-    // Single lock acquisition for all cache lookups.
-    let mut counts = cache.lookup_batch(&candidates);
-    let misses: Vec<usize> = counts
-        .iter()
-        .enumerate()
-        .filter_map(|(i, cached)| cached.is_none().then_some(i))
-        .collect();
-
-    if !misses.is_empty() {
-        // Count cache misses in parallel across CPU cores with zero lock contention.
-        let computed: Vec<(usize, usize)> = if misses.len() >= 2 {
-            misses
-                .par_iter()
-                .map(|&idx| (idx, count_skea_elements(&candidates[idx].path)))
-                .collect()
-        } else {
-            misses
-                .iter()
-                .map(|&idx| (idx, count_skea_elements(&candidates[idx].path)))
-                .collect()
-        };
-
-        // Single lock acquisition to record all newly counted files.
-        cache.insert_batch(computed.iter().map(|&(idx, element_count)| {
-            let c = &candidates[idx];
-            (
-                c.path.clone(),
-                CachedElementCount {
-                    modified_ms: c.modified_ms,
-                    size_bytes: c.size_bytes,
-                    element_count,
-                },
-            )
-        }));
-
-        for (idx, element_count) in computed {
-            counts[idx] = Some(element_count);
-        }
-    }
+    let Ok(counts) = cache
+        .get_or_compute_batch(&candidates, |p| Ok::<_, std::convert::Infallible>(count_skea_elements(p)));
 
     let mut items: Vec<CanvasFileEntry> = candidates
         .into_iter()
         .zip(counts)
-        .map(|(c, count)| {
-            let name = c
-                .path
+        .map(|((path, stat), element_count)| CanvasFileEntry {
+            name: path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("untitled")
-                .to_string();
-            CanvasFileEntry {
-                path: c.path.to_string_lossy().to_string(),
-                name,
-                size_bytes: c.size_bytes,
-                modified_ms: c.modified_ms,
-                element_count: count.unwrap_or(0),
-            }
+                .to_string(),
+            path: path.to_string_lossy().to_string(),
+            size_bytes: stat.size_bytes,
+            modified_ms: stat.modified_ms,
+            element_count,
         })
         .collect();
 
@@ -1138,7 +903,7 @@ mod tests {
         let link = list_dir.join("linked.skea");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        let entries = list_canvases_in_dir(&list_dir, &ElementCountCache::default()).unwrap();
+        let entries = list_canvases_in_dir(&list_dir, &ElementCountCache::new(64)).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "linked");
         assert_eq!(entries[0].size_bytes, payload.len() as u64);
@@ -1293,39 +1058,39 @@ mod tests {
     fn element_count_cache_reuses_unchanged_entries_and_invalidates_on_change() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let cache = ElementCountCache::default();
+        let cache = ElementCountCache::new(MAX_ELEMENT_COUNT_CACHE_ENTRIES);
         let calls = AtomicUsize::new(0);
-        let path = Path::new("/tmp/board.skea");
+        let path = PathBuf::from("/tmp/board.skea");
+        let get = |modified_ms, size_bytes, val| {
+            let Ok(v) = cache.get_or_compute_batch(
+                &[(
+                    path.clone(),
+                    FileStat {
+                        modified_ms,
+                        size_bytes,
+                    },
+                )],
+                |_| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, std::convert::Infallible>(val)
+                },
+            );
+            v[0]
+        };
 
-        let count1 = cache.get_or_count(path, 1_000, 256, |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            3
-        });
-        assert_eq!(count1, 3);
+        assert_eq!(get(1_000, 256, 3), 3);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Same (path, modified_ms, size_bytes) returns cached value without re-reading.
-        let count2 = cache.get_or_count(path, 1_000, 256, |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            99
-        });
-        assert_eq!(count2, 3);
+        assert_eq!(get(1_000, 256, 99), 3);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Changed modified_ms triggers recount.
-        let count3 = cache.get_or_count(path, 2_000, 256, |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            5
-        });
-        assert_eq!(count3, 5);
+        assert_eq!(get(2_000, 256, 5), 5);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         // Changed size_bytes triggers recount.
-        let count4 = cache.get_or_count(path, 2_000, 512, |_| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            7
-        });
-        assert_eq!(count4, 7);
+        assert_eq!(get(2_000, 512, 7), 7);
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
         // End-to-end directory scan populates and updates via file size change.
@@ -1339,7 +1104,7 @@ mod tests {
         )
         .unwrap();
 
-        let dir_cache = ElementCountCache::default();
+        let dir_cache = ElementCountCache::new(MAX_ELEMENT_COUNT_CACHE_ENTRIES);
         let first = list_canvases_in_dir(&dir, &dir_cache).unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].element_count, 1);
@@ -1385,7 +1150,7 @@ mod tests {
         }
 
         let t0 = std::time::Instant::now();
-        let entries = list_canvases_in_dir(&dir, &ElementCountCache::default()).unwrap();
+        let entries = list_canvases_in_dir(&dir, &ElementCountCache::new(MAX_ELEMENT_COUNT_CACHE_ENTRIES)).unwrap();
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         assert_eq!(entries.len(), 120);
         assert!(entries.iter().all(|e| e.element_count == 41));

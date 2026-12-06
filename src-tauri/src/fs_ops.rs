@@ -1,8 +1,118 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+
+use rayon::prelude::*;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStat {
+    pub modified_ms: u64,
+    pub size_bytes: u64,
+}
+
+pub fn file_stat(path: &Path) -> Result<FileStat, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("failed to read metadata: {e}"))?;
+    if !meta.is_file() {
+        return Err("path is not a file".into());
+    }
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Ok(FileStat {
+        modified_ms,
+        size_bytes: meta.len(),
+    })
+}
+
+/// Thread-safe `(mtime_ms, size_bytes)` cache supporting single-lock batch lookups,
+/// parallel `rayon` miss computation, and bounded entry eviction.
+pub struct FileStatCache<V> {
+    max_entries: usize,
+    entries: Mutex<HashMap<PathBuf, (FileStat, V)>>,
+}
+
+impl<V> FileStatCache<V> {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn remove(&self, path: &Path) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(path);
+    }
+
+    pub fn get_or_compute_batch<E, F>(
+        &self,
+        items: &[(PathBuf, FileStat)],
+        compute: F,
+    ) -> Result<Vec<V>, E>
+    where
+        V: Clone + Send,
+        E: Send,
+        F: Fn(&Path) -> Result<V, E> + Sync,
+    {
+        let mut out: Vec<Option<V>> = {
+            let guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+            items
+                .iter()
+                .map(|(path, stat)| {
+                    (stat.modified_ms != 0)
+                        .then(|| guard.get(path))
+                        .flatten()
+                        .filter(|(cached, _)| cached == stat)
+                        .map(|(_, val)| val.clone())
+                })
+                .collect()
+        };
+
+        let misses: Vec<usize> = out
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| slot.is_none().then_some(i))
+            .collect();
+
+        if !misses.is_empty() {
+            let computed: Vec<(usize, V)> = if misses.len() >= 2 {
+                misses
+                    .par_iter()
+                    .map(|&i| Ok((i, compute(&items[i].0)?)))
+                    .collect::<Result<Vec<_>, E>>()?
+            } else {
+                misses
+                    .iter()
+                    .map(|&i| Ok((i, compute(&items[i].0)?)))
+                    .collect::<Result<Vec<_>, E>>()?
+            };
+
+            let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+            for (i, val) in computed {
+                let (path, stat) = &items[i];
+                if stat.modified_ms != 0 {
+                    if guard.len() >= self.max_entries && !guard.contains_key(path) {
+                        guard.clear();
+                    }
+                    guard.insert(path.clone(), (*stat, val.clone()));
+                }
+                out[i] = Some(val);
+            }
+        }
+
+        Ok(out.into_iter().map(Option::unwrap).collect())
+    }
+}
 
 /// Image formats the editor can embed, with the MIME type used in their data URL.
 const IMAGE_MIME_TYPES: &[(&str, &str)] = &[

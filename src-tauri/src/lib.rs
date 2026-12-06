@@ -1,11 +1,8 @@
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::sync::OnceLock;
 
-use rayon::prelude::*;
 use tauri::{Emitter, Manager};
 
 mod catalogue;
@@ -88,101 +85,21 @@ fn startup_file() -> Option<String> {
     find_skea_arg(args.iter().map(String::as_str), cwd.as_deref())
 }
 
-#[derive(Clone, Debug)]
-struct CachedFontData {
-    modified_ms: u64,
-    size_bytes: u64,
-    base64: String,
-}
+static FONT_DATA_CACHE: OnceLock<fs_ops::FileStatCache<String>> = OnceLock::new();
 
-#[derive(Default)]
-struct FontDataCache {
-    entries: Mutex<HashMap<PathBuf, CachedFontData>>,
-}
-
-impl FontDataCache {
-    fn load_many(&self, paths: &[PathBuf]) -> Result<Vec<String>, String> {
-        use base64::Engine;
-
-        let stats: Vec<(u64, u64)> = paths
-            .iter()
-            .map(|path| {
-                let meta = fs::metadata(path).map_err(|e| format!("failed to read font: {e}"))?;
-                let modified_ms = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                Ok((modified_ms, meta.len()))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-
-        let mut results: Vec<Option<String>> = {
-            let guard = self
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            paths
-                .iter()
-                .zip(stats.iter())
-                .map(|(path, &(modified_ms, size_bytes))| {
-                    (modified_ms != 0)
-                        .then(|| guard.get(path))
-                        .flatten()
-                        .filter(|e| e.modified_ms == modified_ms && e.size_bytes == size_bytes)
-                        .map(|e| e.base64.clone())
-                })
-                .collect()
-        };
-
-        let misses: Vec<usize> = results
-            .iter()
-            .enumerate()
-            .filter_map(|(i, slot)| slot.is_none().then_some(i))
-            .collect();
-
-        if !misses.is_empty() {
-            let encoded: Vec<(usize, String)> = misses
-                .par_iter()
-                .map(|&idx| {
-                    let bytes =
-                        fs::read(&paths[idx]).map_err(|e| format!("failed to read font: {e}"))?;
-                    Ok((
-                        idx,
-                        base64::engine::general_purpose::STANDARD.encode(bytes),
-                    ))
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-
-            let mut guard = self
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for (idx, b64) in encoded {
-                let (modified_ms, size_bytes) = stats[idx];
-                if modified_ms != 0 {
-                    guard.insert(
-                        paths[idx].clone(),
-                        CachedFontData {
-                            modified_ms,
-                            size_bytes,
-                            base64: b64.clone(),
-                        },
-                    );
-                }
-                results[idx] = Some(b64);
-            }
-        }
-
-        Ok(results.into_iter().map(Option::unwrap).collect())
-    }
-}
-
-static FONT_DATA_CACHE: OnceLock<FontDataCache> = OnceLock::new();
-
-fn font_data_cache() -> &'static FontDataCache {
-    FONT_DATA_CACHE.get_or_init(FontDataCache::default)
+fn load_font_data(
+    paths: &[PathBuf],
+    cache: &fs_ops::FileStatCache<String>,
+) -> Result<Vec<String>, String> {
+    use base64::Engine;
+    let items: Vec<(PathBuf, fs_ops::FileStat)> = paths
+        .iter()
+        .map(|p| Ok((p.clone(), fs_ops::file_stat(p)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    cache.get_or_compute_batch(&items, |path| {
+        let bytes = fs::read(path).map_err(|e| format!("failed to read font: {e}"))?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    })
 }
 
 #[tauri::command]
@@ -234,7 +151,8 @@ async fn get_font_paths(app_handle: tauri::AppHandle) -> Result<Vec<String>, Str
 async fn get_font_data(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
     fs_ops::run_blocking("font", move || {
         let paths = setup::existing_installed_font_paths(&app_handle)?;
-        font_data_cache().load_many(&paths)
+        let cache = FONT_DATA_CACHE.get_or_init(|| fs_ops::FileStatCache::new(64));
+        load_font_data(&paths, cache)
     })
     .await
 }
@@ -415,17 +333,17 @@ mod tests {
         std::fs::write(&f1, b"font-one").unwrap();
         std::fs::write(&f2, b"font-two").unwrap();
 
-        let cache = super::FontDataCache::default();
-        let first = cache.load_many(&[f1.clone(), f2.clone()]).unwrap();
+        let cache = super::fs_ops::FileStatCache::new(16);
+        let first = super::load_font_data(&[f1.clone(), f2.clone()], &cache).unwrap();
         assert_eq!(first, vec!["Zm9udC1vbmU=", "Zm9udC10d28="]);
 
         // Second read hits cache and preserves order.
-        let second = cache.load_many(&[f1.clone(), f2.clone()]).unwrap();
+        let second = super::load_font_data(&[f1.clone(), f2.clone()], &cache).unwrap();
         assert_eq!(second, first);
 
         // Changing file size invalidates only the changed file.
         std::fs::write(&f2, b"font-two-updated").unwrap();
-        let third = cache.load_many(&[f1.clone(), f2.clone()]).unwrap();
+        let third = super::load_font_data(&[f1.clone(), f2.clone()], &cache).unwrap();
         assert_eq!(third[0], "Zm9udC1vbmU=");
         assert_ne!(third[1], first[1]);
 
