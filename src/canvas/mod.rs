@@ -274,67 +274,31 @@ pub fn Canvas(
             {grid::grid_overlay(props.settings, props.hide_center, props.viewport)}
 
             {
-                #[derive(Clone, Copy, PartialEq, Eq)]
-                enum ElementEditState {
-                    Normal,
-                    HiddenText,
-                    EditingEmbedded,
-                }
-
-                let props = props.clone();
-                let editing_id = st.text_edit.editing_id;
-                let editing_embedded = st.text_edit.editing_embedded;
+                let scene = props.scene;
                 let edit_text = st.text_edit.edit_text;
                 view! {
                     <For
                         each=move || visible_ids.get()
-                        key=|(id, generation, revision, lod)| (*id, *generation, *revision, *lod)
-                        children=move |(id, _generation, _revision, lod): (ElementId, u32, u64, u8)| {
-                            let props = props.clone();
+                        key=|(id, generation, revision, flags)| (*id, *generation, *revision, *flags)
+                        children=move |(id, _generation, _revision, flags): (ElementId, u32, u64, u8)| {
+                            let (lod, edit_mode) = visible_cache::unpack_render_flags(flags);
                             let lod_zoom = crate::model::elements::LodTier::from_u8(lod).render_zoom();
-                            let edit_state = create_memo(move |_| {
-                                if editing_id.get() == Some(id) {
-                                    if editing_embedded.get() {
-                                        ElementEditState::EditingEmbedded
-                                    } else {
-                                        ElementEditState::HiddenText
-                                    }
-                                } else {
-                                    ElementEditState::Normal
-                                }
-                            });
-                            let is_embedded_edit = create_memo(move |_| {
-                                edit_state.get() == ElementEditState::EditingEmbedded
-                            });
-                            let transform = props
-                                .scene
-                                .with_untracked(|scene| {
-                                    scene.with_element(id, |_, origin| {
-                                        if origin.x == 0.0 && origin.y == 0.0 {
-                                            None
-                                        } else {
-                                            Some(format!("translate({} {})", origin.x, origin.y))
-                                        }
+                            if edit_mode == visible_cache::EDIT_MODE_EMBEDDED {
+                                let transform = scene
+                                    .with_untracked(|s| {
+                                        s.with_element(id, |_, origin| {
+                                            (origin.x != 0.0 || origin.y != 0.0)
+                                                .then(|| format!("translate({} {})", origin.x, origin.y))
+                                        })
                                     })
-                                })
-                                .flatten();
-                            view! {
-                                <g
-                                    transform=transform
-                                    pointer-events="none"
-                                    style:visibility=move || {
-                                        (edit_state.get() == ElementEditState::HiddenText)
-                                            .then_some("hidden")
-                                    }
-                                >
-                                    {move || {
-                                        let embedded = is_embedded_edit.get();
-                                        props
-                                            .scene
-                                            .with_untracked(|scene| {
-                                                scene.with_element(id, |element, _| {
-                                                    if embedded {
-                                                        let text = edit_text.get();
+                                    .flatten();
+                                return view! {
+                                    <g transform=transform pointer-events="none">
+                                        {move || {
+                                            let text = edit_text.get();
+                                            scene
+                                                .with_untracked(|s| {
+                                                    s.with_element(id, |element, _| {
                                                         if text.is_empty() {
                                                             element.render_label_mask()
                                                         } else {
@@ -348,15 +312,38 @@ pub fn Canvas(
                                                                 None => element.render_label_mask(),
                                                             }
                                                         }
-                                                    } else {
-                                                        element.render(lod_zoom)
-                                                    }
+                                                    })
                                                 })
-                                            })
-                                            .unwrap_or_else(|| ().into_view())
-                                    }}
+                                                .unwrap_or_else(|| ().into_view())
+                                        }}
+                                    </g>
+                                }
+                                .into_view();
+                            }
+
+                            // Non-edited elements render directly with zero per-element memos
+                            // or reactive closures.
+                            let (transform, inner) = scene
+                                .with_untracked(|s| {
+                                    s.with_element(id, |element, origin| {
+                                        let transform = (origin.x != 0.0 || origin.y != 0.0)
+                                            .then(|| format!("translate({} {})", origin.x, origin.y));
+                                        (transform, element.render(lod_zoom))
+                                    })
+                                })
+                                .unwrap_or_else(|| (None, ().into_view()));
+                            let visibility = (edit_mode == visible_cache::EDIT_MODE_HIDDEN_TEXT)
+                                .then_some("hidden");
+                            view! {
+                                <g
+                                    transform=transform
+                                    pointer-events="none"
+                                    style:visibility=visibility
+                                >
+                                    {inner}
                                 </g>
                             }
+                            .into_view()
                         }
                     />
                 }

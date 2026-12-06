@@ -34,10 +34,10 @@ pub(super) fn do_path_point_drag(
     // detaches as soon as it leaves the snap radius.
     let zoom = props.viewport.get_untracked().zoom.max(0.01);
     let snap = props.scene.with_untracked(|s| {
-        matches!(
-            s.element_by_id(id),
-            Some(Element::Line(_) | Element::Connector(_))
-        )
+        s.with_element(id, |el, _| {
+            matches!(el, Element::Line(_) | Element::Connector(_))
+        })
+        .unwrap_or(false)
         .then(|| s.bind_connection(target, SNAP_SCREEN_PX / zoom, Some(id)))
         .flatten()
     });
@@ -106,14 +106,15 @@ pub(super) fn do_path_midpoint_drag(
                 return;
             };
             let new_idx = i + 1;
-            let (mx, my) = props.scene.with(|s| {
-                s.element_by_id(id)
-                    .and_then(|el| {
-                        let pts = el.path_points()?;
-                        let cm = el.curve_mode();
-                        segment_midpoint(pts, cm, i)
-                    })
-                    .unwrap_or((world.x, world.y))
+            let (mx, my) = props.scene.with_untracked(|s| {
+                s.with_element(id, |el, origin| {
+                    let pts = el.path_points()?;
+                    let cm = el.curve_mode();
+                    let (lx, ly) = segment_midpoint(pts, cm, i)?;
+                    Some((lx + origin.x, ly + origin.y))
+                })
+                .flatten()
+                .unwrap_or((world.x, world.y))
             });
             (props.push_snapshot)();
             props.scene.update(|s| {
@@ -196,24 +197,22 @@ pub(super) fn finish_path_point_drag(st: &mut CanvasState, props: &mut CanvasInp
     let Some(&id) = st.selected_ids.get().first() else {
         return;
     };
-    let editable = props.scene.with(|s| {
-        s.element_by_id(id)
-            .map(|el| el.editable_midpoints())
-            .unwrap_or(false)
-    });
-    if !editable {
-        return;
-    }
     let merged = props
         .scene
-        .with(|s| {
-            let el = s.element_by_id(id)?;
-            let pts = el.path_points()?;
-            if idx == 0 || idx + 1 >= pts.len() {
-                return Some(false);
-            }
-            let d = Point::dist_to_segment(pts[idx], pts[idx - 1], pts[idx + 1]);
-            Some(d < PATH_MERGE_DIST)
+        .with_untracked(|s| {
+            s.with_element(id, |el, _| {
+                if !el.editable_midpoints() {
+                    return false;
+                }
+                let Some(pts) = el.path_points() else {
+                    return false;
+                };
+                if idx == 0 || idx + 1 >= pts.len() {
+                    return false;
+                }
+                Point::dist_sq_to_segment(pts[idx], pts[idx - 1], pts[idx + 1])
+                    < PATH_MERGE_DIST * PATH_MERGE_DIST
+            })
         })
         .unwrap_or(false);
 

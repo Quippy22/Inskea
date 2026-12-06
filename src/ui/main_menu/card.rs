@@ -4,13 +4,24 @@ use super::context::MainMenuContext;
 use super::data::{format_file_size, format_relative_time, CardContextMenu};
 use crate::ui::icon;
 use leptos::*;
+use std::rc::Rc;
 use wasm_bindgen::JsCast;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 enum ThumbState {
-    Ready(String),
+    Ready(Rc<str>),
     Empty,
     Loading,
+}
+
+impl PartialEq for ThumbState {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ready(a), Self::Ready(b)) => Rc::ptr_eq(a, b) || a == b,
+            (Self::Empty, Self::Empty) | (Self::Loading, Self::Loading) => true,
+            _ => false,
+        }
+    }
 }
 
 #[component]
@@ -155,7 +166,7 @@ pub(super) fn CanvasCard(
                 {move || match thumb_state.get() {
                     ThumbState::Ready(url) => view! {
                         <img
-                            src=url
+                            src=url.as_ref().to_owned()
                             alt=""
                             class="w-full h-full object-contain"
                             draggable="false"

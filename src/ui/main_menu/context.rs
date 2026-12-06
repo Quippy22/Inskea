@@ -21,14 +21,18 @@ static NEXT_UNDO_ID: AtomicU64 = AtomicU64::new(1);
 
 const THUMB_MAX_W: u32 = 480;
 const THUMB_MAX_H: u32 = 300;
+const THUMB_CACHE_MAX_ENTRIES: usize = 64;
+const THUMB_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const COVER_CACHE_MAX_ENTRIES: usize = 32;
+const COVER_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
 
 thread_local! {
-    /// Cached reduced-resolution PNG data URLs keyed by `(path, modified_ms, theme_attr)`.
-    static THUMB_CACHE: std::cell::RefCell<HashMap<(String, u64, &'static str), String>> =
-        std::cell::RefCell::new(HashMap::new());
-    /// Cached custom cover image data URLs keyed by `(canvas_path, image_path)`.
-    static COVER_CACHE: std::cell::RefCell<HashMap<(String, String), String>> =
-        std::cell::RefCell::new(HashMap::new());
+    /// Bounded cache of reduced-resolution PNG data URLs keyed by `(path, modified_ms, theme_attr)`.
+    static THUMB_CACHE: std::cell::RefCell<crate::util::BoundedCache<(String, u64, &'static str), Rc<str>>> =
+        std::cell::RefCell::new(crate::util::BoundedCache::new(THUMB_CACHE_MAX_ENTRIES, THUMB_CACHE_MAX_BYTES));
+    /// Bounded cache of custom cover image data URLs keyed by `(canvas_path, image_path)`.
+    static COVER_CACHE: std::cell::RefCell<crate::util::BoundedCache<(String, String), Rc<str>>> =
+        std::cell::RefCell::new(crate::util::BoundedCache::new(COVER_CACHE_MAX_ENTRIES, COVER_CACHE_MAX_BYTES));
 }
 
 fn evict_cover_cache(canvas_path: &str) {
@@ -59,7 +63,7 @@ pub struct MainMenuContext {
     pub theme_open: RwSignal<bool>,
     pub shortcuts_open: RwSignal<bool>,
     pub whats_new_open: RwSignal<bool>,
-    pub thumbnails: RwSignal<HashMap<String, String>>,
+    pub thumbnails: RwSignal<HashMap<String, Rc<str>>>,
     pub failed_thumbs: RwSignal<HashSet<String>>,
     refresh_gen: RwSignal<u64>,
     pub(super) menu: RwSignal<Option<CardContextMenu>>,
@@ -303,10 +307,12 @@ impl MainMenuContext {
                         continue;
                     }
                     if let Ok(data_url) = tauri_bridge::read_image_data(&custom_path).await {
+                        let shared: Rc<str> = Rc::from(data_url);
+                        let bytes = shared.len();
                         COVER_CACHE.with(|c| {
-                            c.borrow_mut().insert(cover_key, data_url.clone());
+                            c.borrow_mut().insert(cover_key, Rc::clone(&shared), bytes);
                         });
-                        initial.insert(card.path.clone(), data_url);
+                        initial.insert(card.path.clone(), shared);
                         continue;
                     }
                 }
@@ -357,12 +363,14 @@ impl MainMenuContext {
                     return;
                 }
                 if let Some(data_url) = rendered {
+                    let shared: Rc<str> = Rc::from(data_url);
+                    let bytes = shared.len();
                     let cache_key = (card.path.clone(), card.modified_ms, theme.attr());
                     THUMB_CACHE.with(|c| {
-                        c.borrow_mut().insert(cache_key, data_url.clone());
+                        c.borrow_mut().insert(cache_key, Rc::clone(&shared), bytes);
                     });
                     thumbnails.update(|map| {
-                        map.insert(card.path.clone(), data_url);
+                        map.insert(card.path.clone(), shared);
                     });
                 } else {
                     failed_thumbs.update(|set| {
@@ -487,12 +495,17 @@ impl MainMenuContext {
                 Ok(_) => {
                     evict_cover_cache(&canvas_path);
                     if let Ok(data_url) = tauri_bridge::read_image_data(&img_path).await {
+                        let shared: Rc<str> = Rc::from(data_url);
+                        let bytes = shared.len();
                         COVER_CACHE.with(|c| {
-                            c.borrow_mut()
-                                .insert((canvas_path.clone(), img_path.clone()), data_url.clone());
+                            c.borrow_mut().insert(
+                                (canvas_path.clone(), img_path.clone()),
+                                Rc::clone(&shared),
+                                bytes,
+                            );
                         });
                         ctx.thumbnails.update(|map| {
-                            map.insert(canvas_path.clone(), data_url);
+                            map.insert(canvas_path.clone(), shared);
                         });
                     }
                     ctx.entries.update(|list| {

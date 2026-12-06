@@ -334,10 +334,7 @@ pub(super) fn detect_hovered_handle(
                 .flatten();
         }
 
-        let els = s.elements_for_ids(&ids);
-        selection_bounds(&ids, &els).and_then(|b| {
-            let padded = b.padded(selection_padding(&ids, &els, wpx));
-            bbox_handle_at(padded, world, wpx)
-        })
+        crate::canvas::selection::utils::selection_padded_bounds_in_scene(s, &ids, wpx)
+            .and_then(|padded| bbox_handle_at(padded, world, wpx))
     })
 }

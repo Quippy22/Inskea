@@ -1,6 +1,6 @@
 use crate::canvas::combined_bounds;
 use crate::model::interaction::{layout_bounds, visual_bounds, visual_envelope};
-use crate::model::{Element, ElementId, Point, Rect};
+use crate::model::{Element, ElementId, Point, Rect, Scene};
 
 /// Screen-pixel sizes of the selection affordances. Geometry and hit areas in
 /// world units are derived by multiplying these by `Viewport::world_per_px`.
@@ -47,6 +47,29 @@ pub fn selection_bounds(ids: &[ElementId], els: &[Element]) -> Option<Rect> {
             .map(visual_envelope)
             .reduce(|left, right| left.union(&right))
     }
+}
+
+/// Compute multi-element selection bounds and stroke padding directly from
+/// chunk-stored scene references without cloning any element payloads.
+pub fn selection_padded_bounds_in_scene(
+    scene: &Scene,
+    ids: &[ElementId],
+    wpx: f64,
+) -> Option<Rect> {
+    let mut bounds: Option<Rect> = None;
+    let mut max_stroke = 0.0_f64;
+    for &id in ids {
+        scene.with_element(id, |el, origin| {
+            let env = visual_envelope(el);
+            let world_env = Rect::new(env.x + origin.x, env.y + origin.y, env.w, env.h);
+            bounds = Some(match bounds {
+                Some(acc) => acc.union(&world_env),
+                None => world_env,
+            });
+            max_stroke = max_stroke.max(stroke_radius(el));
+        });
+    }
+    bounds.map(|b| b.padded(SELECT_PADDING_PX * wpx + max_stroke))
 }
 
 pub fn handle_positions(bx: f64, by: f64, bw: f64, bh: f64, rotate_offset: f64) -> [Point; 10] {
