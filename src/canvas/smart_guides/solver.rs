@@ -68,22 +68,16 @@ pub fn resolve_move(
     let tolerances = Tolerances::for_zoom(zoom);
     let reach_sq = tolerances.reach * tolerances.reach;
     let mut all: Vec<&GuideBox> = Vec::with_capacity(others.len().min(64));
-    let mut near: Vec<(f64, ScanBox)> =
-        Vec::with_capacity(GUIDE_MAX_PAIR_TARGETS.min(others.len()));
+    let mut near: Vec<(f64, usize)> = Vec::with_capacity(GUIDE_MAX_PAIR_TARGETS.min(others.len()));
     for other in others {
         if !intersects(other.bounds, visible) {
             continue;
         }
+        let all_idx = all.len();
         all.push(other);
         let dist_sq = rect_distance_sq(proposed, other.bounds);
         if dist_sq <= reach_sq {
-            near.push((
-                dist_sq,
-                ScanBox {
-                    id: other.id,
-                    bounds: other.bounds,
-                },
-            ));
+            near.push((dist_sq, all_idx));
         }
     }
     if all.is_empty() {
@@ -97,10 +91,31 @@ pub fn resolve_move(
         near.select_nth_unstable_by(GUIDE_MAX_PAIR_TARGETS, |a, b| a.0.total_cmp(&b.0));
         near.truncate(GUIDE_MAX_PAIR_TARGETS);
     }
-    let near_boxes: Vec<ScanBox> = near.into_iter().map(|(_, b)| b).collect();
+    let near_boxes: Vec<ScanBox> = near
+        .into_iter()
+        .map(|(_, idx)| {
+            let b = all[idx];
+            ScanBox {
+                id: b.id,
+                bounds: b.bounds,
+            }
+        })
+        .collect();
 
-    let vertical = AxisScan::new(GuideAxis::Vertical, &near_boxes, tolerances.lane);
-    let horizontal = AxisScan::new(GuideAxis::Horizontal, &near_boxes, tolerances.lane);
+    let vertical = AxisScan::for_move(
+        GuideAxis::Vertical,
+        &near_boxes,
+        tolerances.lane,
+        proposed,
+        tolerances.release,
+    );
+    let horizontal = AxisScan::for_move(
+        GuideAxis::Horizontal,
+        &near_boxes,
+        tolerances.lane,
+        proposed,
+        tolerances.release,
+    );
     let vertical_choice = vertical.candidate(proposed, &all, previous, &tolerances);
     let horizontal_choice = horizontal.candidate(proposed, &all, previous, &tolerances);
 

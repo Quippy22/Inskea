@@ -21,9 +21,31 @@ pub(super) struct AxisScan {
 }
 
 impl AxisScan {
+    #[cfg(test)]
     pub(super) fn new(axis: GuideAxis, near: &[ScanBox], lane: f64) -> Self {
         let ordered = sorted_along(near, axis);
-        let pairs = inline_pair_indices(&ordered, axis, lane);
+        let pairs = inline_pair_indices(&ordered, axis, lane, None);
+        Self {
+            axis,
+            ordered,
+            pairs,
+        }
+    }
+
+    pub(super) fn for_move(
+        axis: GuideAxis,
+        near: &[ScanBox],
+        lane: f64,
+        proposed: Rect,
+        release: f64,
+    ) -> Self {
+        let ordered = sorted_along(near, axis);
+        let pairs = inline_pair_indices(
+            &ordered,
+            axis,
+            lane,
+            Some((proposed, lane + release + super::EPSILON)),
+        );
         Self {
             axis,
             ordered,
@@ -72,10 +94,23 @@ impl AxisScan {
             None
         };
 
+        let moving_values = features(moving, self.axis);
+        let moving_min = moving_values[0] - tolerances.release;
+        let moving_max = moving_values[2] + tolerances.release;
         for target in targets {
-            if let Some(candidate) =
-                alignment_candidate(moving, target, self.axis, tolerances.release)
-            {
+            let ts = along_start(target.bounds, self.axis);
+            let te = along_end(target.bounds, self.axis);
+            if te < moving_min || ts > moving_max {
+                continue;
+            }
+            if let Some(candidate) = alignment_candidate(
+                moving_values,
+                target.id,
+                ts,
+                te,
+                self.axis,
+                tolerances.release,
+            ) {
                 if let Some(hit) = consider(candidate) {
                     return Some(hit);
                 }
@@ -119,13 +154,14 @@ fn per_target_order(a: &GuideCandidate, b: &GuideCandidate) -> std::cmp::Orderin
 }
 
 fn alignment_candidate(
-    moving: Rect,
-    target: &GuideBox,
+    moving_values: [f64; 3],
+    target_id: crate::model::ElementId,
+    target_start: f64,
+    target_end: f64,
     axis: GuideAxis,
     tolerance: f64,
 ) -> Option<GuideCandidate> {
-    let moving_values = features(moving, axis);
-    let target_values = features(target.bounds, axis);
+    let target_values = [target_start, (target_start + target_end) / 2.0, target_end];
     let mut best: Option<GuideCandidate> = None;
 
     for (moving_feature, moving_value) in FEATURES.into_iter().zip(moving_values) {
@@ -140,7 +176,7 @@ fn alignment_candidate(
                     kind: GuideKind::Alignment,
                     moving_feature,
                     target_feature,
-                    target_a: target.id,
+                    target_a: target_id,
                     target_b: 0,
                 },
                 snap_delta,

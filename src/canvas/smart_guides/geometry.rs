@@ -270,13 +270,50 @@ pub(super) fn ordered_pair(left: ScanBox, right: ScanBox, axis: GuideAxis) -> (S
 
 /// Indices `(i, j)` into `ordered` (already sorted by `along_start` on `axis`)
 /// for every inline pair with a positive gap whose perpendicular extents share
-/// a lane. Storing `(u16, u16)` uses 4 bytes per pair instead of 224 bytes.
+/// a lane. When `moving_band` is `Some((proposed, band_pad))`, pairs where
+/// neither box is within `band_pad` of `proposed` perpendicularly are skipped
+/// because neither spacing nor chain snapping can ever reference them.
 pub(super) fn inline_pair_indices(
     ordered: &[ScanBox],
     axis: GuideAxis,
     lane: f64,
+    moving_band: Option<(Rect, f64)>,
 ) -> Vec<(u16, u16)> {
     let mut pairs = Vec::new();
+    if let Some((proposed, band_pad)) = moving_band {
+        let mut in_band: Vec<u16> = Vec::new();
+        let mut in_band_flags = vec![false; ordered.len()];
+        for (idx, b) in ordered.iter().enumerate() {
+            if perpendicular_gap(proposed, b.bounds, axis) <= band_pad {
+                in_band.push(idx as u16);
+                in_band_flags[idx] = true;
+            }
+        }
+        if in_band.is_empty() {
+            return pairs;
+        }
+        for (i, left) in ordered.iter().enumerate() {
+            let left_end = along_end(left.bounds, axis);
+            let first_right = (i + 1)
+                + ordered[i + 1..].partition_point(|r| along_start(r.bounds, axis) <= left_end);
+            if in_band_flags[i] {
+                for (offset, right) in ordered[first_right..].iter().enumerate() {
+                    if perpendicular_gap(left.bounds, right.bounds, axis) <= lane {
+                        pairs.push((i as u16, (first_right + offset) as u16));
+                    }
+                }
+            } else {
+                let start_pos = in_band.partition_point(|&j| (j as usize) < first_right);
+                for &j in &in_band[start_pos..] {
+                    if perpendicular_gap(left.bounds, ordered[j as usize].bounds, axis) <= lane {
+                        pairs.push((i as u16, j));
+                    }
+                }
+            }
+        }
+        return pairs;
+    }
+
     for (i, left) in ordered.iter().enumerate() {
         let left_end = along_end(left.bounds, axis);
         // Since `ordered` is sorted by `along_start`, jump straight to the
