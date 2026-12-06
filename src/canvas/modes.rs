@@ -140,17 +140,17 @@ fn bound_endpoints(mut connector: Connector, anchor: Point, current: Point) -> C
 
 /// Apply the panel's defaults to a freshly built element.
 pub(crate) fn apply_draw_style(el: &mut Element, props: &CanvasInputs) {
-    el.data_mut().style = props.default_style.get();
+    el.data_mut().style = props.defaults.element.get();
     match el {
-        Element::Line(line) => line.line_style = props.default_line_style.get(),
+        Element::Line(line) => line.line_style = props.defaults.line.get(),
         Element::Connector(connector) => {
-            connector.line_style = props.default_line_style.get();
+            connector.line_style = props.defaults.line.get();
         }
         Element::Chart(chart) => {
-            chart.apply_chart_style(&props.default_chart_style.get());
+            chart.apply_chart_style(&props.defaults.chart.get());
         }
         Element::Frame(frame) => {
-            let fs = props.default_frame_style.get();
+            let fs = props.defaults.frame.get();
             frame.apply_frame_style(&fs);
         }
         _ => {}
@@ -200,7 +200,7 @@ pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasI
         data.world_point = world;
         data.width = 0.0;
         data.height = 0.0;
-        data.style = props.default_style.get_untracked();
+        data.style = props.defaults.element.get_untracked();
         let mut id = 0;
         props.scene.update(|s| {
             id = s.add_element(
@@ -218,7 +218,7 @@ pub fn draw_pointer_down(world: Point, st: &mut CanvasState, props: &mut CanvasI
 
     if tool == Tool::Freehand {
         (props.push_snapshot)();
-        let style = props.default_style.get_untracked();
+        let style = props.defaults.element.get_untracked();
         let mut id = 0;
         props.scene.update(|s| {
             let mut data = ElementData::new(0);
@@ -285,7 +285,7 @@ pub fn draw_pointer_up(
         let dx = end.x - anchor.x;
         let dy = end.y - anchor.y;
         let is_preset_frame = state.tool == Tool::Frame
-            && props.default_frame_style.get_untracked().preset != FramePreset::Freehand;
+            && props.defaults.frame.get_untracked().preset != FramePreset::Freehand;
         if dx.hypot(dy) < MIN_DRAG_DIST && !is_preset_frame {
             st.drawing.set(None);
             return;
@@ -295,9 +295,9 @@ pub fn draw_pointer_up(
             state.tool,
             anchor,
             end,
-            props.default_style.get_untracked().stroke_color,
+            props.defaults.element.get_untracked().stroke_color,
             shift,
-            props.default_connector_variant.get_untracked(),
+            props.defaults.connector_variant.get_untracked(),
             state.start_binding,
             end_binding,
         );
@@ -398,11 +398,7 @@ mod tests {
             discard_snapshot: std::rc::Rc::new(|| ()),
             export_crop_active: create_rw_signal(false),
             on_crop_export: create_rw_signal(None),
-            default_style: create_rw_signal(crate::model::ElementStyle::default()),
-            default_line_style: create_rw_signal(crate::model::LineStyle::default()),
-            default_connector_variant: create_rw_signal(ConnectorVariant::Direct),
-            default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
-            default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
+            defaults: crate::canvas::DefaultStyles::new(),
             chart_editing_id,
             modal_open: Signal::derive(|| false),
             on_context_menu: std::rc::Rc::new(|_, _| ()),
@@ -462,11 +458,7 @@ mod tests {
             discard_snapshot: std::rc::Rc::new(|| ()),
             export_crop_active: create_rw_signal(false),
             on_crop_export: create_rw_signal(None),
-            default_style: create_rw_signal(crate::model::ElementStyle::default()),
-            default_line_style: create_rw_signal(crate::model::LineStyle::default()),
-            default_connector_variant: create_rw_signal(ConnectorVariant::Direct),
-            default_chart_style: create_rw_signal(crate::model::ChartStyle::default()),
-            default_frame_style: create_rw_signal(crate::model::FrameStyle::default()),
+            defaults: crate::canvas::DefaultStyles::new(),
             chart_editing_id,
             modal_open: Signal::derive(|| false),
             on_context_menu: std::rc::Rc::new(|_, _| ()),

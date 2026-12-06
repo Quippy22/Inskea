@@ -363,12 +363,15 @@ impl Offset for Connector {
 
 impl Rotate for Connector {
     fn rotate_around(&mut self, pivot: Point, delta: f64) {
-        let last = self.points.len().saturating_sub(1);
-        for (index, point) in self.points.iter_mut().enumerate() {
-            let bound = (index == 0 && self.start_binding.is_some())
-                || (index == last && self.end_binding.is_some());
-            if !bound {
-                point.rotate_around(pivot, delta);
+        if delta != 0.0 {
+            let rot = crate::model::Rotation2D::from_radians(delta);
+            let last = self.points.len().saturating_sub(1);
+            for (index, point) in self.points.iter_mut().enumerate() {
+                let bound = (index == 0 && self.start_binding.is_some())
+                    || (index == last && self.end_binding.is_some());
+                if !bound {
+                    rot.rotate_in_place(point, pivot);
+                }
             }
         }
         if self.variant == ConnectorVariant::Straight {

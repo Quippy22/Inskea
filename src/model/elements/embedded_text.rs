@@ -446,14 +446,7 @@ pub fn render_label(
         </text>
     }
     .into_view();
-    if layout.rotation == 0.0 {
-        text
-    } else {
-        let deg = layout.rotation.to_degrees();
-        let cx = layout.center.x;
-        let cy = layout.center.y;
-        view! { <g transform=format!("rotate({deg} {cx} {cy})")>{text}</g> }.into_view()
-    }
+    crate::model::elements::utils::SvgTransform::new(layout.rotation, layout.center).wrap_view(text)
 }
 
 #[cfg(test)]

@@ -7,10 +7,7 @@ use crate::edit_ops::Clipboard;
 use crate::history::History;
 use crate::hotkeys::{register_hotkeys, HotkeysContext};
 use crate::lifecycle;
-use crate::model::{
-    ChartStyle, Color, ConnectorVariant, Element, ElementId, ElementStyle, FrameStyle, LineStyle,
-    Point, Scene,
-};
+use crate::model::{Color, Element, ElementId, Point, Scene};
 use crate::paste_drop;
 use crate::tauri_bridge;
 use crate::ui::chart_import::ChartImport;
@@ -197,14 +194,7 @@ pub fn App() -> impl IntoView {
     };
 
     // ── Default styles for new shapes ────────────────────────────────────
-    let default_style = create_rw_signal(ElementStyle {
-        stroke_color: Color::new(Color::WHITE),
-        ..Default::default()
-    });
-    let default_line_style = create_rw_signal(LineStyle::default());
-    let default_connector_variant = create_rw_signal(ConnectorVariant::default());
-    let default_chart_style = create_rw_signal(ChartStyle::default());
-    let default_frame_style = create_rw_signal(FrameStyle::default());
+    let defaults = crate::canvas::DefaultStyles::with_stroke(Color::new(Color::WHITE));
     let chart_editing_id = create_rw_signal::<Option<ElementId>>(None);
 
     let image_import = ImageImport {
@@ -218,8 +208,7 @@ pub fn App() -> impl IntoView {
         viewport,
         canvas_mode,
         selected_tool,
-        default_style,
-        default_chart_style,
+        defaults,
         push_snapshot: push_snapshot.clone(),
     };
 
@@ -309,7 +298,7 @@ pub fn App() -> impl IntoView {
         viewport,
         cursor_world,
         canvas_mode,
-        default_style,
+        defaults.element,
         clipboard,
         modal_open,
         shortcuts_open,
@@ -426,7 +415,7 @@ pub fn App() -> impl IntoView {
 
     create_effect(move |_| {
         let is_arrow = matches!(selected_tool.get(), Tool::Arrow);
-        default_line_style.update(|ls| ls.has_end_arrowhead = is_arrow);
+        defaults.line.update(|ls| ls.has_end_arrowhead = is_arrow);
     });
 
     // Close the chart data editor if its target chart was deleted or deselected.
@@ -474,11 +463,7 @@ pub fn App() -> impl IntoView {
                     discard_snapshot,
                     export_crop_active,
                     on_crop_export,
-                    default_style,
-                    default_line_style,
-                    default_connector_variant,
-                    default_chart_style,
-                    default_frame_style,
+                    defaults,
                     chart_editing_id,
                     modal_open,
                     on_context_menu: on_canvas_menu,
@@ -617,11 +602,7 @@ pub fn App() -> impl IntoView {
                             scene,
                             selected_ids,
                             selected_tool,
-                            default_style,
-                            default_line_style,
-                            default_connector_variant,
-                            default_chart_style,
-                            default_frame_style,
+                            defaults,
                             chart_editing_id,
                             viewport,
                             clipboard,

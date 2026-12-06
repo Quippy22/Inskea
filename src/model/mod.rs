@@ -14,6 +14,6 @@ pub use alignment::{
 };
 pub use color::Color;
 pub use elements::*;
-pub use point::Point;
+pub use point::{Point, Rotation2D};
 pub use rect::Rect;
 pub use scene::{ChangeSet, Group, GroupId, LayerOrder, Scene, VisibleKey};

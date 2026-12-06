@@ -1,7 +1,7 @@
-use crate::canvas::{CanvasMode, Viewport};
+use crate::canvas::{CanvasMode, DefaultStyles, Viewport};
 use crate::document::DocContext;
 use crate::edit_ops;
-use crate::model::{Chart, ChartKind, ChartStyle, Element, ElementStyle, Point};
+use crate::model::{Chart, ChartKind, Element, Point};
 use crate::tauri_bridge;
 use crate::ui::dock::Tool;
 use crate::ui::notify;
@@ -23,15 +23,14 @@ pub struct ChartImport {
     pub viewport: RwSignal<Viewport>,
     pub canvas_mode: RwSignal<CanvasMode>,
     pub selected_tool: RwSignal<Tool>,
-    pub default_style: RwSignal<ElementStyle>,
-    pub default_chart_style: RwSignal<ChartStyle>,
+    pub defaults: DefaultStyles,
     pub push_snapshot: Rc<dyn Fn()>,
 }
 
 impl ChartImport {
     /// Switch the active tool to `Tool::Chart` in Draw mode so the user can drag out a chart.
     pub fn start_draw_chart(&self, kind: ChartKind) {
-        self.default_chart_style.update(|cs| cs.kind = kind);
+        self.defaults.chart.update(|cs| cs.kind = kind);
         self.selected_tool.set(Tool::Chart);
         self.canvas_mode.set(CanvasMode::Draw);
         self.doc.show_welcome.set(false);
@@ -136,8 +135,8 @@ impl ChartImport {
         }
 
         let centre = at.unwrap_or_else(|| self.view_centre());
-        let style = self.default_style.get_untracked();
-        let chart_style = self.default_chart_style.get_untracked();
+        let style = self.defaults.element.get_untracked();
+        let chart_style = self.defaults.chart.get_untracked();
         let mut chart = Chart::new_at(centre, chart_style.kind, style.stroke_color);
         chart.data.style = style;
         chart.apply_chart_style(&chart_style);
@@ -176,8 +175,8 @@ impl ChartImport {
         }
 
         let anchor = at.unwrap_or_else(|| self.view_centre());
-        let style = self.default_style.get_untracked();
-        let chart_style = self.default_chart_style.get_untracked();
+        let style = self.defaults.element.get_untracked();
+        let chart_style = self.defaults.chart.get_untracked();
         let mut charts = Vec::new();
 
         for (index, (text, title_hint)) in entries.into_iter().enumerate() {

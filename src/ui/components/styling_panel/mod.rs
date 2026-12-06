@@ -76,11 +76,7 @@ pub struct StylingPanelContext {
     pub scene: RwSignal<Scene>,
     pub selected_ids: RwSignal<Vec<ElementId>>,
     pub selected_tool: RwSignal<Tool>,
-    pub default_style: RwSignal<ElementStyle>,
-    pub default_line_style: RwSignal<LineStyle>,
-    pub default_connector_variant: RwSignal<ConnectorVariant>,
-    pub default_chart_style: RwSignal<ChartStyle>,
-    pub default_frame_style: RwSignal<FrameStyle>,
+    pub defaults: crate::canvas::DefaultStyles,
     pub chart_editing_id: RwSignal<Option<ElementId>>,
     pub viewport: RwSignal<Viewport>,
     pub clipboard: RwSignal<Clipboard>,
@@ -114,11 +110,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         scene,
         selected_ids,
         selected_tool,
-        default_style,
-        default_line_style,
-        default_connector_variant,
-        default_chart_style,
-        default_frame_style,
+        defaults,
         chart_editing_id,
         viewport,
         clipboard,
@@ -192,11 +184,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         read_panel_snapshot(
             scene,
             &selected_ids.get_untracked(),
-            &default_style.get_untracked(),
-            &default_line_style.get_untracked(),
-            default_connector_variant.get_untracked(),
-            &default_chart_style.get_untracked(),
-            &default_frame_style.get_untracked(),
+            defaults,
             selected_tool.get_untracked(),
         )
     });
@@ -252,21 +240,13 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         // Track scene and default style changes without cloning (this effect
         // re-runs on every drag step).
         scene.with(|_| ());
-        default_style.with(|_| ());
-        default_line_style.with(|_| ());
-        default_connector_variant.with(|_| ());
-        default_chart_style.with(|_| ());
-        default_frame_style.with(|_| ());
+        defaults.track();
         let snap = leptos::untrack(|| {
             scene.with_untracked(|scene| {
                 read_panel_snapshot(
                     scene,
                     &selected_ids.get_untracked(),
-                    &default_style.get_untracked(),
-                    &default_line_style.get_untracked(),
-                    default_connector_variant.get_untracked(),
-                    &default_chart_style.get_untracked(),
-                    &default_frame_style.get_untracked(),
+                    defaults,
                     selected_tool.get_untracked(),
                 )
             })
@@ -293,7 +273,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                     f(&mut element.data_mut().style);
                 });
             } else {
-                default_style.update(|s| f(s));
+                defaults.element.update(|s| f(s));
             }
         }
     });
@@ -309,7 +289,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                     _ => {}
                 });
             } else {
-                default_line_style.update(|ls| f(ls));
+                defaults.line.update(|ls| f(ls));
             }
         }
     });
@@ -419,7 +399,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                     _ => {}
                 });
             } else {
-                default_connector_variant.set(variant);
+                defaults.connector_variant.set(variant);
             }
         }
     });
@@ -459,7 +439,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                     }
                 });
             } else {
-                default_style.update(|s| s.font_size = val);
+                defaults.element.update(|s| s.font_size = val);
             }
         }
     });
@@ -506,7 +486,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
             if selected_ids.get_untracked().is_empty()
                 && selected_tool.get_untracked() == Tool::Frame
             {
-                default_frame_style.update(|fs| fs.opacity = v);
+                defaults.frame.update(|fs| fs.opacity = v);
             } else {
                 update_style(&|style| style.opacity = v);
             }
@@ -531,7 +511,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                     }
                 });
             } else {
-                default_chart_style.update(|cs| f(cs));
+                defaults.chart.update(|cs| f(cs));
             }
         }
     });
@@ -600,7 +580,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                     }
                 });
             } else {
-                default_frame_style.update(|fs| f(fs));
+                defaults.frame.update(|fs| f(fs));
             }
         }
     });

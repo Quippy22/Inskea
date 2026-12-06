@@ -345,34 +345,16 @@ impl Frame {
             .into_view()
         };
 
-        let shape = if self.data.rotation == 0.0 {
-            frame_body
-        } else {
-            let cx = x + w / 2.0;
-            let cy = y + h / 2.0;
-            let deg = self.data.rotation.to_degrees();
-            leptos::view! {
-                <g transform=format!("rotate({} {} {})", deg, cx, cy)>
-                    {frame_body}
-                </g>
-            }
-            .into_view()
-        };
+        let shape =
+            crate::model::elements::utils::SvgTransform::for_data(&self.data).wrap_view(frame_body);
 
-        if !show_label {
-            return shape;
-        }
-        let Some(label) = self.data.embedded_text.as_ref() else {
-            return shape;
-        };
-        let Some(layout) = super::embedded_text::layout_rectangle(&self.data) else {
-            return shape;
-        };
-        if !super::embedded_text::should_render_label(layout.font_size, zoom) {
-            return shape;
-        }
-        let text = super::embedded_text::render_label(label, &layout, opacity);
-        leptos::view! { <g>{shape}{text}</g> }.into_view()
+        crate::model::elements::utils::render_box_with_label(
+            &self.data,
+            shape,
+            show_label,
+            zoom,
+            super::embedded_text::layout_rectangle,
+        )
     }
 }
 

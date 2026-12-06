@@ -250,9 +250,13 @@ pub fn scale_points(points: &mut [Point], ctx: &ResizeContext, orig: &[Point]) {
 
 /// Rotate every point around the pivot `(cx, cy)` by `delta` radians.
 pub fn rotate_points(points: &mut [Point], cx: f64, cy: f64, delta: f64) {
+    if delta == 0.0 || points.is_empty() {
+        return;
+    }
     let pivot = Point::new(cx, cy);
+    let rot = crate::model::Rotation2D::from_radians(delta);
     for p in points {
-        p.rotate_around(pivot, delta);
+        rot.rotate_in_place(p, pivot);
     }
 }
 

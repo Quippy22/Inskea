@@ -203,11 +203,12 @@ impl Chart {
     /// connector snap anchor, accounting for element rotation.
     pub fn value_handles(&self) -> Vec<(usize, Point)> {
         let mut handles = self.unrotated_value_handles();
-        let rot = self.data.rotation;
-        if rot != 0.0 {
+        let rot_rad = self.data.rotation;
+        if rot_rad != 0.0 {
             let pivot = self.bounds().center();
+            let rot = crate::model::Rotation2D::from_radians(rot_rad);
             for (_, pt) in &mut handles {
-                pt.rotate_around(pivot, rot);
+                rot.rotate_in_place(pt, pivot);
             }
         }
         handles

@@ -31,8 +31,8 @@ pub(super) fn drawing_preview_overlay(
         } else {
             (world, None)
         };
-        let is_preset_frame = state.tool == Tool::Frame
-            && props.default_frame_style.get().preset != FramePreset::Freehand;
+        let is_preset_frame =
+            state.tool == Tool::Frame && props.defaults.frame.get().preset != FramePreset::Freehand;
         if (end.x - anchor.x).hypot(end.y - anchor.y) < MIN_DRAG_DIST && !is_preset_frame {
             return None;
         }
@@ -40,9 +40,9 @@ pub(super) fn drawing_preview_overlay(
             state.tool,
             anchor,
             end,
-            props.default_style.get().stroke_color,
+            props.defaults.element.get().stroke_color,
             shift,
-            props.default_connector_variant.get(),
+            props.defaults.connector_variant.get(),
             state.start_binding,
             end_binding,
         );

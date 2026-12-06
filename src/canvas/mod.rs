@@ -14,7 +14,9 @@ mod viewport;
 mod visible_cache;
 
 pub use crate::model::interaction::combined_bounds;
-pub use state::{CanvasInputs, CanvasMode, CropExportCallback, DragOperation, PendingPlacement};
+pub use state::{
+    CanvasInputs, CanvasMode, CropExportCallback, DefaultStyles, DragOperation, PendingPlacement,
+};
 pub use viewport::Viewport;
 
 use crate::model::{ElementId, Point, Render};

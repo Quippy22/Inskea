@@ -1,8 +1,101 @@
+use crate::model::elements::embedded_text::{self, EmbeddedTextLayout};
 use crate::model::elements::rect::MIN_DIMENSION;
 use crate::model::resize::{
     resize_bbox, resize_from_handle, resize_scale_element, ResizeContext, ResizeScale,
 };
-use crate::model::{Color, Element, ElementData, Point, Rect};
+use crate::model::{Color, Element, ElementData, ElementStyle, Point, Rect};
+use leptos::IntoView;
+
+/// SVG paint attributes extracted once from an [`ElementStyle`].
+pub(crate) struct StrokePaint {
+    pub stroke: String,
+    pub fill: String,
+    pub width: f64,
+    pub dash: &'static str,
+    pub linejoin: &'static str,
+    pub opacity: f64,
+}
+
+impl StrokePaint {
+    pub(crate) fn from_style(style: &ElementStyle) -> Self {
+        Self {
+            stroke: style.stroke_color.to_hex(),
+            fill: fill_paint(&style.fill_color),
+            width: style.stroke_width,
+            dash: style.stroke_style.stroke_dasharray(),
+            linejoin: style.edge_style.stroke_linejoin(),
+            opacity: style.opacity,
+        }
+    }
+}
+
+/// Optional SVG rotation transform around a pivot point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SvgTransform {
+    pub rotation: f64,
+    pub center: Point,
+}
+
+impl SvgTransform {
+    #[inline]
+    pub(crate) fn new(rotation: f64, center: Point) -> Self {
+        Self { rotation, center }
+    }
+
+    #[inline]
+    pub(crate) fn for_data(data: &ElementData) -> Self {
+        Self {
+            rotation: data.rotation,
+            center: data.center(),
+        }
+    }
+
+    /// Format an SVG `rotate(deg cx cy)` attribute value, or `None` when unrotated.
+    #[inline]
+    pub(crate) fn to_attr(self) -> Option<String> {
+        if self.rotation == 0.0 {
+            return None;
+        }
+        let deg = self.rotation.to_degrees();
+        Some(format!(
+            "rotate({} {} {})",
+            deg, self.center.x, self.center.y
+        ))
+    }
+
+    /// Wrap `view` in `<g transform="rotate(...)">` when `rotation != 0.0`.
+    pub(crate) fn wrap_view(self, view: leptos::View) -> leptos::View {
+        match self.to_attr() {
+            None => view,
+            Some(transform) => leptos::view! { <g transform=transform>{view}</g> }.into_view(),
+        }
+    }
+}
+
+/// Attach a shape's embedded label (when present and above the LOD threshold)
+/// to its already-rendered SVG view.
+pub(crate) fn render_box_with_label(
+    data: &ElementData,
+    shape: leptos::View,
+    show_label: bool,
+    zoom: f64,
+    layout_fn: fn(&ElementData) -> Option<EmbeddedTextLayout>,
+) -> leptos::View {
+    if !show_label {
+        return shape;
+    }
+    let Some(label) = data.embedded_text.as_ref() else {
+        return shape;
+    };
+    let Some(layout) = layout_fn(data) else {
+        return shape;
+    };
+    if !embedded_text::should_render_label(layout.font_size, zoom) {
+        return shape;
+    }
+    let text = embedded_text::render_label(label, &layout, data.style.opacity);
+    leptos::view! { <g>{shape}{text}</g> }.into_view()
+}
 
 pub(crate) fn fill_paint(fill: &Option<Color>) -> String {
     fill.as_ref()

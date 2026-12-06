@@ -257,15 +257,8 @@ impl Render for Text {
                 />
             }
             .into_view();
-            return if self.data.rotation == 0.0 {
-                rect_view
-            } else {
-                let cx = x + self.data.width / 2.0;
-                let cy = self.data.world_point.y + self.data.height / 2.0;
-                let deg = self.data.rotation.to_degrees();
-                leptos::view! { <g transform=format!("rotate({} {} {})", deg, cx, cy)>{rect_view}</g> }
-                    .into_view()
-            };
+            return crate::model::elements::utils::SvgTransform::for_data(&self.data)
+                .wrap_view(rect_view);
         }
 
         // Alignment anchors each line inside the box column: lines of
@@ -324,15 +317,7 @@ impl Render for Text {
             .into_view()
         };
 
-        if self.data.rotation == 0.0 {
-            inner
-        } else {
-            let cx = x + self.data.width / 2.0;
-            let cy = self.data.world_point.y + self.data.height / 2.0;
-            let deg = self.data.rotation.to_degrees();
-            leptos::view! { <g transform=format!("rotate({} {} {})", deg, cx, cy)>{inner}</g> }
-                .into_view()
-        }
+        crate::model::elements::utils::SvgTransform::for_data(&self.data).wrap_view(inner)
     }
 }
 

@@ -1,4 +1,6 @@
-use crate::model::elements::utils::{fill_paint, rect_from_drag, resize_box, rotate_bbox};
+use crate::model::elements::utils::{
+    rect_from_drag, render_box_with_label, resize_box, rotate_bbox, StrokePaint, SvgTransform,
+};
 use crate::model::resize::ResizeContext;
 use crate::model::*;
 use leptos::IntoView;
@@ -55,72 +57,37 @@ impl Rectangle {
         let y = self.data.world_point.y;
         let w = self.data.width;
         let h = self.data.height;
-        let sw = self.data.style.stroke_width;
-        let fill = fill_paint(&self.data.style.fill_color);
-        let stroke = self.data.style.stroke_color.to_hex();
-        let dash = self.data.style.stroke_style.stroke_dasharray();
-        let linejoin = self.data.style.edge_style.stroke_linejoin();
+        let paint = StrokePaint::from_style(&self.data.style);
         let (rx, ry) = match self.data.style.edge_style {
             super::EdgeStyle::Rounded => (self.data.style.roundness, self.data.style.roundness),
             super::EdgeStyle::Sharp => (0.0, 0.0),
         };
-        let opacity = self.data.style.opacity;
-        let shape = if self.data.rotation == 0.0 {
+        let shape = SvgTransform::for_data(&self.data).wrap_view(
             leptos::view! {
                 <rect
                     x=x
                     y=y
                     width=w
                     height=h
-                    fill=fill
-                    stroke=stroke
-                    stroke-width=sw
-                    stroke-dasharray=dash
-                    stroke-linejoin=linejoin
+                    fill=paint.fill
+                    stroke=paint.stroke
+                    stroke-width=paint.width
+                    stroke-dasharray=paint.dash
+                    stroke-linejoin=paint.linejoin
                     rx=rx
                     ry=ry
-                    opacity=opacity
+                    opacity=paint.opacity
                 />
             }
-            .into_view()
-        } else {
-            let cx = x + w / 2.0;
-            let cy = y + h / 2.0;
-            let deg = self.data.rotation.to_degrees();
-            leptos::view! {
-                <g transform=format!("rotate({} {} {})", deg, cx, cy)>
-                    <rect
-                        x=x
-                        y=y
-                        width=w
-                        height=h
-                        fill=fill
-                        stroke=stroke
-                        stroke-width=sw
-                        stroke-dasharray=dash
-                        stroke-linejoin=linejoin
-                        rx=rx
-                        ry=ry
-                        opacity=opacity
-                    />
-                </g>
-            }
-            .into_view()
-        };
-        if !show_label {
-            return shape;
-        }
-        let Some(label) = self.data.embedded_text.as_ref() else {
-            return shape;
-        };
-        let Some(layout) = super::embedded_text::layout_rectangle(&self.data) else {
-            return shape;
-        };
-        if !super::embedded_text::should_render_label(layout.font_size, zoom) {
-            return shape;
-        }
-        let text = super::embedded_text::render_label(label, &layout, opacity);
-        leptos::view! { <g>{shape}{text}</g> }.into_view()
+            .into_view(),
+        );
+        render_box_with_label(
+            &self.data,
+            shape,
+            show_label,
+            zoom,
+            super::embedded_text::layout_rectangle,
+        )
     }
 }
 

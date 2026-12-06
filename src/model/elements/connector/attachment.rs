@@ -17,6 +17,7 @@ pub fn connection_points(element: &Element) -> Option<[Point; CONNECTION_POINT_C
     };
     let pivot = element.bounds().center();
     let rotation = element.data().rotation;
+    let rot = (rotation != 0.0).then(|| crate::model::Rotation2D::from_radians(rotation));
     let is_ellipse = matches!(element, Element::Ellipse(_));
     let center = bounds.center();
     let (rx, ry) = (bounds.w / 2.0, bounds.h / 2.0);
@@ -35,7 +36,9 @@ pub fn connection_points(element: &Element) -> Option<[Point; CONNECTION_POINT_C
             } else {
                 Point::new(bounds.x + bounds.w * fx, bounds.y + bounds.h * fy)
             };
-            point.rotate_around(pivot, rotation);
+            if let Some(rot) = rot {
+                rot.rotate_in_place(&mut point, pivot);
+            }
             points[index] = point;
         }
     }

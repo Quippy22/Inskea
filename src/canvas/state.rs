@@ -213,6 +213,54 @@ impl CanvasState {
     }
 }
 
+/// Reactive default styling signals applied to newly drawn shapes and used as
+/// the styling panel's fallback when nothing is selected.
+#[derive(Clone, Copy)]
+pub struct DefaultStyles {
+    pub element: RwSignal<ElementStyle>,
+    pub line: RwSignal<LineStyle>,
+    pub connector_variant: RwSignal<ConnectorVariant>,
+    pub chart: RwSignal<ChartStyle>,
+    pub frame: RwSignal<FrameStyle>,
+}
+
+impl DefaultStyles {
+    /// Allocate a fresh set of default style signals with `stroke_color`.
+    pub fn with_stroke(stroke_color: crate::model::Color) -> Self {
+        Self {
+            element: create_rw_signal(ElementStyle {
+                stroke_color,
+                ..Default::default()
+            }),
+            line: create_rw_signal(LineStyle::default()),
+            connector_variant: create_rw_signal(ConnectorVariant::default()),
+            chart: create_rw_signal(ChartStyle::default()),
+            frame: create_rw_signal(FrameStyle::default()),
+        }
+    }
+
+    /// Allocate a fresh set of default style signals with standard defaults.
+    pub fn new() -> Self {
+        Self {
+            element: create_rw_signal(ElementStyle::default()),
+            line: create_rw_signal(LineStyle::default()),
+            connector_variant: create_rw_signal(ConnectorVariant::default()),
+            chart: create_rw_signal(ChartStyle::default()),
+            frame: create_rw_signal(FrameStyle::default()),
+        }
+    }
+
+    /// Subscribe the current reactive scope to all five default style signals
+    /// without cloning their contents.
+    pub fn track(&self) {
+        self.element.with(|_| ());
+        self.line.with(|_| ());
+        self.connector_variant.with(|_| ());
+        self.chart.with(|_| ());
+        self.frame.with(|_| ());
+    }
+}
+
 /// Props passed into the Canvas component, bundled for easy forwarding to handlers.
 #[derive(Clone)]
 pub struct CanvasInputs {
@@ -232,11 +280,7 @@ pub struct CanvasInputs {
     pub discard_snapshot: Rc<dyn Fn()>,
     pub export_crop_active: RwSignal<bool>,
     pub on_crop_export: RwSignal<Option<CropExportCallback>>,
-    pub default_style: RwSignal<ElementStyle>,
-    pub default_line_style: RwSignal<LineStyle>,
-    pub default_connector_variant: RwSignal<ConnectorVariant>,
-    pub default_chart_style: RwSignal<ChartStyle>,
-    pub default_frame_style: RwSignal<FrameStyle>,
+    pub defaults: DefaultStyles,
     pub chart_editing_id: RwSignal<Option<ElementId>>,
     pub modal_open: Signal<bool>,
     /// Open the selection menu at these client coordinates after a shape was

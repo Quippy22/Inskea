@@ -26,15 +26,7 @@ impl Chart {
                 />
             }
             .into_view();
-            return if self.data.rotation == 0.0 {
-                body
-            } else {
-                let cx = x + w / 2.0;
-                let cy = y + h / 2.0;
-                let deg = self.data.rotation.to_degrees();
-                view! { <g transform=format!("rotate({} {} {})", deg, cx, cy)>{body}</g> }
-                    .into_view()
-            };
+            return super::utils::SvgTransform::for_data(&self.data).wrap_view(body);
         }
 
         let graph = self.scene_graph();
@@ -171,35 +163,14 @@ impl Chart {
         }
         .into_view();
 
-        let rotated = if self.data.rotation == 0.0 {
-            body
-        } else {
-            let cx = self.data.world_point.x + self.data.width / 2.0;
-            let cy = self.data.world_point.y + self.data.height / 2.0;
-            let deg = self.data.rotation.to_degrees();
-            view! {
-                <g transform=format!("rotate({} {} {})", deg, cx, cy)>
-                    {body}
-                </g>
-            }
-            .into_view()
-        };
-
-        if !show_label {
-            return rotated;
-        }
-        let Some(label) = self.data.embedded_text.as_ref() else {
-            return rotated;
-        };
-        let Some(layout) = crate::model::elements::embedded_text::layout_rectangle(&self.data)
-        else {
-            return rotated;
-        };
-        if !crate::model::elements::embedded_text::should_render_label(layout.font_size, zoom) {
-            return rotated;
-        }
-        let text = crate::model::elements::embedded_text::render_label(label, &layout, opacity);
-        view! { <g>{rotated}{text}</g> }.into_view()
+        let rotated = super::utils::SvgTransform::for_data(&self.data).wrap_view(body);
+        super::utils::render_box_with_label(
+            &self.data,
+            rotated,
+            show_label,
+            zoom,
+            crate::model::elements::embedded_text::layout_rectangle,
+        )
     }
 }
 

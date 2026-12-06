@@ -1,3 +1,4 @@
+use crate::canvas::DefaultStyles;
 use crate::model::{
     ChartStyle, Color, ConnectorVariant, Element, ElementId, ElementStyle, FrameStyle, LineStyle,
     Scene, TextAlign,
@@ -19,17 +20,14 @@ pub struct PanelSnapshot {
 
 /// Read all styling-panel fields from the first selected element in a single
 /// zero-clone `with_element` lookup, falling back to draw-mode defaults.
-#[allow(clippy::too_many_arguments)]
 pub fn read_panel_snapshot(
     scene: &Scene,
     ids: &[ElementId],
-    default_style: &ElementStyle,
-    default_line_style: &LineStyle,
-    default_connector_variant: ConnectorVariant,
-    default_chart_style: &ChartStyle,
-    default_frame_style: &FrameStyle,
+    defaults: DefaultStyles,
     tool: Tool,
 ) -> PanelSnapshot {
+    let default_connector_variant = defaults.connector_variant.get_untracked();
+    let default_frame_style = defaults.frame.get_untracked();
     if let Some(&id) = ids.first() {
         if let Some(snap) = scene.with_element(id, |el, _| {
             let d = el.data();
@@ -53,7 +51,7 @@ pub fn read_panel_snapshot(
             };
             let chart_style = match el {
                 Element::Chart(chart) => chart.chart_style(),
-                _ => default_chart_style.clone(),
+                _ => defaults.chart.get_untracked(),
             };
             let frame_style = match el {
                 Element::Frame(frame) => FrameStyle {
@@ -61,7 +59,7 @@ pub fn read_panel_snapshot(
                     orientation: frame.orientation,
                     opacity: frame.data.style.opacity,
                 },
-                _ => *default_frame_style,
+                _ => default_frame_style,
             };
             PanelSnapshot {
                 style: d.style.clone(),
@@ -76,18 +74,18 @@ pub fn read_panel_snapshot(
             return snap;
         }
     }
-    let mut style = default_style.clone();
+    let mut style = defaults.element.get_untracked();
     if tool == Tool::Frame {
         style.opacity = default_frame_style.opacity;
     }
     PanelSnapshot {
         style,
-        line_style: default_line_style.clone(),
+        line_style: defaults.line.get_untracked(),
         align: TextAlign::Left,
         embedded_color: Color::default(),
         connector_variant: default_connector_variant,
-        chart_style: default_chart_style.clone(),
-        frame_style: *default_frame_style,
+        chart_style: defaults.chart.get_untracked(),
+        frame_style: default_frame_style,
     }
 }
 

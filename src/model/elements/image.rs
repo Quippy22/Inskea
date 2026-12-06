@@ -268,15 +268,7 @@ impl Render for Image {
             />
         }
         .into_view();
-        if self.data.rotation == 0.0 {
-            inner
-        } else {
-            let cx = x + w / 2.0;
-            let cy = y + h / 2.0;
-            let deg = self.data.rotation.to_degrees();
-            leptos::view! { <g transform=format!("rotate({} {} {})", deg, cx, cy)>{inner}</g> }
-                .into_view()
-        }
+        crate::model::elements::utils::SvgTransform::for_data(&self.data).wrap_view(inner)
     }
 }
 

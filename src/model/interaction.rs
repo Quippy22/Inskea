@@ -164,10 +164,13 @@ fn ellipse_bounds(element: &Element) -> Rect {
 
 /// Corners of `bounds` swung around `center` by `rotation` radians.
 fn rotated_corners(bounds: Rect, center: Point, rotation: f64) -> [Point; 4] {
-    bounds.corners().map(|mut corner| {
-        corner.rotate_around(center, rotation);
-        corner
-    })
+    if rotation == 0.0 {
+        return bounds.corners();
+    }
+    let rot = crate::model::Rotation2D::from_radians(rotation);
+    bounds
+        .corners()
+        .map(|corner| rot.rotate_around(corner, center))
 }
 
 /// Axis-aligned envelope of four corners.
