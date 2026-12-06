@@ -353,8 +353,13 @@ pub fn register_autosave(
                 if autosave_generation.get_untracked() != generation || !doc.is_dirty_now() {
                     return;
                 }
-                let saved = doc.scene.get_untracked();
-                let content = match skea::save_to_string(&saved) {
+                let (saved, serialized) = doc.scene.with_untracked(|scene| {
+                    (
+                        crate::model::SceneBaseline::capture(scene),
+                        skea::save_to_string(scene),
+                    )
+                });
+                let content = match serialized {
                     Ok(content) => content,
                     Err(e) => {
                         notify::error(doc.notifications, format!("Could not autosave: {e}"));

@@ -1,4 +1,4 @@
-use crate::model::{ElementId, Scene};
+use crate::model::{ElementId, Scene, SceneBaseline};
 use crate::ui::notify::Notifications;
 use leptos::*;
 use std::rc::Rc;
@@ -15,7 +15,7 @@ pub struct PendingAction {
 pub type RequestAction = Rc<dyn Fn(PendingAction)>;
 
 /// Shared state for the open document: its scene, file path, selection,
-/// opening hint, the last saved contents, and the undo-history reset hook.
+/// opening hint, the last saved fingerprint, and the undo-history reset hook.
 #[derive(Clone)]
 pub struct DocContext {
     pub scene: RwSignal<Scene>,
@@ -23,9 +23,10 @@ pub struct DocContext {
     pub selected_ids: RwSignal<Vec<ElementId>>,
     /// Whether the one-time opening hint should cover the canvas.
     pub show_welcome: RwSignal<bool>,
-    /// Scene contents last written to disk (or the empty scene before the
-    /// first save). Compared against `scene` to derive the dirty flag.
-    pub baseline: RwSignal<Scene>,
+    /// Compact 32-byte fingerprint of the scene last written to disk (or the
+    /// empty scene before the first save). Compared against `scene` to derive
+    /// the dirty flag without keeping a duplicate copy of the scene in RAM.
+    pub baseline: RwSignal<SceneBaseline>,
     pub dirty: RwSignal<bool>,
     pub notifications: Notifications,
     /// Bumped whenever the open document is replaced. Async work uses it to
@@ -38,11 +39,13 @@ pub struct DocContext {
 
 impl DocContext {
     /// True when the in-memory scene differs from the last saved contents.
-    /// The comparison is done under the signal borrows, so neither scene is
-    /// cloned; it walks the z-ordered element list instead.
+    /// Uses an O(1) generation/version fast path when unedited and a cached
+    /// 128-bit world-space content digest otherwise.
     pub fn is_dirty_now(&self) -> bool {
-        self.scene
-            .with_untracked(|scene| self.baseline.with_untracked(|baseline| scene != baseline))
+        self.scene.with_untracked(|scene| {
+            self.baseline
+                .with_untracked(|baseline| baseline.is_dirty(scene))
+        })
     }
 
     /// Replace the document with a freshly created or loaded scene.
@@ -62,7 +65,8 @@ impl DocContext {
         });
         self.selected_ids.set(Vec::new());
         self.show_welcome.set(path.is_none() && scene.is_empty());
-        self.baseline.set(scene.clone());
+        let baseline = SceneBaseline::capture(&scene);
+        self.baseline.set(baseline);
         self.scene.set(scene);
         self.saved_path.set(path);
         self.dirty.set(false);
@@ -83,7 +87,7 @@ impl DocContext {
         generation: u32,
         path_before: Option<String>,
         path: Option<String>,
-        saved: Scene,
+        saved: SceneBaseline,
     ) {
         if self.generation_now() == generation && self.saved_path.get_untracked() == path_before {
             self.mark_saved(path, saved);
@@ -94,12 +98,12 @@ impl DocContext {
         self.saved_path.get_untracked()
     }
 
-    /// Record a successful write of `saved` to `path`.
-    pub fn mark_saved(&self, path: Option<String>, saved: Scene) {
+    /// Record a successful write of the scene represented by `saved` to `path`.
+    pub fn mark_saved(&self, path: Option<String>, saved: SceneBaseline) {
         if let Some(path) = path {
             self.saved_path.set(Some(path));
         }
-        let unchanged = self.scene.with_untracked(|scene| scene == &saved);
+        let unchanged = self.scene.with_untracked(|scene| saved.is_clean(scene));
         self.baseline.set(saved);
         self.dirty.set(!unchanged);
     }

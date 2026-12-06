@@ -30,6 +30,7 @@ impl Scene {
             next = next.max(group.id.saturating_add(1));
         }
         self.next_group_id = next;
+        self.bump_mutation();
     }
 
     /// Repair group membership after loading or a scene mutation.
@@ -57,6 +58,7 @@ impl Scene {
         }
 
         self.groups = groups;
+        self.bump_mutation();
     }
 
     /// The group that contains `id`, if any.
@@ -131,6 +133,7 @@ impl Scene {
         let id = self.next_group_id;
         self.next_group_id += 1;
         self.groups.push(Group { id, members });
+        self.bump_mutation();
     }
 
     /// Remove every group containing any of `ids`, returning the affected member ids.

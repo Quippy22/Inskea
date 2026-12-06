@@ -122,7 +122,7 @@ pub fn App() -> impl IntoView {
     let do_redo = move || history.redo();
 
     let saved_path = create_rw_signal::<Option<String>>(None);
-    let baseline = create_rw_signal(Scene::new());
+    let baseline = create_rw_signal(scene.with_untracked(crate::model::SceneBaseline::capture));
     let dirty = create_rw_signal(false);
     let notifications = create_rw_signal(Vec::new());
     let pending_placement = create_rw_signal::<Option<PendingPlacement>>(None);

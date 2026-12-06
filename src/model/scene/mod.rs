@@ -1,5 +1,6 @@
 mod chunks;
 mod connectors;
+mod digest;
 mod frames;
 mod groups;
 mod history;
@@ -7,6 +8,7 @@ mod history;
 mod tests;
 
 pub use chunks::VisibleKey;
+pub use digest::{SceneBaseline, SceneDigest};
 pub use groups::{Group, GroupId};
 pub use history::ChangeSet;
 #[cfg(test)]
@@ -29,6 +31,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 
 static NEXT_SCENE_RENDER_GENERATION: AtomicU32 = AtomicU32::new(0);
 
@@ -52,6 +55,9 @@ pub struct Scene {
     /// Bumped on every structural, geometric, or order mutation so caches can
     /// tell whether the scene changed without walking chunks.
     mutation_version: u64,
+    /// Cached `(mutation_version, digest)` so repeated dirty checks at the same
+    /// scene revision avoid re-walking chunks.
+    digest_cache: Mutex<Option<(u64, SceneDigest)>>,
     pub(crate) next_id: u64,
     pub(crate) groups: Vec<Group>,
     pub(crate) next_group_id: GroupId,
@@ -74,6 +80,7 @@ impl Clone for Scene {
             next_revision: self.next_revision,
             render_generation: self.render_generation,
             mutation_version: self.mutation_version,
+            digest_cache: Mutex::new(None),
             next_id: self.next_id,
             groups: self.groups.clone(),
             next_group_id: self.next_group_id,
@@ -227,6 +234,7 @@ impl Scene {
             next_revision: 0,
             render_generation: NEXT_SCENE_RENDER_GENERATION.fetch_add(1, Ordering::Relaxed),
             mutation_version: 0,
+            digest_cache: Mutex::new(None),
             next_id: 1,
             groups: Vec::new(),
             next_group_id: 1,
@@ -263,7 +271,7 @@ impl Scene {
                 })
             })
             .collect();
-        ordered.sort_by_key(|(order, _)| *order);
+        ordered.sort_unstable_by_key(|(order, _)| *order);
         ordered.into_iter().map(|(_, element)| element).collect()
     }
 
@@ -289,7 +297,7 @@ impl Scene {
                 Some((order, self.element_by_id(*id)?))
             })
             .collect();
-        selected.sort_by_key(|(order, _)| *order);
+        selected.sort_unstable_by_key(|(order, _)| *order);
         selected.into_iter().map(|(_, element)| element).collect()
     }
 
@@ -300,7 +308,7 @@ impl Scene {
             .iter()
             .filter_map(|&id| self.element_order(id).map(|order| (order, id)))
             .collect();
-        selected.sort_by_key(|(order, _)| *order);
+        selected.sort_unstable_by_key(|(order, _)| *order);
         selected.into_iter().map(|(_, id)| id).collect()
     }
 
@@ -331,17 +339,23 @@ impl Scene {
     pub fn add_snippet(&mut self, snippet: Snippet) {
         self.catalogue.retain(|existing| existing.id != snippet.id);
         self.catalogue.push(snippet);
+        self.bump_mutation();
     }
 
     /// Remove a document-local snippet.
     pub fn remove_snippet(&mut self, id: &str) {
+        let before = self.catalogue.len();
         self.catalogue.retain(|snippet| snippet.id != id);
+        if self.catalogue.len() != before {
+            self.bump_mutation();
+        }
     }
 
     /// Toggle a document-local snippet's starred flag.
     pub fn toggle_snippet_star(&mut self, id: &str) {
         if let Some(snippet) = self.catalogue.iter_mut().find(|snippet| snippet.id == id) {
             snippet.starred = !snippet.starred;
+            self.bump_mutation();
         }
     }
 
@@ -382,6 +396,29 @@ impl Scene {
     /// Counter incremented on every scene mutation (add, remove, geometry, reorder).
     pub fn mutation_version(&self) -> u64 {
         self.mutation_version
+    }
+
+    #[inline]
+    pub(super) fn bump_mutation(&mut self) {
+        self.mutation_version = self.mutation_version.wrapping_add(1);
+    }
+
+    /// Deterministic 128-bit digest of the scene's persisted world-space state,
+    /// memoized per `mutation_version`.
+    pub fn content_digest(&self) -> SceneDigest {
+        let ver = self.mutation_version;
+        if let Ok(guard) = self.digest_cache.lock() {
+            if let Some((cached_ver, digest)) = *guard {
+                if cached_ver == ver {
+                    return digest;
+                }
+            }
+        }
+        let digest = digest::compute_scene_digest(self);
+        if let Ok(mut guard) = self.digest_cache.lock() {
+            *guard = Some((ver, digest));
+        }
+        digest
     }
 
     pub fn element_by_id_mut(&mut self, id: ElementId) -> Option<ElementMut<'_>> {
@@ -472,7 +509,7 @@ impl Scene {
                     .map(|stored| (stored.order, stored.element.id()))
             })
             .collect();
-        ordered.sort_by_key(|(order, _)| *order);
+        ordered.sort_unstable_by_key(|(order, _)| *order);
         ordered
     }
 
@@ -483,7 +520,7 @@ impl Scene {
             .iter()
             .flat_map(|(&key, chunk)| chunk.elements.iter().map(move |stored| (key, stored)))
             .collect();
-        ordered.sort_by_key(|(_, stored)| stored.order);
+        ordered.sort_unstable_by_key(|(_, stored)| stored.order);
         ordered
     }
 

@@ -184,20 +184,30 @@ fn perf_bench_all() {
         );
     }
 
-    // 6. Dirty check (currently Scene == baseline)
+    // 6. Dirty check (SceneBaseline fast-path + post-mutation digest)
     {
-        let baseline = scene.clone();
+        let mut dscene = scene.clone();
+        let baseline = crate::model::SceneBaseline::capture(&dscene);
         let t0 = Instant::now();
-        let mut same = 0usize;
-        for _ in 0..40 {
-            if black_box(&scene) == black_box(&baseline) {
-                same += 1;
+        let mut checks = 0usize;
+        for i in 0..40 {
+            if i == 20 {
+                // Trigger one mutation + undo back to clean to exercise digest recomputation too.
+                dscene.translate_element(1, 5.0, 0.0);
+                if baseline.is_dirty(black_box(&dscene)) {
+                    checks += 1;
+                }
+                dscene.translate_element(1, -5.0, 0.0);
+            }
+            if !baseline.is_dirty(black_box(&dscene)) {
+                checks += 1;
             }
         }
-        black_box(same);
+        black_box(checks);
         println!(
-            "dirty_check_eq (40x 10k scene):       {:>8.2} ms",
-            t0.elapsed().as_secs_f64() * 1e3
+            "dirty_check_baseline (40x 10k scene): {:>8.2} ms (SceneBaseline={} B)",
+            t0.elapsed().as_secs_f64() * 1e3,
+            std::mem::size_of::<crate::model::SceneBaseline>(),
         );
     }
 

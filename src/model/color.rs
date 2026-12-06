@@ -67,6 +67,12 @@ impl Color {
         String::from(std::str::from_utf8(&buf).expect("ASCII hex"))
     }
 
+    /// Raw `[r, g, b]` channel bytes.
+    #[inline]
+    pub(crate) fn rgb(self) -> [u8; 3] {
+        self.0
+    }
+
     /// Convert channels to PDF RGB floats (0.0 to 1.0).
     pub fn to_pdf_rgb(self) -> (f64, f64, f64) {
         (

@@ -2,7 +2,7 @@ use crate::canvas::{CanvasMode, Viewport};
 use crate::document::DocContext;
 use crate::edit_ops;
 use crate::model::elements::Bounds;
-use crate::model::{Point, Scene};
+use crate::model::{Point, Scene, SceneBaseline};
 use crate::skea;
 use crate::tauri_bridge;
 use crate::ui::browser_io;
@@ -60,12 +60,14 @@ fn split_path(path: &str) -> (Option<String>, String) {
 /// Browsers cannot write back to a chosen path, so saving downloads a copy.
 /// The download name is remembered so repeated saves keep the same filename.
 fn browser_save(doc: DocContext, on_done: Option<SaveCallback>) {
-    let saved = doc.scene.get_untracked();
     let name = doc
         .saved_path
         .get_untracked()
         .unwrap_or_else(|| BROWSER_DEFAULT_NAME.to_string());
-    let content = match skea::save_to_string(&saved) {
+    let (saved, serialized) = doc
+        .scene
+        .with_untracked(|scene| (SceneBaseline::capture(scene), skea::save_to_string(scene)));
+    let content = match serialized {
         Ok(content) => content,
         Err(e) => {
             notify::error(
@@ -110,8 +112,10 @@ fn save_to_path(doc: DocContext, path: String, on_done: Option<SaveCallback>) {
     let path_before = doc.path_now();
     spawn_local(async move {
         let path = tauri_bridge::with_skea_extension(&path);
-        let saved = doc.scene.get_untracked();
-        let content = match skea::save_to_string(&saved) {
+        let (saved, serialized) = doc
+            .scene
+            .with_untracked(|scene| (SceneBaseline::capture(scene), skea::save_to_string(scene)));
+        let content = match serialized {
             Ok(content) => content,
             Err(e) => {
                 notify::error(notifications, format!("Could not save the drawing: {e}"));
@@ -349,12 +353,14 @@ mod tests {
         source_scene.add_element(Element::Rectangle(rect));
         let serialized = skea::save_to_string(&source_scene).unwrap();
 
+        let initial_scene = Scene::new();
+        let initial_baseline = SceneBaseline::capture(&initial_scene);
         let doc = DocContext {
-            scene: create_rw_signal(Scene::new()),
+            scene: create_rw_signal(initial_scene),
             saved_path: create_rw_signal(None),
             selected_ids: create_rw_signal(Vec::new()),
             show_welcome: create_rw_signal(true),
-            baseline: create_rw_signal(Scene::new()),
+            baseline: create_rw_signal(initial_baseline),
             dirty: create_rw_signal(false),
             notifications: create_rw_signal(Vec::new()),
             generation: create_rw_signal(0),

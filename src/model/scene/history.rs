@@ -283,6 +283,7 @@ impl Scene {
                 self.groups = groups.before.clone();
                 self.next_group_id = groups.before_next_id;
             }
+            self.bump_mutation();
         }
         if let Some(next_id) = &changes.next_id {
             self.next_id = if forward {
@@ -290,6 +291,7 @@ impl Scene {
             } else {
                 next_id.before
             };
+            self.bump_mutation();
         }
         self.sync_all_connectors();
     }

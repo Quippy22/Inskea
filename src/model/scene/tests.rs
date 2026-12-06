@@ -1443,3 +1443,38 @@ fn sync_all_connectors_skips_unchanged_and_updates_moved_or_orphaned() {
     assert_eq!(detached.start_binding, None);
     assert_eq!(detached.end_binding, None);
 }
+
+#[test]
+fn scene_baseline_detects_edits_and_clears_on_undo_or_round_trip() {
+    use crate::catalogue::Snippet;
+
+    let mut s = scene_with_three();
+    let base = SceneBaseline::capture(&s);
+    assert!(!base.is_dirty(&s));
+
+    // Geometry edit + seal + undo restores clean state even though mutation_version advanced.
+    s.clear_pending();
+    s.translate_element(1, 2500.0, -1800.0);
+    assert!(base.is_dirty(&s));
+    let changes = s.seal_pending().expect("move recorded");
+    s.apply_change_set(&changes, false);
+    assert!(!base.is_dirty(&s));
+
+    // Group mutation marks dirty; undoing restores clean state.
+    s.create_group(&[1, 2]);
+    assert!(base.is_dirty(&s));
+    let grp_changes = s.seal_pending().expect("group recorded");
+    s.apply_change_set(&grp_changes, false);
+    assert!(!base.is_dirty(&s));
+
+    // Local snippet mutation marks dirty; removing restores clean state.
+    s.add_snippet(Snippet::new("s1", "Box", Vec::new(), Vec::new()));
+    assert!(base.is_dirty(&s));
+    s.remove_snippet("s1");
+    assert!(!base.is_dirty(&s));
+
+    // Round-trip through JSON produces an identical digest across fresh render generations.
+    let saved = serde_json::to_string(&s).unwrap();
+    let loaded: Scene = serde_json::from_str(&saved).unwrap();
+    assert!(!base.is_dirty(&loaded));
+}
