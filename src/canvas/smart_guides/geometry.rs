@@ -2,7 +2,7 @@
 //! guide emitters: start/end along the guide axis, start/end across it, and
 //! the pair helpers built on top.
 
-use super::{GuideAxis, GuideBox, GuideFeature, GuideLine, EPSILON};
+use super::{GuideAxis, GuideFeature, GuideLine, ScanBox, EPSILON};
 use crate::model::interaction::{FrameShape, GuideFrame};
 use crate::model::{Point, Rect};
 
@@ -160,11 +160,12 @@ fn ellipse_span(corners: [Point; 4], axis: GuideAxis, coordinate: f64) -> (f64, 
     (center_cross + low, center_cross + high)
 }
 
-/// Shortest distance between two rects, zero when they touch or overlap.
-pub(super) fn rect_distance(a: Rect, b: Rect) -> f64 {
+/// Squared shortest distance between two rects, zero when they touch or overlap.
+#[inline]
+pub(super) fn rect_distance_sq(a: Rect, b: Rect) -> f64 {
     let gap_x = (a.x - b.right()).max(b.x - a.right()).max(0.0);
     let gap_y = (a.y - b.bottom()).max(b.y - a.bottom()).max(0.0);
-    (gap_x * gap_x + gap_y * gap_y).sqrt()
+    gap_x * gap_x + gap_y * gap_y
 }
 
 /// Overlap test that counts touching edges as overlap.
@@ -198,7 +199,7 @@ pub(super) fn clamp_guide(line: GuideLine, area: Rect) -> Option<GuideLine> {
 /// jumps straight to the first box past `start` and gives up as soon as one
 /// begins past `end`.
 pub(super) fn gap_crossed(
-    others: &[GuideBox],
+    others: &[ScanBox],
     left: Rect,
     axis: GuideAxis,
     start: f64,
@@ -249,19 +250,17 @@ pub(super) fn gap_span(left: Rect, right: Rect, axis: GuideAxis) -> (f64, f64) {
     (along_end(left, axis), along_start(right, axis))
 }
 
-/// Copy of the boxes sorted along `axis`, so the crossed-gap scans can stop as
-/// soon as a box starts past the gap they are testing.
-pub(super) fn sorted_along(boxes: &[GuideBox], axis: GuideAxis) -> Vec<GuideBox> {
+/// Compact copy of the boxes sorted along `axis`, so the crossed-gap scans can
+/// stop as soon as a box starts past the gap they are testing.
+pub(super) fn sorted_along(boxes: &[ScanBox], axis: GuideAxis) -> Vec<ScanBox> {
     let mut sorted = boxes.to_vec();
-    sorted.sort_by(|a, b| along_start(a.bounds, axis).total_cmp(&along_start(b.bounds, axis)));
+    sorted.sort_unstable_by(|a, b| {
+        along_start(a.bounds, axis).total_cmp(&along_start(b.bounds, axis))
+    });
     sorted
 }
 
-pub(super) fn ordered_pair(
-    left: GuideBox,
-    right: GuideBox,
-    axis: GuideAxis,
-) -> (GuideBox, GuideBox) {
+pub(super) fn ordered_pair(left: ScanBox, right: ScanBox, axis: GuideAxis) -> (ScanBox, ScanBox) {
     if along_start(left.bounds, axis) <= along_start(right.bounds, axis) {
         (left, right)
     } else {
@@ -269,18 +268,24 @@ pub(super) fn ordered_pair(
     }
 }
 
-/// Every pair of boxes, ordered along the axis, whose perpendicular extents
-/// are close enough to bound a spacing gap together.
-pub(super) fn inline_pairs(
-    others: &[GuideBox],
+/// Indices `(i, j)` into `ordered` (already sorted by `along_start` on `axis`)
+/// for every inline pair with a positive gap whose perpendicular extents share
+/// a lane. Storing `(u16, u16)` uses 4 bytes per pair instead of 224 bytes.
+pub(super) fn inline_pair_indices(
+    ordered: &[ScanBox],
     axis: GuideAxis,
     lane: f64,
-) -> Vec<(GuideBox, GuideBox)> {
+) -> Vec<(u16, u16)> {
     let mut pairs = Vec::new();
-    for (index, left) in others.iter().enumerate() {
-        for right in others.iter().skip(index + 1) {
+    for (i, left) in ordered.iter().enumerate() {
+        let left_end = along_end(left.bounds, axis);
+        // Since `ordered` is sorted by `along_start`, jump straight to the
+        // first box that begins strictly past `left_end`.
+        let first_right =
+            (i + 1) + ordered[i + 1..].partition_point(|r| along_start(r.bounds, axis) <= left_end);
+        for (offset, right) in ordered[first_right..].iter().enumerate() {
             if perpendicular_gap(left.bounds, right.bounds, axis) <= lane {
-                pairs.push(ordered_pair(*left, *right, axis));
+                pairs.push((i as u16, (first_right + offset) as u16));
             }
         }
     }

@@ -7,7 +7,8 @@ use super::geometry::{
     gap_crossed, gap_span, marker_lane, ordered_pair, same_gap, share_lane,
 };
 use super::{
-    GuideAxis, GuideBox, GuideCandidate, GuideKey, GuideKind, GuideLine, Tolerances, EPSILON,
+    GuideAxis, GuideBox, GuideCandidate, GuideKey, GuideKind, GuideLine, ScanBox, Tolerances,
+    EPSILON,
 };
 use crate::model::interaction::GuideFrame;
 use crate::model::Rect;
@@ -19,7 +20,7 @@ use crate::model::Rect;
 pub(super) fn alignment_guides(
     moving: Rect,
     moving_frame: GuideFrame,
-    others: &[GuideBox],
+    others: &[&GuideBox],
     key: GuideKey,
 ) -> Vec<GuideLine> {
     let axis = key.axis;
@@ -117,7 +118,7 @@ fn spacing_line(
 }
 
 /// The boxes a candidate's key names, in key order.
-fn selected_pair(boxes: &[GuideBox], key: GuideKey) -> Option<(GuideBox, GuideBox)> {
+fn selected_pair(boxes: &[ScanBox], key: GuideKey) -> Option<(ScanBox, ScanBox)> {
     let left = boxes.iter().find(|b| b.id == key.target_a)?;
     let right = boxes.iter().find(|b| b.id == key.target_b)?;
     Some((*left, *right))
@@ -125,8 +126,8 @@ fn selected_pair(boxes: &[GuideBox], key: GuideKey) -> Option<(GuideBox, GuideBo
 
 /// The band drawn across one inline pair's gap, in the pair's own lane.
 fn pair_band(
-    left: GuideBox,
-    right: GuideBox,
+    left: ScanBox,
+    right: ScanBox,
     axis: GuideAxis,
     marker: f64,
     kind: GuideKind,
@@ -202,7 +203,8 @@ pub(super) fn equal_spacing_guides(
         - tolerances.marker;
     let mut guides = Vec::new();
 
-    for (pair_left, pair_right) in &scan.pairs {
+    for &pair in &scan.pairs {
+        let (pair_left, pair_right) = scan.pair_boxes(pair);
         let (start, end) = gap_span(pair_left.bounds, pair_right.bounds, axis);
         if !same_gap(end - start, selected_gap) || moving_size >= end - start {
             continue;
@@ -284,7 +286,8 @@ pub(super) fn chain_spacing_guides(
         GuideKind::ChainSpacing,
     )];
 
-    for (pair_left, pair_right) in &scan.pairs {
+    for &pair in &scan.pairs {
+        let (pair_left, pair_right) = scan.pair_boxes(pair);
         let (start, end) = gap_span(pair_left.bounds, pair_right.bounds, axis);
         if !same_gap(end - start, chain_gap) {
             continue;
@@ -299,8 +302,8 @@ pub(super) fn chain_spacing_guides(
             continue;
         }
         guides.push(pair_band(
-            *pair_left,
-            *pair_right,
+            pair_left,
+            pair_right,
             axis,
             tolerances.marker,
             GuideKind::ChainSpacing,
@@ -324,7 +327,8 @@ pub(super) fn equal_spacing_run_lines(
     let axis = scan.axis;
     let mut runs: Vec<(f64, Vec<GuideLine>)> = Vec::new();
 
-    for (left, right) in &scan.pairs {
+    for &pair in &scan.pairs {
+        let (left, right) = scan.pair_boxes(pair);
         if !share_lane(moving, left.bounds, right.bounds, axis, tolerances.lane) {
             continue;
         }
@@ -346,8 +350,8 @@ pub(super) fn equal_spacing_run_lines(
             continue;
         }
         let line = pair_band(
-            *left,
-            *right,
+            left,
+            right,
             axis,
             tolerances.marker,
             GuideKind::EqualSpacing,

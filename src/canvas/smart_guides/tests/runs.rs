@@ -84,7 +84,14 @@ fn runs_need_two_matching_gaps() {
         guide(2, Rect::new(100.0, 0.0, 20.0, 20.0)),
         guide(3, Rect::new(600.0, 0.0, 20.0, 20.0)),
     ];
-    let scan = AxisScan::new(GuideAxis::Vertical, &boxes, GUIDE_LANE_PX);
+    let scan_boxes: Vec<ScanBox> = boxes
+        .iter()
+        .map(|b| ScanBox {
+            id: b.id,
+            bounds: b.bounds,
+        })
+        .collect();
+    let scan = AxisScan::new(GuideAxis::Vertical, &scan_boxes, GUIDE_LANE_PX);
     assert!(equal_spacing_run_lines(
         Rect::new(0.0, 0.0, 20.0, 20.0),
         &scan,
@@ -96,7 +103,14 @@ fn runs_need_two_matching_gaps() {
 #[test]
 fn runs_skip_a_gap_crossed_by_an_object() {
     let run_count = |boxes: &[GuideBox]| {
-        let scan = AxisScan::new(GuideAxis::Vertical, boxes, GUIDE_LANE_PX);
+        let scan_boxes: Vec<ScanBox> = boxes
+            .iter()
+            .map(|b| ScanBox {
+                id: b.id,
+                bounds: b.bounds,
+            })
+            .collect();
+        let scan = AxisScan::new(GuideAxis::Vertical, &scan_boxes, GUIDE_LANE_PX);
         equal_spacing_run_lines(
             Rect::new(0.0, 0.0, 20.0, 20.0),
             &scan,

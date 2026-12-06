@@ -139,15 +139,18 @@ fn layout_box_raw(
     let width = (data.width.abs() * width_ratio).max(1.0);
     let available_height = (data.height.abs() * height_ratio).max(1.0);
     let mut font_size = scaled_font_size(label, data.width, data.height);
-    let mut lines = wrap_text(raw, width, font_size);
+    // Find the fitting font size using an allocation-free line count before
+    // materializing the final wrapped `Vec<String>` once.
+    let mut line_count = count_wrapped_lines(raw, width, font_size);
     for _ in 0..24 {
-        let height = lines.len().max(1) as f64 * font_size * 1.2;
+        let height = line_count.max(1) as f64 * font_size * 1.2;
         if height <= available_height || font_size <= MIN_EMBEDDED_FONT_SIZE {
             break;
         }
         font_size = (font_size * 0.9).max(MIN_EMBEDDED_FONT_SIZE);
-        lines = wrap_text(raw, width, font_size);
+        line_count = count_wrapped_lines(raw, width, font_size);
     }
+    let lines = wrap_text(raw, width, font_size);
     let height = lines.len().max(1) as f64 * font_size * 1.2;
     EmbeddedTextLayout {
         center: Point::new(
@@ -268,54 +271,134 @@ pub fn layout_with_text(element: &Element, text: &str) -> Option<EmbeddedTextLay
     }
 }
 
-fn wrap_text(raw: &str, max_width: f64, font_size: f64) -> Vec<String> {
-    raw.split('\n')
-        .flat_map(|line| wrap_line(line, max_width, font_size))
-        .collect()
+/// Count wrapped lines without allocating intermediate `String`s or `Vec`s.
+/// Matches `wrap_text` line-breaking decisions identically.
+fn count_wrapped_lines(raw: &str, max_width: f64, font_size: f64) -> usize {
+    let space_w = measure_text_width(" ", font_size, FONT_FAMILY);
+    let mut total = 0usize;
+    for line in raw.split('\n') {
+        total += count_wrapped_line(line, max_width, font_size, space_w);
+    }
+    total
 }
 
-fn wrap_line(line: &str, max_width: f64, font_size: f64) -> Vec<String> {
+fn count_wrapped_line(line: &str, max_width: f64, font_size: f64, space_w: f64) -> usize {
     if line.is_empty() {
-        return vec![String::new()];
+        return 1;
     }
-    let mut result = Vec::new();
-    let mut current = String::new();
+    let mut lines = 0usize;
+    let mut cur_w = 0.0;
+    let mut has_cur = false;
+    let mut utf8 = [0u8; 4];
+
     for word in line.split_whitespace() {
-        let candidate = if current.is_empty() {
-            word.to_string()
-        } else {
-            format!("{current} {word}")
-        };
-        if measure_text_width(&candidate, font_size, FONT_FAMILY) <= max_width {
-            current = candidate;
-            continue;
-        }
-        if !current.is_empty() {
-            result.push(std::mem::take(&mut current));
-        }
-        let mut part = String::new();
-        for character in word.chars() {
-            if part.is_empty() {
-                part.push(character);
+        let word_w = measure_text_width(word, font_size, FONT_FAMILY);
+        if has_cur {
+            if cur_w + space_w + word_w <= max_width {
+                cur_w += space_w + word_w;
                 continue;
             }
-            part.push(character);
-            if measure_text_width(&part, font_size, FONT_FAMILY) > max_width {
-                // The character that overflowed starts the next part.
-                let last = part.pop().expect("a character was just pushed");
+            lines += 1;
+        }
+        if word_w <= max_width {
+            has_cur = true;
+            cur_w = word_w;
+            continue;
+        }
+        // Single word exceeds `max_width`: break by character incrementally.
+        let mut part_w = 0.0;
+        let mut has_part = false;
+        for ch in word.chars() {
+            let ch_w = measure_text_width(ch.encode_utf8(&mut utf8), font_size, FONT_FAMILY);
+            if !has_part {
+                part_w = ch_w;
+                has_part = true;
+                continue;
+            }
+            if part_w + ch_w > max_width {
+                lines += 1;
+                part_w = ch_w;
+            } else {
+                part_w += ch_w;
+            }
+        }
+        has_cur = has_part;
+        cur_w = part_w;
+    }
+    if has_cur {
+        lines += 1;
+    }
+    lines.max(1)
+}
+
+fn wrap_text(raw: &str, max_width: f64, font_size: f64) -> Vec<String> {
+    let space_w = measure_text_width(" ", font_size, FONT_FAMILY);
+    let mut out = Vec::new();
+    for line in raw.split('\n') {
+        wrap_line_into(line, max_width, font_size, space_w, &mut out);
+    }
+    out
+}
+
+fn wrap_line_into(
+    line: &str,
+    max_width: f64,
+    font_size: f64,
+    space_w: f64,
+    result: &mut Vec<String>,
+) {
+    if line.is_empty() {
+        result.push(String::new());
+        return;
+    }
+    let start_len = result.len();
+    let mut current = String::new();
+    let mut cur_w = 0.0;
+    let mut utf8 = [0u8; 4];
+
+    for word in line.split_whitespace() {
+        let word_w = measure_text_width(word, font_size, FONT_FAMILY);
+        if !current.is_empty() {
+            if cur_w + space_w + word_w <= max_width {
+                current.push(' ');
+                current.push_str(word);
+                cur_w += space_w + word_w;
+                continue;
+            }
+            result.push(std::mem::take(&mut current));
+        }
+        if word_w <= max_width {
+            current.push_str(word);
+            cur_w = word_w;
+            continue;
+        }
+        let mut part = String::new();
+        let mut part_w = 0.0;
+        for ch in word.chars() {
+            let ch_w = measure_text_width(ch.encode_utf8(&mut utf8), font_size, FONT_FAMILY);
+            if part.is_empty() {
+                part.push(ch);
+                part_w = ch_w;
+                continue;
+            }
+            if part_w + ch_w > max_width {
                 result.push(std::mem::take(&mut part));
-                part.push(last);
+                part.push(ch);
+                part_w = ch_w;
+            } else {
+                part.push(ch);
+                part_w += ch_w;
             }
         }
         current = part;
+        cur_w = part_w;
     }
     if !current.is_empty() {
         result.push(current);
     }
-    if result.is_empty() {
+    if result.len() == start_len {
         result.push(String::new());
     }
-    result
 }
 
 const MAX_FONT_SCALE: f64 = 4.0;
@@ -545,5 +628,27 @@ mod tests {
         let short_pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0)];
 
         assert!(layout_line_for_zoom(&shrunk, &short_pts, CurveMode::Straight, 0.5).is_none());
+    }
+
+    #[test]
+    fn count_wrapped_lines_matches_wrap_text() {
+        let cases = [
+            ("", 80.0, 16.0),
+            ("   \n\n  ", 80.0, 16.0),
+            ("short line", 200.0, 16.0),
+            (
+                "Distributed event pipeline service with supercalifragilisticexpialidocious word\nand a second paragraph",
+                90.0,
+                16.0,
+            ),
+            ("verylongwordwithoutspaces", 25.0, 14.0),
+        ];
+        for (raw, max_width, font_size) in cases {
+            assert_eq!(
+                count_wrapped_lines(raw, max_width, font_size),
+                wrap_text(raw, max_width, font_size).len(),
+                "mismatch for raw={raw:?}"
+            );
+        }
     }
 }

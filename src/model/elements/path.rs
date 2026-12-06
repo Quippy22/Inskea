@@ -128,7 +128,8 @@ pub fn eval_cubic_bezier(p0: &Point, p1: &Point, p2: &Point, p3: &Point, t: f64)
 }
 
 /// Test a query point against a cubic Bezier curve by subdividing it into
-/// `subdivisions` straight-line segments.
+/// `subdivisions` straight-line segments. Rejects early using the control-point
+/// convex hull AABB before subdividing.
 fn hit_test_cubic_bezier(
     p0: &Point,
     p1: &Point,
@@ -136,14 +137,31 @@ fn hit_test_cubic_bezier(
     p3: &Point,
     q: (f64, f64),
     tolerance: f64,
+    tol_sq: f64,
     subdivisions: usize,
 ) -> bool {
     let (qx, qy) = q;
-    let mut prev = eval_cubic_bezier(p0, p1, p2, p3, 0.0);
+    let min_x = p0.x.min(p1.x).min(p2.x).min(p3.x) - tolerance;
+    let max_x = p0.x.max(p1.x).max(p2.x).max(p3.x) + tolerance;
+    if qx < min_x || qx > max_x {
+        return false;
+    }
+    let min_y = p0.y.min(p1.y).min(p2.y).min(p3.y) - tolerance;
+    let max_y = p0.y.max(p1.y).max(p2.y).max(p3.y) + tolerance;
+    if qy < min_y || qy > max_y {
+        return false;
+    }
+
+    let qp = Point::new(qx, qy);
+    let mut prev = *p0;
+    let inv = 1.0 / subdivisions as f64;
     for i in 1..=subdivisions {
-        let t = i as f64 / subdivisions as f64;
-        let cur = eval_cubic_bezier(p0, p1, p2, p3, t);
-        if Point::dist_to_segment(Point::new(qx, qy), prev, cur) <= tolerance {
+        let cur = if i == subdivisions {
+            *p3
+        } else {
+            eval_cubic_bezier(p0, p1, p2, p3, i as f64 * inv)
+        };
+        if Point::dist_sq_to_segment(qp, prev, cur) <= tol_sq {
             return true;
         }
         prev = cur;
@@ -160,23 +178,25 @@ pub fn hit_test_path(points: &[Point], mode: CurveMode, point: (f64, f64), toler
     if points.is_empty() {
         return false;
     }
+    let tol_sq = tolerance * tolerance;
     for p in points {
-        if (px - p.x).hypot(py - p.y) <= tolerance {
+        let dx = px - p.x;
+        let dy = py - p.y;
+        if dx * dx + dy * dy <= tol_sq {
             return true;
         }
     }
+    let qp = Point::new(px, py);
     if points.len() <= 2 || mode == CurveMode::Straight {
-        for i in 1..points.len() {
-            let a = &points[i - 1];
-            let b = &points[i];
-            if Point::dist_to_segment(Point::new(px, py), *a, *b) <= tolerance {
+        for pair in points.windows(2) {
+            if Point::dist_sq_to_segment(qp, pair[0], pair[1]) <= tol_sq {
                 return true;
             }
         }
     } else {
         for i in 0..points.len() - 1 {
             if let Some((p0, p1, p2, p3)) = segment_cubic_bezier(points, i) {
-                if hit_test_cubic_bezier(&p0, &p1, &p2, &p3, point, tolerance, 12) {
+                if hit_test_cubic_bezier(&p0, &p1, &p2, &p3, point, tolerance, tol_sq, 12) {
                     return true;
                 }
             }

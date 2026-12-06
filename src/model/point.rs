@@ -77,18 +77,27 @@ impl Point {
         Rotation2D::from_radians(delta).rotate_in_place(self, other);
     }
 
-    /// Minimum distance from `p` to the line segment `a`–`b`.
-    pub fn dist_to_segment(p: Point, a: Point, b: Point) -> f64 {
+    /// Squared minimum distance from `p` to the line segment `a`–`b`.
+    #[inline]
+    pub fn dist_sq_to_segment(p: Point, a: Point, b: Point) -> f64 {
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let len2 = dx * dx + dy * dy;
         if len2 == 0.0 {
-            return ((p.x - a.x).powi(2) + (p.y - a.y).powi(2)).sqrt();
+            let ex = p.x - a.x;
+            let ey = p.y - a.y;
+            return ex * ex + ey * ey;
         }
         let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0);
-        let nx = a.x + t * dx;
-        let ny = a.y + t * dy;
-        ((p.x - nx).powi(2) + (p.y - ny).powi(2)).sqrt()
+        let ex = p.x - (a.x + t * dx);
+        let ey = p.y - (a.y + t * dy);
+        ex * ex + ey * ey
+    }
+
+    /// Minimum distance from `p` to the line segment `a`–`b`.
+    #[inline]
+    pub fn dist_to_segment(p: Point, a: Point, b: Point) -> f64 {
+        Self::dist_sq_to_segment(p, a, b).sqrt()
     }
 
     /// Un-rotate a point into the local frame of an element with the given bounding-box

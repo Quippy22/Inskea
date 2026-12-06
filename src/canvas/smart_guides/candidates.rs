@@ -2,97 +2,111 @@
 //! then a single winner per axis with hysteresis against the previous state.
 
 use super::geometry::{
-    along_end, along_start, features, gap_crossed, gap_span, inline_pairs, perpendicular_gap,
-    share_lane, sorted_along,
+    along_end, along_start, features, gap_crossed, gap_span, inline_pair_indices,
+    perpendicular_gap, share_lane, sorted_along,
 };
 use super::{
-    GuideAxis, GuideBox, GuideCandidate, GuideFeature, GuideKey, GuideKind, SmartGuideState,
-    Tolerances, FEATURES,
+    GuideAxis, GuideBox, GuideCandidate, GuideFeature, GuideKey, GuideKind, ScanBox,
+    SmartGuideState, Tolerances, FEATURES,
 };
 use crate::model::Rect;
 
-/// One axis' neighbourhood scan: the boxes sorted along the axis for the
-/// crossed-gap tests, and the inline pairs they form. The same scan backs the
-/// candidate search and the guides later drawn for its winner.
+/// One axis' neighbourhood scan: the compact boxes sorted along the axis for
+/// the crossed-gap tests, and the inline pairs they form as `(u16, u16)`
+/// indices into `ordered`.
 pub(super) struct AxisScan {
     pub(super) axis: GuideAxis,
-    pub(super) ordered: Vec<GuideBox>,
-    pub(super) pairs: Vec<(GuideBox, GuideBox)>,
+    pub(super) ordered: Vec<ScanBox>,
+    pub(super) pairs: Vec<(u16, u16)>,
 }
 
 impl AxisScan {
-    pub(super) fn new(axis: GuideAxis, near: &[GuideBox], lane: f64) -> Self {
+    pub(super) fn new(axis: GuideAxis, near: &[ScanBox], lane: f64) -> Self {
+        let ordered = sorted_along(near, axis);
+        let pairs = inline_pair_indices(&ordered, axis, lane);
         Self {
             axis,
-            ordered: sorted_along(near, axis),
-            pairs: inline_pairs(near, axis, lane),
+            ordered,
+            pairs,
         }
     }
 
-    /// Pick the candidate for this axis. A candidate that was active on the
-    /// previous frame stays active while it remains within the wider release
-    /// band; otherwise the closest candidate inside the acquisition band wins.
+    #[inline]
+    pub(super) fn pair_boxes(&self, (i, j): (u16, u16)) -> (ScanBox, ScanBox) {
+        (self.ordered[i as usize], self.ordered[j as usize])
+    }
+
+    /// Pick the candidate for this axis in a single allocation-free pass.
+    /// A candidate that was active on the previous frame stays active while it
+    /// remains within the wider release band; otherwise the closest candidate
+    /// inside the acquisition band wins.
     pub(super) fn candidate(
         &self,
         moving: Rect,
-        targets: &[GuideBox],
+        targets: &[&GuideBox],
         previous: &SmartGuideState,
         tolerances: &Tolerances,
     ) -> Option<GuideCandidate> {
-        let candidates = self.candidates(moving, targets, tolerances);
+        let active = previous
+            .active
+            .iter()
+            .find(|key| key.axis == self.axis)
+            .copied();
+        let search_tol = if active.is_some() {
+            tolerances.release
+        } else {
+            tolerances.acquire
+        };
+        let mut best_acquire: Option<GuideCandidate> = None;
+        let mut consider = |candidate: GuideCandidate| -> Option<GuideCandidate> {
+            if active == Some(candidate.key) && candidate.snap_delta.abs() <= tolerances.release {
+                return Some(candidate);
+            }
+            if candidate.snap_delta.abs() <= tolerances.acquire
+                && best_acquire
+                    .as_ref()
+                    .is_none_or(|cur| candidate_order(&candidate, cur).is_lt())
+            {
+                best_acquire = Some(candidate);
+            }
+            None
+        };
 
-        if let Some(active) = previous.active.iter().find(|key| key.axis == self.axis) {
-            if let Some(candidate) = candidates.iter().find(|c| c.key == *active) {
-                if candidate.snap_delta.abs() <= tolerances.release {
-                    return Some(*candidate);
+        for target in targets {
+            if let Some(candidate) =
+                alignment_candidate(moving, target, self.axis, tolerances.release)
+            {
+                if let Some(hit) = consider(candidate) {
+                    return Some(hit);
                 }
             }
         }
 
-        candidates
-            .into_iter()
-            .filter(|candidate| candidate.snap_delta.abs() <= tolerances.acquire)
-            .min_by(candidate_order)
-    }
-
-    fn candidates(
-        &self,
-        moving: Rect,
-        targets: &[GuideBox],
-        tolerances: &Tolerances,
-    ) -> Vec<GuideCandidate> {
-        let mut candidates = targets
-            .iter()
-            .filter_map(|target| {
-                alignment_candidate(moving, *target, self.axis, tolerances.release)
-            })
-            .collect::<Vec<_>>();
-
-        for (left, right) in &self.pairs {
-            if let Some(candidate) = spacing_candidate(
-                moving,
-                *left,
-                *right,
-                self.axis,
-                tolerances.lane,
-                tolerances.release,
-            ) {
-                candidates.push(candidate);
+        for &pair in &self.pairs {
+            let (left, right) = self.pair_boxes(pair);
+            if let Some(candidate) =
+                spacing_candidate(moving, left, right, self.axis, tolerances.lane, search_tol)
+            {
+                if let Some(hit) = consider(candidate) {
+                    return Some(hit);
+                }
             }
             if let Some(candidate) = chain_candidate(
                 moving,
                 &self.ordered,
-                *left,
-                *right,
+                left,
+                right,
                 self.axis,
                 tolerances.lane,
-                tolerances.release,
+                search_tol,
             ) {
-                candidates.push(candidate);
+                if let Some(hit) = consider(candidate) {
+                    return Some(hit);
+                }
             }
         }
 
-        candidates
+        best_acquire
     }
 }
 
@@ -106,7 +120,7 @@ fn per_target_order(a: &GuideCandidate, b: &GuideCandidate) -> std::cmp::Orderin
 
 fn alignment_candidate(
     moving: Rect,
-    target: GuideBox,
+    target: &GuideBox,
     axis: GuideAxis,
     tolerance: f64,
 ) -> Option<GuideCandidate> {
@@ -147,15 +161,13 @@ fn alignment_candidate(
 /// boxes, so the free space on either side is equal.
 fn spacing_candidate(
     moving: Rect,
-    left: GuideBox,
-    right: GuideBox,
+    left: ScanBox,
+    right: ScanBox,
     axis: GuideAxis,
     lane: f64,
     tolerance: f64,
 ) -> Option<GuideCandidate> {
-    if !share_lane(moving, left.bounds, right.bounds, axis, lane)
-        || perpendicular_gap(left.bounds, right.bounds, axis) > lane
-    {
+    if !share_lane(moving, left.bounds, right.bounds, axis, lane) {
         return None;
     }
 
@@ -194,9 +206,9 @@ fn spacing_candidate(
 /// inline pair, to match the pair's gap and grow the chain by one link.
 fn chain_candidate(
     moving: Rect,
-    nearby: &[GuideBox],
-    left: GuideBox,
-    right: GuideBox,
+    nearby: &[ScanBox],
+    left: ScanBox,
+    right: ScanBox,
     axis: GuideAxis,
     lane: f64,
     tolerance: f64,

@@ -54,11 +54,14 @@ pub(crate) fn render_points_for_zoom<'a>(
     let eff_zoom = zoom.max(0.05);
     let epsilon = (1.5 / eff_zoom).max(1.5);
     let min_step = epsilon * 0.5;
+    let min_step_sq = min_step * min_step;
     let mut decimated = Vec::with_capacity(points.len() / 2 + 2);
     decimated.push(points[0]);
     let mut last = points[0];
     for &p in &points[1..points.len() - 1] {
-        if (p.x - last.x).hypot(p.y - last.y) >= min_step {
+        let dx = p.x - last.x;
+        let dy = p.y - last.y;
+        if dx * dx + dy * dy >= min_step_sq {
             decimated.push(p);
             last = p;
         }
@@ -80,29 +83,31 @@ fn simplify_points(points: &[Point], epsilon: f64) -> Vec<Point> {
         return points.to_vec();
     }
 
+    let epsilon_sq = epsilon * epsilon;
     let mut keep = vec![false; n];
     keep[0] = true;
     keep[n - 1] = true;
 
-    let mut stack = vec![(0usize, n - 1)];
+    let mut stack = Vec::with_capacity(32);
+    stack.push((0usize, n - 1));
     while let Some((start, end)) = stack.pop() {
         if end <= start + 1 {
             continue;
         }
         let a = points[start];
         let b = points[end];
-        let mut max_dist = 0.0;
+        let mut max_dist_sq = 0.0;
         let mut max_idx = start;
 
         for (i, &p) in points.iter().enumerate().take(end).skip(start + 1) {
-            let dist = Point::dist_to_segment(p, a, b);
-            if dist > max_dist {
-                max_dist = dist;
+            let dist_sq = Point::dist_sq_to_segment(p, a, b);
+            if dist_sq > max_dist_sq {
+                max_dist_sq = dist_sq;
                 max_idx = i;
             }
         }
 
-        if max_dist > epsilon {
+        if max_dist_sq > epsilon_sq {
             keep[max_idx] = true;
             stack.push((start, max_idx));
             stack.push((max_idx, end));
@@ -141,7 +146,8 @@ impl UpdateDrag for Freehand {
         if let Some(last) = self.points.last() {
             let dx = current.x - last.x;
             let dy = current.y - last.y;
-            if dx.hypot(dy) < MIN_SAMPLE_DIST_PX / zoom {
+            let min_dist = MIN_SAMPLE_DIST_PX / zoom;
+            if dx * dx + dy * dy < min_dist * min_dist {
                 return;
             }
         }

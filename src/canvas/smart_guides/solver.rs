@@ -4,14 +4,14 @@
 use super::candidates::AxisScan;
 use super::geometry::{
     along_cross, along_end, along_start, axis_point, clamp_guide, cross_end, cross_start,
-    intersects, rect_distance,
+    intersects, rect_distance_sq,
 };
 use super::guides::{
     alignment_guides, chain_spacing_guides, equal_spacing_guides, equal_spacing_run_lines,
 };
 use super::{
-    GuideAxis, GuideBox, GuideKind, GuideLabel, GuideLine, GuideResolution, SmartGuideState,
-    Tolerances, GUIDE_MAX_PAIR_TARGETS,
+    GuideAxis, GuideBox, GuideKind, GuideLabel, GuideLine, GuideResolution, ScanBox,
+    SmartGuideState, Tolerances, GUIDE_MAX_PAIR_TARGETS,
 };
 use crate::model::interaction::GuideFrame;
 use crate::model::Rect;
@@ -66,11 +66,26 @@ pub fn resolve_move(
     previous: &SmartGuideState,
 ) -> GuideResolution {
     let tolerances = Tolerances::for_zoom(zoom);
-    let all: Vec<GuideBox> = others
-        .iter()
-        .filter(|other| intersects(other.bounds, visible))
-        .copied()
-        .collect();
+    let reach_sq = tolerances.reach * tolerances.reach;
+    let mut all: Vec<&GuideBox> = Vec::with_capacity(others.len().min(64));
+    let mut near: Vec<(f64, ScanBox)> =
+        Vec::with_capacity(GUIDE_MAX_PAIR_TARGETS.min(others.len()));
+    for other in others {
+        if !intersects(other.bounds, visible) {
+            continue;
+        }
+        all.push(other);
+        let dist_sq = rect_distance_sq(proposed, other.bounds);
+        if dist_sq <= reach_sq {
+            near.push((
+                dist_sq,
+                ScanBox {
+                    id: other.id,
+                    bounds: other.bounds,
+                },
+            ));
+        }
+    }
     if all.is_empty() {
         return GuideResolution::default();
     }
@@ -78,20 +93,14 @@ pub fn resolve_move(
     // Alignment reads every visible target; the spacing and chain scans are
     // quadratic in the boxes sharing a lane, so they only look at the ones
     // close enough to matter.
-    let mut near: Vec<GuideBox> = all
-        .iter()
-        .copied()
-        .filter(|other| rect_distance(proposed, other.bounds) <= tolerances.reach)
-        .collect();
     if near.len() > GUIDE_MAX_PAIR_TARGETS {
-        near.select_nth_unstable_by(GUIDE_MAX_PAIR_TARGETS, |a, b| {
-            rect_distance(proposed, a.bounds).total_cmp(&rect_distance(proposed, b.bounds))
-        });
+        near.select_nth_unstable_by(GUIDE_MAX_PAIR_TARGETS, |a, b| a.0.total_cmp(&b.0));
         near.truncate(GUIDE_MAX_PAIR_TARGETS);
     }
+    let near_boxes: Vec<ScanBox> = near.into_iter().map(|(_, b)| b).collect();
 
-    let vertical = AxisScan::new(GuideAxis::Vertical, &near, tolerances.lane);
-    let horizontal = AxisScan::new(GuideAxis::Horizontal, &near, tolerances.lane);
+    let vertical = AxisScan::new(GuideAxis::Vertical, &near_boxes, tolerances.lane);
+    let horizontal = AxisScan::new(GuideAxis::Horizontal, &near_boxes, tolerances.lane);
     let vertical_choice = vertical.candidate(proposed, &all, previous, &tolerances);
     let horizontal_choice = horizontal.candidate(proposed, &all, previous, &tolerances);
 

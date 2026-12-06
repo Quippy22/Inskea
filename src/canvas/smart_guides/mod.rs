@@ -140,6 +140,14 @@ pub struct GuideBox {
     pub frame: GuideFrame,
 }
 
+/// Compact 40-byte entry stored inside [`candidates::AxisScan`] (omits
+/// [`GuideFrame`], which is only needed when emitting alignment guide lines).
+#[derive(Clone, Copy)]
+pub(super) struct ScanBox {
+    pub(super) id: ElementId,
+    pub(super) bounds: Rect,
+}
+
 #[derive(Clone, Copy)]
 struct GuideCandidate {
     key: GuideKey,
