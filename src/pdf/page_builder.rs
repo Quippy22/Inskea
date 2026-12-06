@@ -456,82 +456,63 @@ impl PageBuilder {
         if r <= 0.5 {
             write_f2_op(&mut self.out, &[x_pt, y_pt, w_pt, h_pt], b" re\n");
         } else {
-            let rk = r * 0.55228475;
-            self.write_moveto(x_pt + r, y_pt);
-            self.write_lineto(x_pt + w_pt - r, y_pt);
-            self.write_curveto(
-                x_pt + w_pt - r + rk,
-                y_pt,
-                x_pt + w_pt,
-                y_pt + r - rk,
-                x_pt + w_pt,
-                y_pt + r,
-            );
-            self.write_lineto(x_pt + w_pt, y_pt + h_pt - r);
-            self.write_curveto(
-                x_pt + w_pt,
-                y_pt + h_pt - r + rk,
-                x_pt + w_pt - r + rk,
-                y_pt + h_pt,
-                x_pt + w_pt - r,
-                y_pt + h_pt,
-            );
-            self.write_lineto(x_pt + r, y_pt + h_pt);
-            self.write_curveto(
-                x_pt + r - rk,
-                y_pt + h_pt,
-                x_pt,
-                y_pt + h_pt - r + rk,
-                x_pt,
-                y_pt + h_pt - r,
-            );
-            self.write_lineto(x_pt, y_pt + r);
-            self.write_curveto(x_pt, y_pt + r - rk, x_pt + r - rk, y_pt, x_pt + r, y_pt);
+            let (x0, x1, y0, y1, rk) = (x_pt, x_pt + w_pt, y_pt, y_pt + h_pt, r * 0.55228475);
+            self.write_moveto(x0 + r, y0);
+            for (lx, ly, c) in [
+                (x1 - r, y0, [x1 - r + rk, y0, x1, y0 + r - rk, x1, y0 + r]),
+                (x1, y1 - r, [x1, y1 - r + rk, x1 - r + rk, y1, x1 - r, y1]),
+                (x0 + r, y1, [x0 + r - rk, y1, x0, y1 - r + rk, x0, y1 - r]),
+                (x0, y0 + r, [x0, y0 + r - rk, x0 + r - rk, y0, x0 + r, y0]),
+            ] {
+                self.write_lineto(lx, ly);
+                write_f2_op(&mut self.out, &c, b" c\n");
+            }
             self.out.extend_from_slice(b"h\n");
         }
     }
 
     pub(super) fn render_ellipse_path(&mut self, cx: f64, cy: f64, rx: f64, ry: f64) {
-        let cx_pt = self.map_x(cx);
-        let cy_pt = self.map_y(cy);
-        let rx_pt = px_to_pt(rx);
-        let ry_pt = px_to_pt(ry);
-        let kx = rx_pt * 0.55228475;
-        let ky = ry_pt * 0.55228475;
+        let (cx_pt, cy_pt, rx_pt, ry_pt) =
+            (self.map_x(cx), self.map_y(cy), px_to_pt(rx), px_to_pt(ry));
+        let (kx, ky) = (rx_pt * 0.55228475, ry_pt * 0.55228475);
 
         self.write_moveto(cx_pt + rx_pt, cy_pt);
-        self.write_curveto(
-            cx_pt + rx_pt,
-            cy_pt + ky,
-            cx_pt + kx,
-            cy_pt + ry_pt,
-            cx_pt,
-            cy_pt + ry_pt,
-        );
-        self.write_curveto(
-            cx_pt - kx,
-            cy_pt + ry_pt,
-            cx_pt - rx_pt,
-            cy_pt + ky,
-            cx_pt - rx_pt,
-            cy_pt,
-        );
-        self.write_curveto(
-            cx_pt - rx_pt,
-            cy_pt - ky,
-            cx_pt - kx,
-            cy_pt - ry_pt,
-            cx_pt,
-            cy_pt - ry_pt,
-        );
-        self.write_curveto(
-            cx_pt + kx,
-            cy_pt - ry_pt,
-            cx_pt + rx_pt,
-            cy_pt - ky,
-            cx_pt + rx_pt,
-            cy_pt,
-        );
+        for c in [
+            [
+                cx_pt + rx_pt,
+                cy_pt + ky,
+                cx_pt + kx,
+                cy_pt + ry_pt,
+                cx_pt,
+                cy_pt + ry_pt,
+            ],
+            [
+                cx_pt - kx,
+                cy_pt + ry_pt,
+                cx_pt - rx_pt,
+                cy_pt + ky,
+                cx_pt - rx_pt,
+                cy_pt,
+            ],
+            [
+                cx_pt - rx_pt,
+                cy_pt - ky,
+                cx_pt - kx,
+                cy_pt - ry_pt,
+                cx_pt,
+                cy_pt - ry_pt,
+            ],
+            [
+                cx_pt + kx,
+                cy_pt - ry_pt,
+                cx_pt + rx_pt,
+                cy_pt - ky,
+                cx_pt + rx_pt,
+                cy_pt,
+            ],
+        ] {
+            write_f2_op(&mut self.out, &c, b" c\n");
+        }
         self.out.extend_from_slice(b"h\n");
     }
 

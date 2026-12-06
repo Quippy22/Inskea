@@ -188,13 +188,7 @@ impl Scene {
     }
 
     fn box_world_pos(&self, id: ElementId) -> Option<Point> {
-        self.with_element(id, |el, origin| {
-            is_box_element(el).then(|| {
-                let wp = el.data().world_point;
-                Point::new(wp.x + origin.x, wp.y + origin.y)
-            })
-        })
-        .flatten()
+        self.box_world_pos_and_order(id).map(|(pos, _)| pos)
     }
 
     fn box_world_pos_and_order(&self, id: ElementId) -> Option<(Point, u64)> {
