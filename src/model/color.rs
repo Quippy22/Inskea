@@ -67,12 +67,6 @@ impl Color {
         String::from(std::str::from_utf8(&buf).expect("ASCII hex"))
     }
 
-    /// Raw `[r, g, b]` channel bytes.
-    #[inline]
-    pub(crate) fn rgb(self) -> [u8; 3] {
-        self.0
-    }
-
     /// Append `#rrggbb` directly to `out` without allocating an intermediate `String`.
     #[inline]
     pub(crate) fn write_hex(self, out: &mut String) {

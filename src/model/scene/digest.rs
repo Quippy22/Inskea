@@ -1,21 +1,17 @@
-use crate::catalogue::Snippet;
-use crate::model::elements::text::WrappedText;
-use crate::model::elements::{
-    Chart, ChartItem, ConnectionEnd, Connector, Element, ElementData, ElementStyle, Ellipse,
-    EmbeddedText, Frame, Freehand, Image, Line, LineStyle, Rectangle, Text,
-};
-use crate::model::{Color, Group, Point};
-
-use super::chunks::chunk_origin;
 use super::Scene;
+use serde::ser::{
+    self, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple,
+    SerializeTupleStruct, SerializeTupleVariant, Serializer,
+};
+use serde::Serialize;
+use std::fmt;
 
 /// 128-bit deterministic world-space content digest of a [`Scene`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneDigest(u64, u64);
 
-/// Compact 32-byte fingerprint of a saved [`Scene`], replacing a full duplicate
-/// `Scene` clone in memory while preserving exact dirty-state semantics (including
-/// clearing the dirty flag when edits are undone back to the saved state).
+/// Compact 32-byte fingerprint of a saved [`Scene`], replacing a duplicate
+/// `Scene` clone in memory while preserving exact dirty-state semantics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneBaseline {
     render_generation: u32,
@@ -24,7 +20,6 @@ pub struct SceneBaseline {
 }
 
 impl SceneBaseline {
-    /// Capture a baseline for `scene` without cloning any element payloads.
     pub fn capture(scene: &Scene) -> Self {
         Self {
             render_generation: scene.render_generation,
@@ -33,10 +28,6 @@ impl SceneBaseline {
         }
     }
 
-    /// True when `scene` has the exact same persisted content as this baseline.
-    ///
-    /// Takes an O(1) fast path whenever the scene has not been mutated since the
-    /// baseline was captured; otherwise compares cached 128-bit world-space digests.
     #[inline]
     pub fn is_clean(&self, scene: &Scene) -> bool {
         if self.render_generation == scene.render_generation
@@ -47,14 +38,28 @@ impl SceneBaseline {
         scene.content_digest() == self.digest
     }
 
-    /// True when `scene` differs from this baseline.
     #[inline]
     pub fn is_dirty(&self, scene: &Scene) -> bool {
         !self.is_clean(scene)
     }
 }
 
-/// Dual-lane 128-bit non-cryptographic streaming hasher (zero heap allocation).
+#[derive(Debug)]
+struct DigestError;
+impl fmt::Display for DigestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("digest serialization failed")
+    }
+}
+impl std::error::Error for DigestError {}
+impl ser::Error for DigestError {
+    fn custom<T: fmt::Display>(_msg: T) -> Self {
+        Self
+    }
+}
+
+/// Zero-allocation 128-bit `serde::Serializer` that hashes `Scene`'s existing
+/// zero-clone world-space serialization directly without formatting JSON.
 struct DigestHasher {
     h1: u64,
     h2: u64,
@@ -74,7 +79,7 @@ impl DigestHasher {
     }
 
     #[inline]
-    fn write_u64(&mut self, v: u64) {
+    fn mix(&mut self, v: u64) {
         self.h1 = (self.h1 ^ v).rotate_left(27).wrapping_mul(Self::K1);
         self.h2 = (self.h2 ^ v.wrapping_add(Self::K2))
             .rotate_left(31)
@@ -82,28 +87,91 @@ impl DigestHasher {
     }
 
     #[inline]
-    fn write_u8(&mut self, v: u8) {
-        self.write_u64(u64::from(v));
+    fn mix_bytes(&mut self, bytes: &[u8]) {
+        self.mix(bytes.len() as u64);
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            self.mix(u64::from_le_bytes(chunk));
+        }
+        if !rem.is_empty() {
+            let mut tail = [0u8; 8];
+            tail[..rem.len()].copy_from_slice(rem);
+            self.mix(u64::from_le_bytes(tail));
+        }
     }
 
     #[inline]
-    fn write_bool(&mut self, v: bool) {
-        self.write_u8(u8::from(v));
+    fn finish(mut self) -> SceneDigest {
+        self.mix(0xff51_afd7_ed55_8ccd);
+        self.mix(0xc4ce_b9fe_1a85_ec53);
+        SceneDigest(self.h1, self.h2)
     }
+}
+
+type Res = Result<(), DigestError>;
+
+impl Serializer for &mut DigestHasher {
+    type Ok = ();
+    type Error = DigestError;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
 
     #[inline]
-    fn write_u32(&mut self, v: u32) {
-        self.write_u64(u64::from(v));
+    fn serialize_bool(self, v: bool) -> Res {
+        self.mix(u64::from(v));
+        Ok(())
     }
-
     #[inline]
-    fn write_usize(&mut self, v: usize) {
-        self.write_u64(v as u64);
+    fn serialize_i8(self, v: i8) -> Res {
+        self.mix(v as u64);
+        Ok(())
     }
-
     #[inline]
-    fn write_f64(&mut self, v: f64) {
-        // Canonicalize -0.0 == +0.0 and NaN so equal floats always hash identically.
+    fn serialize_i16(self, v: i16) -> Res {
+        self.mix(v as u64);
+        Ok(())
+    }
+    #[inline]
+    fn serialize_i32(self, v: i32) -> Res {
+        self.mix(v as u64);
+        Ok(())
+    }
+    #[inline]
+    fn serialize_i64(self, v: i64) -> Res {
+        self.mix(v as u64);
+        Ok(())
+    }
+    #[inline]
+    fn serialize_u8(self, v: u8) -> Res {
+        self.mix(u64::from(v));
+        Ok(())
+    }
+    #[inline]
+    fn serialize_u16(self, v: u16) -> Res {
+        self.mix(u64::from(v));
+        Ok(())
+    }
+    #[inline]
+    fn serialize_u32(self, v: u32) -> Res {
+        self.mix(u64::from(v));
+        Ok(())
+    }
+    #[inline]
+    fn serialize_u64(self, v: u64) -> Res {
+        self.mix(v);
+        Ok(())
+    }
+    #[inline]
+    fn serialize_f32(self, v: f32) -> Res {
+        self.serialize_f64(f64::from(v))
+    }
+    #[inline]
+    fn serialize_f64(self, v: f64) -> Res {
         let bits = if v == 0.0 {
             0
         } else if v.is_nan() {
@@ -111,329 +179,198 @@ impl DigestHasher {
         } else {
             v.to_bits()
         };
-        self.write_u64(bits);
+        self.mix(bits);
+        Ok(())
     }
-
     #[inline]
-    fn write_opt_f64(&mut self, v: Option<f64>) {
-        match v {
-            None => self.write_u8(0),
-            Some(x) => {
-                self.write_u8(1);
-                self.write_f64(x);
-            }
-        }
+    fn serialize_char(self, v: char) -> Res {
+        self.mix(u64::from(v as u32));
+        Ok(())
     }
-
     #[inline]
-    fn write_bytes(&mut self, bytes: &[u8]) {
-        self.write_usize(bytes.len());
-        let (chunks, rem) = bytes.as_chunks::<8>();
-        for &chunk in chunks {
-            self.write_u64(u64::from_le_bytes(chunk));
-        }
-        if !rem.is_empty() {
-            let mut tail = [0u8; 8];
-            tail[..rem.len()].copy_from_slice(rem);
-            self.write_u64(u64::from_le_bytes(tail));
-        }
+    fn serialize_str(self, v: &str) -> Res {
+        self.mix_bytes(v.as_bytes());
+        Ok(())
     }
-
     #[inline]
-    fn write_str(&mut self, s: &str) {
-        self.write_bytes(s.as_bytes());
+    fn serialize_bytes(self, v: &[u8]) -> Res {
+        self.mix_bytes(v);
+        Ok(())
     }
-
     #[inline]
-    fn write_color(&mut self, c: Color) {
-        let [r, g, b] = c.rgb();
-        self.write_u64((u64::from(r) << 16) | (u64::from(g) << 8) | u64::from(b));
+    fn serialize_none(self) -> Res {
+        self.mix(0);
+        Ok(())
     }
-
     #[inline]
-    fn write_point(&mut self, p: Point, origin: Point) {
-        self.write_f64(p.x + origin.x);
-        self.write_f64(p.y + origin.y);
+    fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> Res {
+        self.mix(1);
+        v.serialize(self)
     }
-
     #[inline]
-    fn write_binding(&mut self, b: Option<ConnectionEnd>) {
-        match b {
-            None => self.write_u8(0),
-            Some(ConnectionEnd { element, point }) => {
-                self.write_u8(1);
-                self.write_u64(element);
-                self.write_u8(point);
-            }
-        }
+    fn serialize_unit(self) -> Res {
+        self.mix(2);
+        Ok(())
     }
-
-    fn write_wrapped_text(&mut self, w: &WrappedText) {
-        self.write_str(&w.raw);
-        self.write_usize(w.lines.len());
-        for line in w.lines.iter() {
-            self.write_str(line);
-        }
+    #[inline]
+    fn serialize_unit_struct(self, _: &'static str) -> Res {
+        self.mix(3);
+        Ok(())
     }
-
-    fn write_embedded_text(&mut self, t: &Option<Box<EmbeddedText>>) {
-        match t {
-            None => self.write_u8(0),
-            Some(boxed) => {
-                let EmbeddedText {
-                    wrapped,
-                    color,
-                    font_size,
-                    reference_width,
-                    reference_height,
-                } = boxed.as_ref();
-                self.write_u8(1);
-                self.write_wrapped_text(wrapped);
-                self.write_color(*color);
-                self.write_f64(*font_size);
-                self.write_f64(*reference_width);
-                self.write_f64(*reference_height);
-            }
-        }
+    #[inline]
+    fn serialize_unit_variant(self, _: &'static str, idx: u32, _: &'static str) -> Res {
+        self.mix(u64::from(idx) ^ 0x1000);
+        Ok(())
     }
-
-    fn write_style(&mut self, style: &ElementStyle) {
-        let ElementStyle {
-            stroke_color,
-            fill_color,
-            stroke_width,
-            font_size,
-            stroke_style,
-            edge_style,
-            roundness,
-            opacity,
-        } = style;
-        self.write_color(*stroke_color);
-        match fill_color {
-            None => self.write_u8(0),
-            Some(c) => {
-                self.write_u8(1);
-                self.write_color(*c);
-            }
-        }
-        self.write_f64(*stroke_width);
-        self.write_f64(*font_size);
-        self.write_u8(*stroke_style as u8);
-        self.write_u8(*edge_style as u8);
-        self.write_f64(*roundness);
-        self.write_f64(*opacity);
+    #[inline]
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(self, _: &'static str, v: &T) -> Res {
+        v.serialize(self)
     }
-
-    fn write_line_style(&mut self, ls: &LineStyle) {
-        let LineStyle {
-            curve_mode,
-            has_start_arrowhead,
-            has_end_arrowhead,
-        } = ls;
-        self.write_u8(*curve_mode as u8);
-        self.write_bool(*has_start_arrowhead);
-        self.write_bool(*has_end_arrowhead);
+    #[inline]
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        idx: u32,
+        _: &'static str,
+        v: &T,
+    ) -> Res {
+        self.mix(u64::from(idx) ^ 0x2000);
+        v.serialize(self)
     }
-
-    fn write_element_data(&mut self, data: &ElementData, origin: Point) {
-        let ElementData {
-            id,
-            world_point,
-            width,
-            height,
-            rotation,
-            style,
-            embedded_text,
-        } = data;
-        self.write_u64(*id);
-        self.write_point(*world_point, origin);
-        self.write_f64(*width);
-        self.write_f64(*height);
-        self.write_f64(*rotation);
-        self.write_style(style);
-        self.write_embedded_text(embedded_text);
+    #[inline]
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self, DigestError> {
+        self.mix(0x3001);
+        Ok(self)
     }
-
-    fn write_element(&mut self, el: &Element, origin: Point) {
-        match el {
-            Element::Rectangle(Rectangle { data }) => {
-                self.write_u8(0);
-                self.write_element_data(data, origin);
-            }
-            Element::Ellipse(Ellipse { data }) => {
-                self.write_u8(1);
-                self.write_element_data(data, origin);
-            }
-            Element::Line(Line {
-                data,
-                points,
-                line_style,
-            }) => {
-                self.write_u8(2);
-                self.write_element_data(data, origin);
-                self.write_usize(points.len());
-                for &p in points.iter() {
-                    self.write_point(p, origin);
-                }
-                self.write_line_style(line_style);
-            }
-            Element::Connector(c) => {
-                let Connector {
-                    data,
-                    points,
-                    line_style,
-                    variant,
-                    start_binding,
-                    end_binding,
-                    curve_bend,
-                    elbow_split,
-                    elbow_bends,
-                    elbow_angle,
-                } = c.as_ref();
-                self.write_u8(3);
-                self.write_element_data(data, origin);
-                self.write_usize(points.len());
-                for &p in points.iter() {
-                    self.write_point(p, origin);
-                }
-                self.write_line_style(line_style);
-                self.write_u8(*variant as u8);
-                self.write_binding(*start_binding);
-                self.write_binding(*end_binding);
-                self.write_opt_f64(*curve_bend);
-                self.write_opt_f64(*elbow_split);
-                self.write_usize(elbow_bends.len());
-                for &b in elbow_bends {
-                    self.write_f64(b.x);
-                    self.write_f64(b.y);
-                }
-                self.write_f64(*elbow_angle);
-            }
-            Element::Text(t) => {
-                let Text {
-                    data,
-                    wrapped,
-                    align,
-                } = t.as_ref();
-                self.write_u8(4);
-                self.write_element_data(data, origin);
-                self.write_wrapped_text(wrapped);
-                self.write_u8(*align as u8);
-            }
-            Element::Freehand(Freehand { data, points }) => {
-                self.write_u8(5);
-                self.write_element_data(data, origin);
-                self.write_usize(points.len());
-                for &p in points {
-                    self.write_point(p, origin);
-                }
-            }
-            Element::Image(Image { data, src }) => {
-                self.write_u8(6);
-                self.write_element_data(data, origin);
-                self.write_str(src);
-            }
-            Element::Chart(c) => {
-                let Chart {
-                    data,
-                    kind,
-                    palette,
-                    title,
-                    items,
-                    show_grid,
-                    show_labels,
-                    show_values,
-                    show_legend,
-                } = c.as_ref();
-                self.write_u8(7);
-                self.write_element_data(data, origin);
-                self.write_u8(*kind as u8);
-                self.write_u8(*palette as u8);
-                self.write_str(title);
-                self.write_usize(items.len());
-                for ChartItem { label, value } in items {
-                    self.write_str(label);
-                    self.write_f64(*value);
-                }
-                self.write_bool(*show_grid);
-                self.write_bool(*show_labels);
-                self.write_bool(*show_values);
-                self.write_bool(*show_legend);
-            }
-            Element::Frame(f) => {
-                let Frame {
-                    data,
-                    name,
-                    preset,
-                    orientation,
-                    frame_order,
-                } = f.as_ref();
-                self.write_u8(8);
-                self.write_element_data(data, origin);
-                self.write_str(name);
-                self.write_u8(*preset as u8);
-                self.write_u8(*orientation as u8);
-                self.write_u32(*frame_order);
-            }
-        }
+    #[inline]
+    fn serialize_tuple(self, _: usize) -> Result<Self, DigestError> {
+        self.mix(0x3002);
+        Ok(self)
     }
-
-    fn write_groups(&mut self, groups: &[Group]) {
-        self.write_usize(groups.len());
-        for Group { id, members } in groups {
-            self.write_u64(*id);
-            self.write_usize(members.len());
-            for &member in members {
-                self.write_u64(member);
-            }
-        }
+    #[inline]
+    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, DigestError> {
+        self.mix(0x3003);
+        Ok(self)
     }
-
-    fn write_snippet(&mut self, snippet: &Snippet) {
-        let Snippet {
-            id,
-            name,
-            starred,
-            elements,
-            groups,
-        } = snippet;
-        self.write_str(id);
-        self.write_str(name);
-        self.write_bool(*starred);
-        self.write_usize(elements.len());
-        let zero = Point::new(0.0, 0.0);
-        for el in elements {
-            self.write_element(el, zero);
-        }
-        self.write_groups(groups);
+    #[inline]
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        idx: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, DigestError> {
+        self.mix(u64::from(idx) ^ 0x3004);
+        Ok(self)
     }
+    #[inline]
+    fn serialize_map(self, _: Option<usize>) -> Result<Self, DigestError> {
+        self.mix(0x3005);
+        Ok(self)
+    }
+    #[inline]
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, DigestError> {
+        self.mix(0x3006);
+        Ok(self)
+    }
+    #[inline]
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        idx: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, DigestError> {
+        self.mix(u64::from(idx) ^ 0x3007);
+        Ok(self)
+    }
+}
 
-    fn finish(self) -> SceneDigest {
-        let mix = |mut z: u64| {
-            z = (z ^ (z >> 30)).wrapping_mul(Self::K2);
-            z = (z ^ (z >> 27)).wrapping_mul(Self::K3);
-            z ^ (z >> 31)
-        };
-        let a = mix(self.h1 ^ self.h2.rotate_left(17));
-        let b = mix(self.h2 ^ self.h1.rotate_left(43) ^ Self::K1);
-        SceneDigest(a, b)
+impl SerializeSeq for &mut DigestHasher {
+    type Ok = ();
+    type Error = DigestError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Res {
+        v.serialize(&mut **self)
+    }
+    fn end(self) -> Res {
+        self.mix(0x4001);
+        Ok(())
+    }
+}
+impl SerializeTuple for &mut DigestHasher {
+    type Ok = ();
+    type Error = DigestError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Res {
+        v.serialize(&mut **self)
+    }
+    fn end(self) -> Res {
+        self.mix(0x4002);
+        Ok(())
+    }
+}
+impl SerializeTupleStruct for &mut DigestHasher {
+    type Ok = ();
+    type Error = DigestError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> Res {
+        v.serialize(&mut **self)
+    }
+    fn end(self) -> Res {
+        self.mix(0x4003);
+        Ok(())
+    }
+}
+impl SerializeTupleVariant for &mut DigestHasher {
+    type Ok = ();
+    type Error = DigestError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> Res {
+        v.serialize(&mut **self)
+    }
+    fn end(self) -> Res {
+        self.mix(0x4004);
+        Ok(())
+    }
+}
+impl SerializeMap for &mut DigestHasher {
+    type Ok = ();
+    type Error = DigestError;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, k: &T) -> Res {
+        k.serialize(&mut **self)
+    }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, v: &T) -> Res {
+        v.serialize(&mut **self)
+    }
+    fn end(self) -> Res {
+        self.mix(0x4005);
+        Ok(())
+    }
+}
+impl SerializeStruct for &mut DigestHasher {
+    type Ok = ();
+    type Error = DigestError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, k: &'static str, v: &T) -> Res {
+        self.mix_bytes(k.as_bytes());
+        v.serialize(&mut **self)
+    }
+    fn end(self) -> Res {
+        self.mix(0x4006);
+        Ok(())
+    }
+}
+impl SerializeStructVariant for &mut DigestHasher {
+    type Ok = ();
+    type Error = DigestError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, k: &'static str, v: &T) -> Res {
+        self.mix_bytes(k.as_bytes());
+        v.serialize(&mut **self)
+    }
+    fn end(self) -> Res {
+        self.mix(0x4007);
+        Ok(())
     }
 }
 
 pub(super) fn compute_scene_digest(scene: &Scene) -> SceneDigest {
     let mut hasher = DigestHasher::new();
-    hasher.write_u64(scene.next_id);
-    hasher.write_u64(scene.next_group_id);
-    hasher.write_groups(&scene.groups);
-    hasher.write_usize(scene.catalogue.len());
-    for snippet in &scene.catalogue {
-        hasher.write_snippet(snippet);
-    }
-
-    let ordered = scene.ordered_stored();
-    hasher.write_usize(ordered.len());
-    for (key, element) in ordered {
-        hasher.write_element(element, chunk_origin(key));
-    }
+    let _ = scene.serialize(&mut hasher);
     hasher.finish()
 }
