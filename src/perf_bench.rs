@@ -336,19 +336,11 @@ fn perf_bench_all() {
         chart.title = "Metrics".into();
         pscene.add_element(chart.into());
         let frames = pscene.frames_ordered();
-        let sample_frames: Vec<_> = frames.into_iter().take(10).collect();
+        let frame_bounds: Vec<Rect> = frames.iter().take(10).map(Bounds::bounds).collect();
         let t0 = Instant::now();
         let mut total_bytes = 0usize;
         for _ in 0..5 {
-            let mut pages = Vec::with_capacity(sample_frames.len());
-            for frame in &sample_frames {
-                let bounds = frame.bounds();
-                pages.push(pdf::render_scene_view_to_pdf_page(
-                    &pscene,
-                    bounds,
-                    Theme::Storm,
-                ));
-            }
+            let pages = pdf::render_frames_to_pdf_pages(&pscene, &frame_bounds, Theme::Storm);
             total_bytes += pdf::build_pdf(&pages, "Bench").len();
         }
         black_box(total_bytes);

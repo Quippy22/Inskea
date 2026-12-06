@@ -12,7 +12,7 @@ use crate::model::elements::rect::Rectangle;
 use crate::model::elements::text::{EmbeddedText, Text, WrappedText};
 use crate::model::elements::{CurveMode, StrokeStyle};
 use crate::model::{ElementData, Point, TextAlign};
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[test]
 fn empty_pages_yields_empty_pdf() {
@@ -423,7 +423,7 @@ fn image_element_embeds_valid_jpeg_and_falls_back_on_corrupt_or_png() {
         minimal_jpeg_bytes(64, 48),
     );
     let valid_img = Image::new(
-        Rc::from(format!("data:image/jpeg;base64,{jpeg_b64}")),
+        Arc::from(format!("data:image/jpeg;base64,{jpeg_b64}")),
         64.0,
         48.0,
         Point::new(100.0, 100.0),
@@ -445,7 +445,7 @@ fn image_element_embeds_valid_jpeg_and_falls_back_on_corrupt_or_png() {
         b"not a real jpeg",
     );
     let corrupt_img = Image::new(
-        Rc::from(format!("data:image/jpeg;base64,{corrupt_b64}")),
+        Arc::from(format!("data:image/jpeg;base64,{corrupt_b64}")),
         80.0,
         60.0,
         Point::new(100.0, 100.0),
@@ -459,7 +459,7 @@ fn image_element_embeds_valid_jpeg_and_falls_back_on_corrupt_or_png() {
 
     // 3. Invalid base64 with JPEG prefix also falls back to placeholder box
     let bad_b64_img = Image::new(
-        Rc::from("data:image/jpeg;base64,!!!invalid!!!"),
+        Arc::from("data:image/jpeg;base64,!!!invalid!!!"),
         80.0,
         60.0,
         Point::new(100.0, 100.0),
@@ -470,7 +470,7 @@ fn image_element_embeds_valid_jpeg_and_falls_back_on_corrupt_or_png() {
 
     // 4. Non-JPEG (PNG) data URL falls back cleanly to placeholder box
     let png_img = Image::new(
-        Rc::from("data:image/png;base64,iVBORw0KGgo="),
+        Arc::from("data:image/png;base64,iVBORw0KGgo="),
         80.0,
         60.0,
         Point::new(100.0, 100.0),
@@ -676,4 +676,32 @@ fn zero_clone_pdf_view_matches_materialized_page_across_chunks() {
             );
         }
     }
+}
+
+#[test]
+fn parallel_multi_frame_pdf_matches_sequential_order_and_bytes() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Scene>();
+
+    let mut scene = Scene::new();
+    let mut bounds = Vec::new();
+    for i in 0..6 {
+        let x = i as f64 * 1200.0;
+        let mut r = Rectangle {
+            data: ElementData::new(0),
+        };
+        r.data.world_point = Point::new(x + 40.0, 60.0);
+        r.data.width = 180.0;
+        r.data.height = 90.0;
+        r.data.style.fill_color = Some(Color::new("#3b82f6"));
+        scene.add_element(Element::Rectangle(r));
+        bounds.push(Rect::new(x, 0.0, 800.0, 600.0));
+    }
+
+    let expected: Vec<PdfPage> = bounds
+        .iter()
+        .map(|&rect| render_scene_view_to_pdf_page(&scene, rect, Theme::Storm))
+        .collect();
+    let actual = render_frames_to_pdf_pages(&scene, &bounds, Theme::Storm);
+    assert_eq!(actual, expected);
 }

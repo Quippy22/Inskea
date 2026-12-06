@@ -1,20 +1,21 @@
 use super::metrics::measure_text_width;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::ops::Deref;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// UTF-8 text stored at exactly the length of its content, reference-counted
-/// so cloning elements for undo snapshots or drag origins never copies text bytes.
+/// so cloning elements for undo snapshots or drag origins never copies text bytes
+/// while keeping `Scene` `Send + Sync`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InlineText(Rc<str>);
+pub struct InlineText(Arc<str>);
 
 impl InlineText {
     pub(super) fn new(text: &str) -> Self {
-        Self(Rc::from(text))
+        Self(Arc::from(text))
     }
 
     pub(super) fn set(&mut self, text: &str) {
-        self.0 = Rc::from(text);
+        self.0 = Arc::from(text);
     }
 
     pub fn as_str(&self) -> &str {
@@ -49,7 +50,7 @@ impl Serialize for InlineText {
 
 impl<'de> Deserialize<'de> for InlineText {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer).map(|text| Self(Rc::from(text)))
+        String::deserialize(deserializer).map(|text| Self(Arc::from(text)))
     }
 }
 
@@ -67,7 +68,7 @@ pub struct WrappedText {
     /// Raw text with hard line breaks (from user Enter presses).
     pub raw: InlineText,
     /// Display lines: hard breaks plus soft word-wrap breaks, one per `<tspan>`.
-    pub lines: Rc<[Box<str>]>,
+    pub lines: Arc<[Box<str>]>,
 }
 
 impl WrappedText {
@@ -75,7 +76,7 @@ impl WrappedText {
     pub fn new(raw: &str) -> Self {
         WrappedText {
             raw: InlineText::new(raw),
-            lines: Rc::from(Self::split_lines(raw)),
+            lines: Arc::from(Self::split_lines(raw)),
         }
     }
 
@@ -87,21 +88,21 @@ impl WrappedText {
     pub fn raw_only(raw: &str) -> Self {
         WrappedText {
             raw: InlineText::new(raw),
-            lines: Rc::from([]),
+            lines: Arc::from([]),
         }
     }
 
     /// Replace the raw content and re-split the lines.
     pub fn set_raw(&mut self, raw: &str) {
         self.raw.set(raw);
-        self.lines = Rc::from(Self::split_lines(raw));
+        self.lines = Arc::from(Self::split_lines(raw));
     }
 
     /// Replace the raw content without deriving display lines (see
     /// [`WrappedText::raw_only`]).
     pub fn set_raw_only(&mut self, raw: &str) {
         self.raw.set(raw);
-        self.lines = Rc::from([]);
+        self.lines = Arc::from([]);
     }
 
     fn split_lines(raw: &str) -> Vec<Box<str>> {
@@ -114,9 +115,9 @@ impl WrappedText {
     /// disables wrapping and leaves one line per hard break.
     pub fn rebuild(&mut self, max_width: f64, font_size: f64, font_family: &str) {
         if max_width <= 0.0 {
-            self.lines = Rc::from(Self::split_lines(&self.raw));
+            self.lines = Arc::from(Self::split_lines(&self.raw));
         } else {
-            self.lines = Rc::from(
+            self.lines = Arc::from(
                 self.raw
                     .split('\n')
                     .flat_map(|line| soft_wrap_line(line, max_width, font_size, font_family))

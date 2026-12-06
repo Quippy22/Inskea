@@ -7,6 +7,8 @@ use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
+
+use rayon::prelude::*;
 use tauri::{AppHandle, Manager};
 
 #[cfg(target_os = "linux")]
@@ -176,15 +178,32 @@ pub fn install_fonts(handle: &AppHandle) -> Result<Vec<PathBuf>, String> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = fonts_dir(handle)?;
-    for (name, url) in FONTS {
-        let file = dir.join(name);
-        if file.is_file() && fs::metadata(&file).is_ok_and(|m| m.len() > 0) {
-            continue;
-        }
-        let result = match bundled_font(handle, name) {
-            Some(bundled) => copy_file_atomic(&bundled, &file),
-            None => download(url, &file),
-        };
+
+    // Gather missing assets first, then copy/download them concurrently.
+    let pending: Vec<(&str, &str, PathBuf, Option<PathBuf>)> = FONTS
+        .iter()
+        .filter_map(|&(name, url)| {
+            let file = dir.join(name);
+            if file.is_file() && fs::metadata(&file).is_ok_and(|m| m.len() > 0) {
+                None
+            } else {
+                Some((name, url, file, bundled_font(handle, name)))
+            }
+        })
+        .collect();
+
+    let outcomes: Vec<(&str, Result<(), String>)> = pending
+        .par_iter()
+        .map(|(name, url, file, bundled)| {
+            let result = match bundled {
+                Some(src) => copy_file_atomic(src, file),
+                None => download(url, file),
+            };
+            (*name, result)
+        })
+        .collect();
+
+    for (name, result) in outcomes {
         if let Err(e) = result {
             // The licence file is informational; a missing font still blocks
             // registration, but the licence must not.

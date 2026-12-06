@@ -201,19 +201,29 @@ pub fn image_mime(path: &Path) -> Option<&'static str> {
         .map(|(_, mime)| *mime)
 }
 
+/// Run a blocking filesystem/I/O closure on Tauri's blocking pool with consistent error framing.
+pub async fn run_blocking<T, F>(label: &'static str, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("{label} task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn save_file(path: String, content: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("save", move || {
         let path = validate_file_path(&path)?;
         write_atomic(&path, content.as_bytes())
     })
     .await
-    .map_err(|e| format!("save task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn save_file_binary(path: String, data_base64: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("save", move || {
         use base64::Engine;
 
         let path = validate_file_path(&path)?;
@@ -223,17 +233,15 @@ pub async fn save_file_binary(path: String, data_base64: String) -> Result<(), S
         write_atomic(&path, &bytes)
     })
     .await
-    .map_err(|e| format!("save task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn load_skea(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("load", move || {
         let path = validate_file_path(&path)?;
         fs::read_to_string(path).map_err(|e| format!("failed to read file: {e}"))
     })
     .await
-    .map_err(|e| format!("load task failed: {e}"))?
 }
 
 fn file_exists_sync(path: &str) -> bool {
@@ -275,18 +283,26 @@ fn read_image_data_with_limit(path: &str, max_bytes: u64) -> Result<String, Stri
             max_bytes
         ));
     }
-    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(format!("data:{mime};base64,{data}"))
+    // Pre-allocate a single buffer for the full `data:{mime};base64,<payload>` URL
+    // so base64 encoding does not allocate a separate temporary String before formatting.
+    let encoded_len = base64::encoded_len(bytes.len(), true).unwrap_or(0);
+    let prefix_len = "data:".len() + mime.len() + ";base64,".len();
+    let mut out = String::with_capacity(prefix_len + encoded_len);
+    out.push_str("data:");
+    out.push_str(mime);
+    out.push_str(";base64,");
+    base64::engine::general_purpose::STANDARD.encode_string(&bytes, &mut out);
+    drop(bytes);
+    Ok(out)
 }
 
 /// Read an image file and return it as a data URL the canvas can render.
 #[tauri::command]
 pub async fn read_image_data(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("image read", move || {
         read_image_data_with_limit(&path, MAX_IMAGE_FILE_BYTES)
     })
     .await
-    .map_err(|e| format!("image read task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -371,7 +387,9 @@ mod tests {
         std::fs::write(&img, vec![0u8; 64]).unwrap();
 
         let path_str = img.to_str().unwrap();
-        assert!(read_image_data_with_limit(path_str, 64).is_ok());
+        let data_url = read_image_data_with_limit(path_str, 64).unwrap();
+        assert!(data_url.starts_with("data:image/png;base64,"));
+        assert_eq!(data_url.len(), "data:image/png;base64,".len() + 88);
         assert!(read_image_data_with_limit(path_str, 63).is_err());
 
         std::fs::remove_dir_all(&dir).unwrap();

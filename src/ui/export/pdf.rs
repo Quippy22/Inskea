@@ -45,11 +45,8 @@ pub fn export_all_frames_pdf(scene: &Scene, bg: Theme, notifications: Notificati
         return;
     }
 
-    let mut pages = Vec::with_capacity(frames.len());
-    for frame in &frames {
-        let bounds = frame.bounds();
-        pages.push(crate::pdf::render_scene_view_to_pdf_page(scene, bounds, bg));
-    }
+    let frame_bounds: Vec<Rect> = frames.iter().map(Bounds::bounds).collect();
+    let pages = crate::pdf::render_frames_to_pdf_pages(scene, &frame_bounds, bg);
 
     let pdf_bytes = crate::pdf::build_pdf(&pages, "Frames Gallery");
     let filename = "frames-gallery.pdf".to_string();

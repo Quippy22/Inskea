@@ -90,3 +90,22 @@ pub fn render_scene_view_to_pdf_page(scene: &Scene, view: Rect, bg: Theme) -> Pd
 
     builder.finish(w_pt, h_pt)
 }
+
+/// Render multiple frame viewports from `scene` into native vector PDF pages.
+///
+/// On native targets, multi-page exports render pages concurrently with `rayon`
+/// while preserving page order. On single-threaded `wasm32`, pages render sequentially.
+pub fn render_frames_to_pdf_pages(scene: &Scene, bounds: &[Rect], bg: Theme) -> Vec<PdfPage> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if bounds.len() > 1 {
+        use rayon::prelude::*;
+        return bounds
+            .par_iter()
+            .map(|&rect| render_scene_view_to_pdf_page(scene, rect, bg))
+            .collect();
+    }
+    bounds
+        .iter()
+        .map(|&rect| render_scene_view_to_pdf_page(scene, rect, bg))
+        .collect()
+}

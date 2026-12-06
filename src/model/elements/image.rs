@@ -2,7 +2,7 @@ use crate::model::elements::utils::{resize_box, rotate_bbox};
 use crate::model::resize::ResizeContext;
 use crate::model::*;
 use leptos::IntoView;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Largest world-space side a freshly imported image is scaled down to.
 /// Smaller images keep their natural size.
@@ -12,20 +12,20 @@ pub const MAX_IMPORT_SIZE: f64 = 512.0;
 ///
 /// The image bytes live in the document itself (base64-encoded in `src`), so a
 /// `.skea` file is self-contained and does not depend on the original file
-/// staying on disk. The URL is shared through an [`Rc`] so undo snapshots and
-/// scene clones do not copy the encoded bytes.
+/// staying on disk. The URL is shared through an [`Arc`] so undo snapshots and
+/// scene clones do not copy the encoded bytes while keeping `Scene` `Send + Sync`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Image {
     /// Position, size, rotation, and opacity.
     pub data: ElementData,
     /// Full data URL (`data:image/png;base64,...`) used as the SVG `href`.
-    pub src: Rc<str>,
+    pub src: Arc<str>,
 }
 
 impl Image {
     /// Create an image centred on `center`, scaled down to fit
     /// [`MAX_IMPORT_SIZE`] while preserving its aspect ratio.
-    pub fn new(src: Rc<str>, natural_width: f64, natural_height: f64, center: Point) -> Self {
+    pub fn new(src: Arc<str>, natural_width: f64, natural_height: f64, center: Point) -> Self {
         let (width, height) = fit_size(natural_width, natural_height);
         let mut data = ElementData::new(0);
         data.world_point = Point::new(center.x - width / 2.0, center.y - height / 2.0);
@@ -52,7 +52,7 @@ fn fit_size(natural_width: f64, natural_height: f64) -> (f64, f64) {
 }
 
 #[cfg(target_arch = "wasm32")]
-use std::rc::Weak;
+use std::sync::Weak;
 
 #[cfg(target_arch = "wasm32")]
 struct BlobCacheEntry {
@@ -112,7 +112,7 @@ fn prune_dead_entries(cache: &mut std::collections::HashMap<(usize, u64), Vec<Bl
 
 /// Retrieve a short, browser-cached `blob:` URL for a `data:` URL on wasm32,
 /// avoiding huge string allocations and re-decoding overhead during canvas rendering.
-pub(crate) fn display_href(src: &Rc<str>) -> String {
+pub(crate) fn display_href(src: &Arc<str>) -> String {
     #[cfg(target_arch = "wasm32")]
     {
         if src.starts_with("data:") {
@@ -126,7 +126,7 @@ pub(crate) fn display_href(src: &Rc<str>) -> String {
                         let _ = web_sys::Url::revoke_object_url(&entry.url);
                         return false;
                     };
-                    if found.is_none() && (Rc::ptr_eq(&live, src) || live.as_ref() == src.as_ref())
+                    if found.is_none() && (Arc::ptr_eq(&live, src) || live.as_ref() == src.as_ref())
                     {
                         found = Some(entry.url.clone());
                     }
@@ -147,7 +147,7 @@ pub(crate) fn display_href(src: &Rc<str>) -> String {
                         prune_dead_entries(&mut map);
                     }
                     map.entry(key).or_default().push(BlobCacheEntry {
-                        src: Rc::downgrade(src),
+                        src: Arc::downgrade(src),
                         url: url.clone(),
                     });
                 });

@@ -1,7 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::fs_ops::{has_extension, open_folder_in_file_manager, remove_if_exists, write_atomic};
+use rayon::prelude::*;
+
+use crate::fs_ops::{
+    has_extension, open_folder_in_file_manager, remove_if_exists, run_blocking, write_atomic,
+};
 use crate::setup;
 
 /// Snippet ids become file names, so they must not contain path separators.
@@ -27,7 +31,7 @@ fn catalogue_file(app_handle: &tauri::AppHandle, id: &str) -> Result<PathBuf, St
 /// cannot hide the rest of the catalogue.
 #[tauri::command]
 pub async fn list_catalogue_snippets(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("catalogue", move || {
         let dir = setup::catalogue_dir(&app_handle)?;
         let entries = fs::read_dir(&dir).map_err(|e| format!("failed to read catalogue: {e}"))?;
         let mut paths: Vec<PathBuf> = entries
@@ -35,14 +39,13 @@ pub async fn list_catalogue_snippets(app_handle: tauri::AppHandle) -> Result<Vec
             .map(|entry| entry.path())
             .filter(|path| has_extension(path, "json"))
             .collect();
-        paths.sort();
+        paths.sort_unstable();
         Ok(paths
-            .into_iter()
+            .into_par_iter()
             .filter_map(|path| fs::read_to_string(path).ok())
             .collect())
     })
     .await
-    .map_err(|e| format!("catalogue task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -51,12 +54,11 @@ pub async fn save_catalogue_snippet(
     id: String,
     content: String,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("catalogue", move || {
         let path = catalogue_file(&app_handle, &id)?;
         write_atomic(&path, content.as_bytes())
     })
     .await
-    .map_err(|e| format!("catalogue task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -64,23 +66,21 @@ pub async fn delete_catalogue_snippet(
     app_handle: tauri::AppHandle,
     id: String,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("catalogue", move || {
         let path = catalogue_file(&app_handle, &id)?;
         remove_if_exists(&path, "snippet")
     })
     .await
-    .map_err(|e| format!("catalogue task failed: {e}"))?
 }
 
 /// Show the global catalogue folder in the system file manager.
 #[tauri::command]
 pub async fn open_catalogue_dir(app_handle: tauri::AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("catalogue", move || {
         let dir = setup::catalogue_dir(&app_handle)?;
         open_folder_in_file_manager(&dir)
     })
     .await
-    .map_err(|e| format!("catalogue task failed: {e}"))?
 }
 
 #[cfg(test)]

@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::fs_ops::{
-    has_extension, open_folder_in_file_manager, remove_if_exists, validate_dir_path,
+    has_extension, open_folder_in_file_manager, remove_if_exists, run_blocking, validate_dir_path,
     validate_file_path, write_atomic,
 };
 use crate::setup;
@@ -31,6 +33,7 @@ struct ElementCountCache {
 }
 
 impl ElementCountCache {
+    #[cfg(test)]
     fn get_or_count(
         &self,
         path: &Path,
@@ -73,6 +76,39 @@ impl ElementCountCache {
         element_count
     }
 
+    fn lookup_batch(&self, candidates: &[CanvasCandidate]) -> Vec<Option<usize>> {
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        candidates
+            .iter()
+            .map(|c| {
+                (c.modified_ms != 0)
+                    .then(|| guard.get(&c.path))
+                    .flatten()
+                    .filter(|e| e.modified_ms == c.modified_ms && e.size_bytes == c.size_bytes)
+                    .map(|e| e.element_count)
+            })
+            .collect()
+    }
+
+    fn insert_batch(&self, items: impl IntoIterator<Item = (PathBuf, CachedElementCount)>) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (path, entry) in items {
+            if entry.modified_ms == 0 {
+                continue;
+            }
+            if guard.len() >= MAX_ELEMENT_COUNT_CACHE_ENTRIES && !guard.contains_key(&path) {
+                guard.clear();
+            }
+            guard.insert(path, entry);
+        }
+    }
+
     fn remove(&self, path: &Path) {
         let mut guard = self
             .entries
@@ -97,15 +133,328 @@ pub struct CanvasFileEntry {
     pub element_count: usize,
 }
 
-#[derive(Deserialize)]
-struct SkeaSceneCount {
-    #[serde(default)]
-    elements: Vec<serde::de::IgnoredAny>,
+struct CanvasCandidate {
+    path: PathBuf,
+    size_bytes: u64,
+    modified_ms: u64,
 }
 
-#[derive(Deserialize)]
-struct SkeaCountProbe {
-    scene: SkeaSceneCount,
+/// Zero-allocation streaming JSON scanner that counts top-level entries inside
+/// `root.scene.elements` and stops immediately when that array closes.
+struct SkeaElementCounter<R> {
+    reader: R,
+}
+
+impl<R: BufRead> SkeaElementCounter<R> {
+    fn new(reader: R) -> Self {
+        Self { reader }
+    }
+
+    fn count(mut self) -> Option<usize> {
+        if self.skip_ws()? != b'{' {
+            return None;
+        }
+        self.reader.consume(1);
+
+        loop {
+            match self.skip_ws()? {
+                b'}' => return Some(0),
+                b'"' => {
+                    let is_scene = self.read_key_matches(b"scene")?;
+                    if self.skip_ws()? != b':' {
+                        return None;
+                    }
+                    self.reader.consume(1);
+                    if is_scene {
+                        return self.count_inside_scene();
+                    }
+                    if !self.skip_value() {
+                        return None;
+                    }
+                    match self.skip_ws()? {
+                        b',' => self.reader.consume(1),
+                        b'}' => return Some(0),
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn count_inside_scene(&mut self) -> Option<usize> {
+        if self.skip_ws()? != b'{' {
+            return None;
+        }
+        self.reader.consume(1);
+
+        loop {
+            match self.skip_ws()? {
+                b'}' => return Some(0),
+                b'"' => {
+                    let is_elements = self.read_key_matches(b"elements")?;
+                    if self.skip_ws()? != b':' {
+                        return None;
+                    }
+                    self.reader.consume(1);
+                    if is_elements {
+                        return self.count_array();
+                    }
+                    if !self.skip_value() {
+                        return None;
+                    }
+                    match self.skip_ws()? {
+                        b',' => self.reader.consume(1),
+                        b'}' => return Some(0),
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn count_array(&mut self) -> Option<usize> {
+        if self.skip_ws()? != b'[' {
+            return None;
+        }
+        self.reader.consume(1);
+
+        if self.skip_ws()? == b']' {
+            self.reader.consume(1);
+            return Some(0);
+        }
+
+        let mut count = 0usize;
+        loop {
+            if !self.skip_value() {
+                return None;
+            }
+            count += 1;
+            match self.skip_ws()? {
+                b',' => self.reader.consume(1),
+                b']' => {
+                    self.reader.consume(1);
+                    return Some(count);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn next_byte(&mut self) -> Option<u8> {
+        let buf = self.reader.fill_buf().ok()?;
+        let byte = *buf.first()?;
+        self.reader.consume(1);
+        Some(byte)
+    }
+
+    fn skip_ws(&mut self) -> Option<u8> {
+        loop {
+            let buf = self.reader.fill_buf().ok()?;
+            if buf.is_empty() {
+                return None;
+            }
+            if let Some(idx) = buf
+                .iter()
+                .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            {
+                let byte = buf[idx];
+                if idx > 0 {
+                    self.reader.consume(idx);
+                }
+                return Some(byte);
+            }
+            let len = buf.len();
+            self.reader.consume(len);
+        }
+    }
+
+    fn read_key_matches(&mut self, target: &[u8]) -> Option<bool> {
+        if self.next_byte()? != b'"' {
+            return None;
+        }
+        let mut matched = true;
+        let mut pos = 0usize;
+        loop {
+            match self.next_byte()? {
+                b'"' => return Some(matched && pos == target.len()),
+                b'\\' => {
+                    let _ = self.next_byte()?;
+                    matched = false;
+                }
+                b => {
+                    if matched && pos < target.len() && target[pos] == b {
+                        pos += 1;
+                    } else {
+                        matched = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Skip the remainder of a JSON string after its opening `"` has been consumed.
+    fn skip_string(&mut self) -> bool {
+        let mut escaped = false;
+        loop {
+            let (found_end, consume_len) = {
+                let buf = match self.reader.fill_buf() {
+                    Ok(b) if !b.is_empty() => b,
+                    _ => return false,
+                };
+                let mut i = usize::from(escaped);
+                escaped = false;
+                let mut found = false;
+                while i < buf.len() {
+                    if let Some(rel) = buf[i..].iter().position(|&b| b == b'"' || b == b'\\') {
+                        let pos = i + rel;
+                        if buf[pos] == b'"' {
+                            i = pos + 1;
+                            found = true;
+                            break;
+                        }
+                        if pos + 1 < buf.len() {
+                            i = pos + 2;
+                        } else {
+                            escaped = true;
+                            i = buf.len();
+                        }
+                    } else {
+                        i = buf.len();
+                    }
+                }
+                (found, i)
+            };
+            self.reader.consume(consume_len);
+            if found_end {
+                return true;
+            }
+        }
+    }
+
+    fn skip_container(&mut self, close_byte: u8) -> bool {
+        let mut stack = [0u8; 64];
+        stack[0] = close_byte;
+        let mut depth: usize = 1;
+        let mut overflow: Vec<u8> = Vec::new();
+
+        while depth > 0 {
+            let (hit_string, failed, consume_len) = {
+                let buf = match self.reader.fill_buf() {
+                    Ok(b) if !b.is_empty() => b,
+                    _ => return false,
+                };
+                let mut i = 0;
+                let mut hit_string = false;
+                let mut failed = false;
+                while i < buf.len() {
+                    let Some(rel) = buf[i..]
+                        .iter()
+                        .position(|&b| matches!(b, b'"' | b'{' | b'[' | b'}' | b']'))
+                    else {
+                        i = buf.len();
+                        break;
+                    };
+                    let pos = i + rel;
+                    match buf[pos] {
+                        b'"' => {
+                            i = pos + 1;
+                            hit_string = true;
+                            break;
+                        }
+                        b'{' => {
+                            if depth < stack.len() {
+                                stack[depth] = b'}';
+                            } else {
+                                overflow.push(b'}');
+                            }
+                            depth += 1;
+                            i = pos + 1;
+                        }
+                        b'[' => {
+                            if depth < stack.len() {
+                                stack[depth] = b']';
+                            } else {
+                                overflow.push(b']');
+                            }
+                            depth += 1;
+                            i = pos + 1;
+                        }
+                        b @ (b'}' | b']') => {
+                            let expected = if depth <= stack.len() {
+                                stack[depth - 1]
+                            } else {
+                                overflow.pop().unwrap_or(0)
+                            };
+                            if expected != b {
+                                failed = true;
+                                break;
+                            }
+                            depth -= 1;
+                            i = pos + 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                (hit_string, failed, i)
+            };
+            self.reader.consume(consume_len);
+            if failed {
+                return false;
+            }
+            if hit_string && !self.skip_string() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn skip_primitive(&mut self) -> bool {
+        loop {
+            let buf = match self.reader.fill_buf() {
+                Ok(b) if !b.is_empty() => b,
+                Ok(_) => return true,
+                Err(_) => return false,
+            };
+            if let Some(pos) = buf.iter().position(|b| {
+                matches!(
+                    b,
+                    b' ' | b'\t' | b'\r' | b'\n' | b',' | b']' | b'}' | b':'
+                )
+            }) {
+                self.reader.consume(pos);
+                return true;
+            }
+            let len = buf.len();
+            self.reader.consume(len);
+        }
+    }
+
+    fn skip_value(&mut self) -> bool {
+        let Some(first) = self.skip_ws() else {
+            return false;
+        };
+        match first {
+            b'"' => {
+                self.reader.consume(1);
+                self.skip_string()
+            }
+            b'{' => {
+                self.reader.consume(1);
+                self.skip_container(b'}')
+            }
+            b'[' => {
+                self.reader.consume(1);
+                self.skip_container(b']')
+            }
+            b't' | b'f' | b'n' | b'-' | b'0'..=b'9' => self.skip_primitive(),
+            _ => false,
+        }
+    }
 }
 
 /// Stream-count elements in a `.skea` file without allocating element payloads
@@ -114,10 +463,8 @@ fn count_skea_elements(path: &Path) -> usize {
     let Ok(file) = fs::File::open(path) else {
         return 0;
     };
-    let reader = std::io::BufReader::new(file);
-    serde_json::from_reader::<_, SkeaCountProbe>(reader)
-        .map(|probe| probe.scene.elements.len())
-        .unwrap_or(0)
+    let reader = BufReader::with_capacity(64 * 1024, file);
+    SkeaElementCounter::new(reader).count().unwrap_or(0)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,45 +734,109 @@ fn restore_canvas_meta_in_store(
     }
 }
 
+fn stat_canvas_candidate(path: PathBuf) -> Option<CanvasCandidate> {
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let size_bytes = meta.len();
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Some(CanvasCandidate {
+        path,
+        size_bytes,
+        modified_ms,
+    })
+}
+
 fn list_canvases_in_dir(
     folder: &Path,
     cache: &ElementCountCache,
 ) -> Result<Vec<CanvasFileEntry>, String> {
     let entries = fs::read_dir(folder).map_err(|e| format!("failed to read directory: {e}"))?;
-    let mut items = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !has_extension(&path, "skea") {
-            continue;
-        }
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
+    let skea_paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| has_extension(path, "skea"))
+        .collect();
+
+    let candidates: Vec<CanvasCandidate> = if skea_paths.len() >= 8 {
+        skea_paths
+            .into_par_iter()
+            .filter_map(stat_canvas_candidate)
+            .collect()
+    } else {
+        skea_paths
+            .into_iter()
+            .filter_map(stat_canvas_candidate)
+            .collect()
+    };
+
+    // Single lock acquisition for all cache lookups.
+    let mut counts = cache.lookup_batch(&candidates);
+    let misses: Vec<usize> = counts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, cached)| cached.is_none().then_some(i))
+        .collect();
+
+    if !misses.is_empty() {
+        // Count cache misses in parallel across CPU cores with zero lock contention.
+        let computed: Vec<(usize, usize)> = if misses.len() >= 2 {
+            misses
+                .par_iter()
+                .map(|&idx| (idx, count_skea_elements(&candidates[idx].path)))
+                .collect()
+        } else {
+            misses
+                .iter()
+                .map(|&idx| (idx, count_skea_elements(&candidates[idx].path)))
+                .collect()
         };
-        if !meta.is_file() {
-            continue;
+
+        // Single lock acquisition to record all newly counted files.
+        cache.insert_batch(computed.iter().map(|&(idx, element_count)| {
+            let c = &candidates[idx];
+            (
+                c.path.clone(),
+                CachedElementCount {
+                    modified_ms: c.modified_ms,
+                    size_bytes: c.size_bytes,
+                    element_count,
+                },
+            )
+        }));
+
+        for (idx, element_count) in computed {
+            counts[idx] = Some(element_count);
         }
-        let size_bytes = meta.len();
-        let modified_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let element_count = cache.get_or_count(&path, modified_ms, size_bytes, count_skea_elements);
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("untitled")
-            .to_string();
-        items.push(CanvasFileEntry {
-            path: path.to_string_lossy().to_string(),
-            name,
-            size_bytes,
-            modified_ms,
-            element_count,
-        });
     }
-    items.sort_by(|a, b| {
+
+    let mut items: Vec<CanvasFileEntry> = candidates
+        .into_iter()
+        .zip(counts)
+        .map(|(c, count)| {
+            let name = c
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("untitled")
+                .to_string();
+            CanvasFileEntry {
+                path: c.path.to_string_lossy().to_string(),
+                name,
+                size_bytes: c.size_bytes,
+                modified_ms: c.modified_ms,
+                element_count: count.unwrap_or(0),
+            }
+        })
+        .collect();
+
+    items.par_sort_unstable_by(|a, b| {
         b.modified_ms
             .cmp(&a.modified_ms)
             .then_with(|| a.name.cmp(&b.name))
@@ -438,17 +849,16 @@ pub async fn list_canvases(
     app_handle: tauri::AppHandle,
     dir: Option<String>,
 ) -> Result<Vec<CanvasFileEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("list canvases", move || {
         let folder = resolve_save_dir(&app_handle, dir)?;
         list_canvases_in_dir(&folder, element_count_cache())
     })
     .await
-    .map_err(|e| format!("list canvases task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn load_canvas_meta(app_handle: tauri::AppHandle) -> Result<CanvasMetadataStore, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("canvas meta", move || {
         let _guard = CANVAS_META_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -456,7 +866,6 @@ pub async fn load_canvas_meta(app_handle: tauri::AppHandle) -> Result<CanvasMeta
         read_meta_from_path(&path)
     })
     .await
-    .map_err(|e| format!("canvas meta task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -465,7 +874,7 @@ pub async fn set_canvas_pinned(
     path: String,
     pinned: bool,
 ) -> Result<CanvasMetadataStore, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("canvas meta", move || {
         let _ = validate_file_path(&path)?;
         update_canvas_meta(&app_handle, |store| {
             store.pinned.retain(|p| p != &path);
@@ -476,7 +885,6 @@ pub async fn set_canvas_pinned(
         })
     })
     .await
-    .map_err(|e| format!("canvas meta task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -484,7 +892,7 @@ pub async fn record_canvas_opened(
     app_handle: tauri::AppHandle,
     path: String,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("canvas meta", move || {
         let _ = validate_file_path(&path)?;
         update_canvas_meta(&app_handle, |store| {
             store.last_opened_ms.insert(path, now_unix_ms());
@@ -493,7 +901,6 @@ pub async fn record_canvas_opened(
         .map(|_| ())
     })
     .await
-    .map_err(|e| format!("canvas meta task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -502,7 +909,7 @@ pub async fn set_canvas_custom_preview(
     canvas_path: String,
     preview_path: Option<String>,
 ) -> Result<CanvasMetadataStore, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("canvas meta", move || {
         let _ = validate_file_path(&canvas_path)?;
         if let Some(ref p) = preview_path {
             let _ = validate_file_path(p)?;
@@ -520,7 +927,6 @@ pub async fn set_canvas_custom_preview(
         })
     })
     .await
-    .map_err(|e| format!("canvas meta task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -528,17 +934,16 @@ pub async fn open_directory(
     app_handle: tauri::AppHandle,
     dir: Option<String>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("open directory", move || {
         let folder = resolve_save_dir(&app_handle, dir)?;
         open_folder_in_file_manager(&folder)
     })
     .await
-    .map_err(|e| format!("open directory task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn delete_canvas(app_handle: tauri::AppHandle, path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("delete canvas", move || {
         let validated = validate_file_path(&path)?;
         if !has_extension(&validated, "skea") {
             return Err("can only delete .skea canvas files".into());
@@ -553,7 +958,6 @@ pub async fn delete_canvas(app_handle: tauri::AppHandle, path: String) -> Result
         Ok(())
     })
     .await
-    .map_err(|e| format!("delete canvas task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -562,7 +966,7 @@ pub async fn rename_canvas(
     old_path: String,
     new_name: String,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("rename canvas", move || {
         let (src, dest) = rename_canvas_file(&old_path, &new_name)?;
         if dest == src {
             return Ok(dest.to_string_lossy().to_string());
@@ -579,7 +983,6 @@ pub async fn rename_canvas(
         Ok(new_path)
     })
     .await
-    .map_err(|e| format!("rename canvas task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -590,7 +993,7 @@ pub async fn restore_canvas_meta(
     last_opened_ms: Option<u64>,
     custom_preview_path: Option<String>,
 ) -> Result<CanvasMetadataStore, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking("canvas meta", move || {
         let _ = validate_file_path(&path)?;
         if let Some(ref preview) = custom_preview_path {
             let _ = validate_file_path(preview)?;
@@ -601,7 +1004,6 @@ pub async fn restore_canvas_meta(
         })
     })
     .await
-    .map_err(|e| format!("canvas meta task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -820,6 +1222,36 @@ mod tests {
 
         assert_eq!(count_skea_elements(&path), 2);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn streaming_element_counter_handles_escapes_nesting_key_order_and_tiny_buffers() {
+        let cases: &[(&str, usize)] = &[
+            (r#"{"format_version":13,"scene":{"elements":[]}}"#, 0),
+            (r#"{"format_version":13,"scene":{"next_id":1}}"#, 0),
+            (
+                r#"{"scene":{"catalogue":[{"elements":[1,2,3,4,5]}],"next_id":9,"elements":[{"text":"hello \"],[\"{} \\\\"},{"nested":[1,{"k":"v"},true,null,-42.5e-2]},{"a":{"b":{"c":"\\"}}}]},"format_version":13}"#,
+                3,
+            ),
+            (
+                "{\n  \"other\": { \"elements\": [1, 2, 3] },\n  \"scene\": {\n    \"groups\": [[1, 2]],\n    \"elements\": [\n      {\"type\": \"Image\", \"src\": \"data:image/png;base64,AAA\\\"BBB\\\\\"},\n      {\"type\": \"Rect\"}\n    ]\n  }\n}",
+                2,
+            ),
+            (r#"{"scene":{"elements":[{"broken": [1, 2}}"#, 0),
+            (r#"{"scene":{"elements":[{},]}}"#, 0),
+            (r#"{"scene":null}"#, 0),
+            (r#"not json"#, 0),
+        ];
+
+        for &(json, expected) in cases {
+            // Test both a normal buffer and a tiny 5-byte buffer to stress boundary splits
+            // across `\"`, `\\`, keys, whitespace, and nested containers.
+            for cap in [5usize, 7, 64 * 1024] {
+                let reader = BufReader::with_capacity(cap, json.as_bytes());
+                let actual = SkeaElementCounter::new(reader).count().unwrap_or(0);
+                assert_eq!(actual, expected, "cap={cap} json={json}");
+            }
+        }
     }
 
     #[test]

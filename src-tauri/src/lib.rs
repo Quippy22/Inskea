@@ -1,7 +1,11 @@
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
+use rayon::prelude::*;
 use tauri::{Emitter, Manager};
 
 mod catalogue;
@@ -84,28 +88,123 @@ fn startup_file() -> Option<String> {
     find_skea_arg(args.iter().map(String::as_str), cwd.as_deref())
 }
 
+#[derive(Clone, Debug)]
+struct CachedFontData {
+    modified_ms: u64,
+    size_bytes: u64,
+    base64: String,
+}
+
+#[derive(Default)]
+struct FontDataCache {
+    entries: Mutex<HashMap<PathBuf, CachedFontData>>,
+}
+
+impl FontDataCache {
+    fn load_many(&self, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+        use base64::Engine;
+
+        let stats: Vec<(u64, u64)> = paths
+            .iter()
+            .map(|path| {
+                let meta = fs::metadata(path).map_err(|e| format!("failed to read font: {e}"))?;
+                let modified_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                Ok((modified_ms, meta.len()))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+
+        let mut results: Vec<Option<String>> = {
+            let guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            paths
+                .iter()
+                .zip(stats.iter())
+                .map(|(path, &(modified_ms, size_bytes))| {
+                    (modified_ms != 0)
+                        .then(|| guard.get(path))
+                        .flatten()
+                        .filter(|e| e.modified_ms == modified_ms && e.size_bytes == size_bytes)
+                        .map(|e| e.base64.clone())
+                })
+                .collect()
+        };
+
+        let misses: Vec<usize> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| slot.is_none().then_some(i))
+            .collect();
+
+        if !misses.is_empty() {
+            let encoded: Vec<(usize, String)> = misses
+                .par_iter()
+                .map(|&idx| {
+                    let bytes =
+                        fs::read(&paths[idx]).map_err(|e| format!("failed to read font: {e}"))?;
+                    Ok((
+                        idx,
+                        base64::engine::general_purpose::STANDARD.encode(bytes),
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+
+            let mut guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (idx, b64) in encoded {
+                let (modified_ms, size_bytes) = stats[idx];
+                if modified_ms != 0 {
+                    guard.insert(
+                        paths[idx].clone(),
+                        CachedFontData {
+                            modified_ms,
+                            size_bytes,
+                            base64: b64.clone(),
+                        },
+                    );
+                }
+                results[idx] = Some(b64);
+            }
+        }
+
+        Ok(results.into_iter().map(Option::unwrap).collect())
+    }
+}
+
+static FONT_DATA_CACHE: OnceLock<FontDataCache> = OnceLock::new();
+
+fn font_data_cache() -> &'static FontDataCache {
+    FONT_DATA_CACHE.get_or_init(FontDataCache::default)
+}
+
 #[tauri::command]
 async fn get_documents_dir(app_handle: tauri::AppHandle) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    fs_ops::run_blocking("documents dir", move || {
         setup::documents_dir(&app_handle).map(|p| p.to_string_lossy().to_string())
     })
     .await
-    .map_err(|e| format!("documents dir task failed: {e}"))?
 }
 
 #[tauri::command]
 async fn save_settings(app_handle: tauri::AppHandle, content: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    fs_ops::run_blocking("settings", move || {
         let path = setup::settings_file(&app_handle)?;
         fs_ops::write_atomic(&path, content.as_bytes())
     })
     .await
-    .map_err(|e| format!("settings task failed: {e}"))?
 }
 
 #[tauri::command]
 async fn load_settings(app_handle: tauri::AppHandle) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    fs_ops::run_blocking("settings", move || {
         let path = setup::settings_file(&app_handle)?;
         if path.exists() {
             fs::read_to_string(&path).map_err(|e| format!("failed to read settings: {e}"))
@@ -114,12 +213,11 @@ async fn load_settings(app_handle: tauri::AppHandle) -> Result<String, String> {
         }
     })
     .await
-    .map_err(|e| format!("settings task failed: {e}"))?
 }
 
 #[tauri::command]
 async fn get_font_paths(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    fs_ops::run_blocking("font", move || {
         setup::install_fonts(&app_handle).map(|paths| {
             paths
                 .iter()
@@ -128,31 +226,22 @@ async fn get_font_paths(app_handle: tauri::AppHandle) -> Result<Vec<String>, Str
         })
     })
     .await
-    .map_err(|e| format!("font task failed: {e}"))?
 }
 
 /// Return the installed font files as base64, so PNG export can embed them in
-/// the intermediate SVG.
+/// the intermediate SVG. Results are cached by `(mtime, size)` and encoded in parallel.
 #[tauri::command]
 async fn get_font_data(app_handle: tauri::AppHandle) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        use base64::Engine;
-        let mut fonts = Vec::new();
-        for path in setup::existing_installed_font_paths(&app_handle)? {
-            let bytes = fs::read(&path).map_err(|e| format!("failed to read font: {e}"))?;
-            fonts.push(base64::engine::general_purpose::STANDARD.encode(bytes));
-        }
-        Ok(fonts)
+    fs_ops::run_blocking("font", move || {
+        let paths = setup::existing_installed_font_paths(&app_handle)?;
+        font_data_cache().load_many(&paths)
     })
     .await
-    .map_err(|e| format!("font task failed: {e}"))?
 }
 
 #[tauri::command]
 async fn check_for_update() -> Result<updater::UpdateCheck, String> {
-    tauri::async_runtime::spawn_blocking(updater::check_for_update)
-        .await
-        .map_err(|e| format!("update task failed: {e}"))?
+    fs_ops::run_blocking("update", updater::check_for_update).await
 }
 
 #[tauri::command]
@@ -162,7 +251,7 @@ async fn install_update(
     asset_name: Option<String>,
     asset_url: Option<String>,
 ) -> Result<updater::UpdateOutcome, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    fs_ops::run_blocking("update", move || {
         updater::install_or_open(
             &app_handle,
             &release_url,
@@ -171,7 +260,6 @@ async fn install_update(
         )
     })
     .await
-    .map_err(|e| format!("update task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -315,5 +403,32 @@ mod tests {
             resolve_arg("file:///C:/Users/Alice%20Smith/plan.skea", None).as_deref(),
             Some("C:/Users/Alice Smith/plan.skea")
         );
+    }
+
+    #[test]
+    fn font_data_cache_encodes_in_order_and_invalidates_on_change() {
+        let dir = std::env::temp_dir().join(format!("inskea-font-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("regular.ttf");
+        let f2 = dir.join("italic.ttf");
+        std::fs::write(&f1, b"font-one").unwrap();
+        std::fs::write(&f2, b"font-two").unwrap();
+
+        let cache = super::FontDataCache::default();
+        let first = cache.load_many(&[f1.clone(), f2.clone()]).unwrap();
+        assert_eq!(first, vec!["Zm9udC1vbmU=", "Zm9udC10d28="]);
+
+        // Second read hits cache and preserves order.
+        let second = cache.load_many(&[f1.clone(), f2.clone()]).unwrap();
+        assert_eq!(second, first);
+
+        // Changing file size invalidates only the changed file.
+        std::fs::write(&f2, b"font-two-updated").unwrap();
+        let third = cache.load_many(&[f1.clone(), f2.clone()]).unwrap();
+        assert_eq!(third[0], "Zm9udC1vbmU=");
+        assert_ne!(third[1], first[1]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
