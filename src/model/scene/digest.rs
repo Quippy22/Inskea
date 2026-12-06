@@ -30,12 +30,9 @@ impl SceneBaseline {
 
     #[inline]
     pub fn is_clean(&self, scene: &Scene) -> bool {
-        if self.render_generation == scene.render_generation
-            && self.mutation_version == scene.mutation_version
-        {
-            return true;
-        }
-        scene.content_digest() == self.digest
+        (self.render_generation == scene.render_generation
+            && self.mutation_version == scene.mutation_version)
+            || scene.content_digest() == self.digest
     }
 
     #[inline]
@@ -48,50 +45,42 @@ impl SceneBaseline {
 struct DigestError;
 impl fmt::Display for DigestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("digest serialization failed")
+        f.write_str("digest error")
     }
 }
 impl std::error::Error for DigestError {}
 impl ser::Error for DigestError {
-    fn custom<T: fmt::Display>(_msg: T) -> Self {
+    fn custom<T: fmt::Display>(_: T) -> Self {
         Self
     }
 }
 
-/// Zero-allocation 128-bit `serde::Serializer` that hashes `Scene`'s existing
-/// zero-clone world-space serialization directly without formatting JSON.
-struct DigestHasher {
-    h1: u64,
-    h2: u64,
-}
+/// Zero-allocation 128-bit `serde::Serializer` hashing `Scene`'s world-space
+/// serialization directly without formatting JSON.
+struct DigestHasher(u64, u64);
 
 impl DigestHasher {
-    const K1: u64 = 0x9e37_79b9_7f4a_7c15;
-    const K2: u64 = 0xbf58_476d_1ce4_e5b9;
-    const K3: u64 = 0x94d0_49bb_1331_11eb;
-
     #[inline]
     fn new() -> Self {
-        Self {
-            h1: 0x243f_6a88_85a3_08d3,
-            h2: 0x1319_8a2e_0370_7344,
-        }
+        Self(0x243f_6a88_85a3_08d3, 0x1319_8a2e_0370_7344)
     }
 
     #[inline]
     fn mix(&mut self, v: u64) {
-        self.h1 = (self.h1 ^ v).rotate_left(27).wrapping_mul(Self::K1);
-        self.h2 = (self.h2 ^ v.wrapping_add(Self::K2))
+        self.0 = (self.0 ^ v)
+            .rotate_left(27)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.1 = (self.1 ^ v.wrapping_add(0xbf58_476d_1ce4_e5b9))
             .rotate_left(31)
-            .wrapping_mul(Self::K3);
+            .wrapping_mul(0x94d0_49bb_1331_11eb);
     }
 
     #[inline]
     fn mix_bytes(&mut self, bytes: &[u8]) {
         self.mix(bytes.len() as u64);
         let (chunks, rem) = bytes.as_chunks::<8>();
-        for &chunk in chunks {
-            self.mix(u64::from_le_bytes(chunk));
+        for &c in chunks {
+            self.mix(u64::from_le_bytes(c));
         }
         if !rem.is_empty() {
             let mut tail = [0u8; 8];
@@ -104,11 +93,42 @@ impl DigestHasher {
     fn finish(mut self) -> SceneDigest {
         self.mix(0xff51_afd7_ed55_8ccd);
         self.mix(0xc4ce_b9fe_1a85_ec53);
-        SceneDigest(self.h1, self.h2)
+        SceneDigest(self.0, self.1)
     }
 }
 
 type Res = Result<(), DigestError>;
+
+macro_rules! ser_prim {
+    ($($fn:ident($ty:ty)),* $(,)?) => {
+        $(#[inline] fn $fn(self, v: $ty) -> Res { self.mix(v as u64); Ok(()) })*
+    };
+}
+
+macro_rules! impl_seq_like {
+    ($($trait:ident :: $method:ident => $end:expr),* $(,)?) => {
+        $(impl $trait for &mut DigestHasher {
+            type Ok = ();
+            type Error = DigestError;
+            fn $method<T: ?Sized + Serialize>(&mut self, v: &T) -> Res { v.serialize(&mut **self) }
+            fn end(self) -> Res { self.mix($end); Ok(()) }
+        })*
+    };
+}
+
+macro_rules! impl_struct_like {
+    ($($trait:ident => $end:expr),* $(,)?) => {
+        $(impl $trait for &mut DigestHasher {
+            type Ok = ();
+            type Error = DigestError;
+            fn serialize_field<T: ?Sized + Serialize>(&mut self, k: &'static str, v: &T) -> Res {
+                self.mix_bytes(k.as_bytes());
+                v.serialize(&mut **self)
+            }
+            fn end(self) -> Res { self.mix($end); Ok(()) }
+        })*
+    };
+}
 
 impl Serializer for &mut DigestHasher {
     type Ok = ();
@@ -121,70 +141,31 @@ impl Serializer for &mut DigestHasher {
     type SerializeStruct = Self;
     type SerializeStructVariant = Self;
 
-    #[inline]
-    fn serialize_bool(self, v: bool) -> Res {
-        self.mix(u64::from(v));
-        Ok(())
-    }
-    #[inline]
-    fn serialize_i8(self, v: i8) -> Res {
-        self.mix(v as u64);
-        Ok(())
-    }
-    #[inline]
-    fn serialize_i16(self, v: i16) -> Res {
-        self.mix(v as u64);
-        Ok(())
-    }
-    #[inline]
-    fn serialize_i32(self, v: i32) -> Res {
-        self.mix(v as u64);
-        Ok(())
-    }
-    #[inline]
-    fn serialize_i64(self, v: i64) -> Res {
-        self.mix(v as u64);
-        Ok(())
-    }
-    #[inline]
-    fn serialize_u8(self, v: u8) -> Res {
-        self.mix(u64::from(v));
-        Ok(())
-    }
-    #[inline]
-    fn serialize_u16(self, v: u16) -> Res {
-        self.mix(u64::from(v));
-        Ok(())
-    }
-    #[inline]
-    fn serialize_u32(self, v: u32) -> Res {
-        self.mix(u64::from(v));
-        Ok(())
-    }
-    #[inline]
-    fn serialize_u64(self, v: u64) -> Res {
-        self.mix(v);
-        Ok(())
-    }
+    ser_prim!(
+        serialize_bool(bool),
+        serialize_i8(i8),
+        serialize_i16(i16),
+        serialize_i32(i32),
+        serialize_i64(i64),
+        serialize_u8(u8),
+        serialize_u16(u16),
+        serialize_u32(u32),
+        serialize_u64(u64),
+        serialize_char(char),
+    );
     #[inline]
     fn serialize_f32(self, v: f32) -> Res {
         self.serialize_f64(f64::from(v))
     }
     #[inline]
     fn serialize_f64(self, v: f64) -> Res {
-        let bits = if v == 0.0 {
+        self.mix(if v == 0.0 {
             0
         } else if v.is_nan() {
             0x7ff8_0000_0000_0000
         } else {
             v.to_bits()
-        };
-        self.mix(bits);
-        Ok(())
-    }
-    #[inline]
-    fn serialize_char(self, v: char) -> Res {
-        self.mix(u64::from(v as u32));
+        });
         Ok(())
     }
     #[inline]
@@ -237,22 +218,18 @@ impl Serializer for &mut DigestHasher {
         self.mix(u64::from(idx) ^ 0x2000);
         v.serialize(self)
     }
-    #[inline]
     fn serialize_seq(self, _: Option<usize>) -> Result<Self, DigestError> {
         self.mix(0x3001);
         Ok(self)
     }
-    #[inline]
     fn serialize_tuple(self, _: usize) -> Result<Self, DigestError> {
         self.mix(0x3002);
         Ok(self)
     }
-    #[inline]
     fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, DigestError> {
         self.mix(0x3003);
         Ok(self)
     }
-    #[inline]
     fn serialize_tuple_variant(
         self,
         _: &'static str,
@@ -263,17 +240,14 @@ impl Serializer for &mut DigestHasher {
         self.mix(u64::from(idx) ^ 0x3004);
         Ok(self)
     }
-    #[inline]
     fn serialize_map(self, _: Option<usize>) -> Result<Self, DigestError> {
         self.mix(0x3005);
         Ok(self)
     }
-    #[inline]
     fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, DigestError> {
         self.mix(0x3006);
         Ok(self)
     }
-    #[inline]
     fn serialize_struct_variant(
         self,
         _: &'static str,
@@ -286,50 +260,14 @@ impl Serializer for &mut DigestHasher {
     }
 }
 
-impl SerializeSeq for &mut DigestHasher {
-    type Ok = ();
-    type Error = DigestError;
-    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Res {
-        v.serialize(&mut **self)
-    }
-    fn end(self) -> Res {
-        self.mix(0x4001);
-        Ok(())
-    }
-}
-impl SerializeTuple for &mut DigestHasher {
-    type Ok = ();
-    type Error = DigestError;
-    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Res {
-        v.serialize(&mut **self)
-    }
-    fn end(self) -> Res {
-        self.mix(0x4002);
-        Ok(())
-    }
-}
-impl SerializeTupleStruct for &mut DigestHasher {
-    type Ok = ();
-    type Error = DigestError;
-    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> Res {
-        v.serialize(&mut **self)
-    }
-    fn end(self) -> Res {
-        self.mix(0x4003);
-        Ok(())
-    }
-}
-impl SerializeTupleVariant for &mut DigestHasher {
-    type Ok = ();
-    type Error = DigestError;
-    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> Res {
-        v.serialize(&mut **self)
-    }
-    fn end(self) -> Res {
-        self.mix(0x4004);
-        Ok(())
-    }
-}
+impl_seq_like!(
+    SerializeSeq::serialize_element => 0x4001,
+    SerializeTuple::serialize_element => 0x4002,
+    SerializeTupleStruct::serialize_field => 0x4003,
+    SerializeTupleVariant::serialize_field => 0x4004,
+);
+impl_struct_like!(SerializeStruct => 0x4006, SerializeStructVariant => 0x4007);
+
 impl SerializeMap for &mut DigestHasher {
     type Ok = ();
     type Error = DigestError;
@@ -341,30 +279,6 @@ impl SerializeMap for &mut DigestHasher {
     }
     fn end(self) -> Res {
         self.mix(0x4005);
-        Ok(())
-    }
-}
-impl SerializeStruct for &mut DigestHasher {
-    type Ok = ();
-    type Error = DigestError;
-    fn serialize_field<T: ?Sized + Serialize>(&mut self, k: &'static str, v: &T) -> Res {
-        self.mix_bytes(k.as_bytes());
-        v.serialize(&mut **self)
-    }
-    fn end(self) -> Res {
-        self.mix(0x4006);
-        Ok(())
-    }
-}
-impl SerializeStructVariant for &mut DigestHasher {
-    type Ok = ();
-    type Error = DigestError;
-    fn serialize_field<T: ?Sized + Serialize>(&mut self, k: &'static str, v: &T) -> Res {
-        self.mix_bytes(k.as_bytes());
-        v.serialize(&mut **self)
-    }
-    fn end(self) -> Res {
-        self.mix(0x4007);
         Ok(())
     }
 }

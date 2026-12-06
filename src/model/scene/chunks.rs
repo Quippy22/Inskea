@@ -1,59 +1,122 @@
 use super::*;
 use crate::model::HitTest;
 
+pub(super) const CHUNK_SIZE: f64 = 1024.0;
+
 #[derive(Clone, Debug)]
 pub(super) struct SceneChunk {
     pub(super) bounds: Rect,
-    /// Highest `order` among elements in this chunk for O(1) whole-chunk pruning in hit testing.
     pub(super) max_order: u64,
-    /// Hot spatial metadata (`id`, `order`, `revision`, `bounds`) stored in a
-    /// Structure-of-Arrays layout so culling, hit testing, and bounds scans avoid
-    /// touching cold 136-byte `Element` payloads or chasing boxed variants.
+    /// Hot spatial metadata (`id`, `order`, `revision`, `bounds`) kept contiguous
+    /// in a Structure-of-Arrays layout so culling and hit tests skip cold payloads.
     pub(super) meta: Vec<VisibleKey>,
     pub(super) elements: Vec<Element>,
 }
 
-pub(super) fn recompute_chunk_bounds(meta: &[VisibleKey]) -> Rect {
-    let Some(first) = meta.first() else {
-        return Rect::new(0.0, 0.0, 0.0, 0.0);
-    };
-    let mut bounds = first.bounds;
-    for entry in &meta[1..] {
-        bounds = bounds.union(&entry.bounds);
+impl SceneChunk {
+    pub(super) fn new(bounds: Rect, order: u64) -> Self {
+        Self {
+            bounds,
+            max_order: order,
+            meta: Vec::new(),
+            elements: Vec::new(),
+        }
     }
-    bounds
+
+    pub(super) fn push(&mut self, meta: VisibleKey, element: Element) -> usize {
+        if !self.meta.is_empty() {
+            self.bounds = self.bounds.union(&meta.bounds);
+            self.max_order = self.max_order.max(meta.order);
+        } else {
+            self.bounds = meta.bounds;
+            self.max_order = meta.order;
+        }
+        let idx = self.meta.len();
+        self.meta.push(meta);
+        self.elements.push(element);
+        idx
+    }
+
+    pub(super) fn swap_remove(&mut self, index: usize) -> (VisibleKey, Element, Option<ElementId>) {
+        let meta = self.meta.swap_remove(index);
+        let element = self.elements.swap_remove(index);
+        let moved_id = self.meta.get(index).map(|m| m.id);
+        if !self.meta.is_empty() {
+            if touches_chunk_edge(self.bounds, meta.bounds) {
+                self.recompute_bounds();
+            }
+            if meta.order == self.max_order {
+                self.recompute_max_order();
+            }
+        }
+        (meta, element, moved_id)
+    }
+
+    pub(super) fn set_order(&mut self, idx: usize, order: u64) -> bool {
+        let Some(meta) = self.meta.get_mut(idx) else {
+            return false;
+        };
+        let old = meta.order;
+        meta.order = order;
+        if order >= self.max_order {
+            self.max_order = order;
+        } else if old == self.max_order {
+            self.recompute_max_order();
+        }
+        true
+    }
+
+    pub(super) fn update_after_translate(
+        &mut self,
+        idx: usize,
+        old_bounds: Rect,
+        dx: f64,
+        dy: f64,
+        revision: u64,
+    ) {
+        let new_bounds = Rect::new(
+            old_bounds.x + dx,
+            old_bounds.y + dy,
+            old_bounds.w,
+            old_bounds.h,
+        );
+        self.meta[idx].bounds = new_bounds;
+        self.meta[idx].revision = revision;
+        let shrunk = (dx > 0.0 && old_bounds.x <= self.bounds.x)
+            || (dx < 0.0 && old_bounds.right() >= self.bounds.right())
+            || (dy > 0.0 && old_bounds.y <= self.bounds.y)
+            || (dy < 0.0 && old_bounds.bottom() >= self.bounds.bottom());
+        if self.meta.len() == 1 {
+            self.bounds = new_bounds;
+        } else if shrunk {
+            self.recompute_bounds();
+        } else {
+            self.bounds = self.bounds.union(&new_bounds);
+        }
+    }
+
+    fn recompute_bounds(&mut self) {
+        let Some(first) = self.meta.first() else {
+            self.bounds = Rect::new(0.0, 0.0, 0.0, 0.0);
+            return;
+        };
+        self.bounds = self.meta[1..]
+            .iter()
+            .fold(first.bounds, |acc, m| acc.union(&m.bounds));
+    }
+
+    fn recompute_max_order(&mut self) {
+        self.max_order = self.meta.iter().map(|m| m.order).max().unwrap_or(0);
+    }
 }
 
-pub(super) fn recompute_chunk_max_order(meta: &[VisibleKey]) -> u64 {
-    meta.iter().map(|entry| entry.order).max().unwrap_or(0)
-}
-
-pub(super) fn touches_chunk_edge(chunk_bounds: Rect, elem_bounds: Rect) -> bool {
+fn touches_chunk_edge(chunk_bounds: Rect, elem_bounds: Rect) -> bool {
     elem_bounds.x <= chunk_bounds.x
         || elem_bounds.y <= chunk_bounds.y
         || elem_bounds.right() >= chunk_bounds.right()
         || elem_bounds.bottom() >= chunk_bounds.bottom()
 }
 
-/// True when translating an element by `(dx, dy)` pulls one of `chunk_bounds`'s
-/// extreme edges inward, requiring a chunk-bounds recomputation.
-#[inline]
-pub(super) fn translation_shrinks_chunk_edge(
-    chunk_bounds: Rect,
-    old_bounds: Rect,
-    dx: f64,
-    dy: f64,
-) -> bool {
-    (dx > 0.0 && old_bounds.x <= chunk_bounds.x)
-        || (dx < 0.0 && old_bounds.right() >= chunk_bounds.right())
-        || (dy > 0.0 && old_bounds.y <= chunk_bounds.y)
-        || (dy < 0.0 && old_bounds.bottom() >= chunk_bounds.bottom())
-}
-
-pub(super) const CHUNK_SIZE: f64 = 1024.0;
-
-/// Chunk indices are 32-bit: at 1024 world units per chunk this covers
-/// ±2.2e12 units, far beyond any practical canvas.
 fn chunk_coord(value: f64) -> i32 {
     if value.is_nan() {
         0
@@ -76,23 +139,21 @@ pub(super) fn chunk_origin((x, y): (i32, i32)) -> Point {
     Point::new(x as f64 * CHUNK_SIZE, y as f64 * CHUNK_SIZE)
 }
 
-fn chunk_range(rect: Rect) -> (i32, i32, i32, i32) {
+fn expanded_chunk_range(rect: Rect) -> (i32, i32, i32, i32) {
     (
-        chunk_coord(rect.x.min(rect.right())),
-        chunk_coord(rect.y.min(rect.bottom())),
-        chunk_coord(rect.x.max(rect.right())),
-        chunk_coord(rect.y.max(rect.bottom())),
+        chunk_coord(rect.x.min(rect.right())).saturating_sub(1),
+        chunk_coord(rect.y.min(rect.bottom())).saturating_sub(1),
+        chunk_coord(rect.x.max(rect.right())).saturating_add(1),
+        chunk_coord(rect.y.max(rect.bottom())).saturating_add(1),
     )
+}
+
+fn chunk_count((x0, y0, x1, y1): (i32, i32, i32, i32)) -> i64 {
+    (i64::from(x1) - i64::from(x0) + 1).saturating_mul(i64::from(y1) - i64::from(y0) + 1)
 }
 
 pub(super) fn is_oversized(bounds: Rect) -> bool {
     bounds.w.abs() > CHUNK_SIZE || bounds.h.abs() > CHUNK_SIZE
-}
-
-fn chunk_count(x0: i32, y0: i32, x1: i32, y1: i32) -> i64 {
-    let width = i64::from(x1) - i64::from(x0) + 1;
-    let height = i64::from(y1) - i64::from(y0) + 1;
-    width.saturating_mul(height)
 }
 
 #[inline]
@@ -111,9 +172,6 @@ fn bounds_contains(outer: Rect, inner: Rect) -> bool {
 pub(super) fn element_bounds(element: &Element) -> Rect {
     let base = crate::model::interaction::visual_envelope(element)
         .padded(element.data().style.stroke_width.max(0.0));
-    // Frame header badges sit up to 24 world units above the frame rect (and
-    // rotate with the frame), so include that extent in spatial culling and hit
-    // testing while keeping `bounds.center()` unchanged.
     if matches!(element, Element::Frame(_)) {
         base.padded(24.0)
     } else {
@@ -121,7 +179,6 @@ pub(super) fn element_bounds(element: &Element) -> Rect {
     }
 }
 
-/// Squared distance from `point` to the nearest point of `bounds`.
 #[inline]
 fn distance_to_bounds(bounds: Rect, point: Point) -> f64 {
     let dx = (bounds.x - point.x).max(0.0).max(point.x - bounds.right());
@@ -129,16 +186,14 @@ fn distance_to_bounds(bounds: Rect, point: Point) -> f64 {
     dx * dx + dy * dy
 }
 
-/// One element borrowed from its chunk, together with the chunk origin needed
-/// to place it in world space.
+/// One element borrowed from its chunk together with its chunk origin.
 pub struct VisibleElement<'a> {
     pub element: &'a Element,
     pub origin: Point,
     pub order: u64,
 }
 
-/// Lightweight spatial-query entry for render caching, chunk metadata, and LOD
-/// filtering without holding borrows into the scene or doing extra revision lookups.
+/// Lightweight spatial-query entry stored in `SceneChunk::meta`.
 #[derive(Clone, Copy, Debug)]
 pub struct VisibleKey {
     pub id: ElementId,
@@ -147,8 +202,6 @@ pub struct VisibleKey {
     pub bounds: Rect,
 }
 
-/// Cached z-sorted snapshot of all scene [`VisibleKey`]s for one `mutation_version`,
-/// eliminating per-frame O(N log N) re-sorting during zoomed-out pan/zoom.
 #[derive(Debug)]
 pub(super) struct ZKeysCache {
     pub(super) version: u64,
@@ -157,126 +210,116 @@ pub(super) struct ZKeysCache {
 }
 
 impl Scene {
-    /// Borrow just the elements intersecting the view from their spatial
-    /// chunks; element geometry stays relative to each chunk origin, so the
-    /// canvas can render it under a per-chunk translation without cloning.
+    /// Unified adaptive spatial traversal over all chunks (and oversized entries
+    /// outside the chunk window) intersecting `view`, passing `(key, meta, elements,
+    /// Some((chunk_bounds, max_order)))` for full chunks and 1-element slices with
+    /// `None` for oversized entries.
+    fn visit_view<'a, R>(
+        &'a self,
+        view: Rect,
+        mut f: impl FnMut((i32, i32), &'a [VisibleKey], &'a [Element], Option<(Rect, u64)>) -> Option<R>,
+    ) -> Option<R> {
+        let range @ (x0, y0, x1, y1) = expanded_chunk_range(view);
+        if chunk_count(range) >= self.chunks.len() as i64 {
+            for (&key, chunk) in &self.chunks {
+                if bounds_intersect(chunk.bounds, view) {
+                    if let Some(hit) = f(
+                        key,
+                        &chunk.meta,
+                        &chunk.elements,
+                        Some((chunk.bounds, chunk.max_order)),
+                    ) {
+                        return Some(hit);
+                    }
+                }
+            }
+            return None;
+        }
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                if let Some(chunk) = self.chunks.get(&(x, y)) {
+                    if bounds_intersect(chunk.bounds, view) {
+                        if let Some(hit) = f(
+                            (x, y),
+                            &chunk.meta,
+                            &chunk.elements,
+                            Some((chunk.bounds, chunk.max_order)),
+                        ) {
+                            return Some(hit);
+                        }
+                    }
+                }
+            }
+        }
+        for id in &self.oversized {
+            let Some(&(key, idx)) = self.locations.get(id) else {
+                continue;
+            };
+            if (x0..=x1).contains(&key.0) && (y0..=y1).contains(&key.1) {
+                continue;
+            }
+            if let Some(chunk) = self.chunks.get(&key) {
+                if idx < chunk.meta.len() {
+                    if let Some(hit) = f(
+                        key,
+                        &chunk.meta[idx..idx + 1],
+                        &chunk.elements[idx..idx + 1],
+                        None,
+                    ) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub fn visible_elements(&self, view: Rect) -> Vec<VisibleElement<'_>> {
         let mut visible = Vec::new();
         self.visible_elements_into(view, &mut visible);
         visible
     }
 
-    /// Populate `out` with z-ordered elements intersecting `view`, reusing its
-    /// allocation across pan/zoom frames without intermediate `HashSet`s.
     pub fn visible_elements_into<'a>(&'a self, view: Rect, out: &mut Vec<VisibleElement<'a>>) {
         out.clear();
-        let (x0, y0, x1, y1) = chunk_range(view);
-        let (x0, y0, x1, y1) = (
-            x0.saturating_sub(1),
-            y0.saturating_sub(1),
-            x1.saturating_add(1),
-            y1.saturating_add(1),
-        );
-
-        let mut push_chunk = |key: (i32, i32), chunk: &'a SceneChunk| {
-            if !bounds_intersect(chunk.bounds, view) {
-                return;
-            }
+        let _ = self.visit_view(view, |key, meta, elements, chunk_info| {
             let origin = chunk_origin(key);
-            if bounds_contains(view, chunk.bounds) {
-                for (meta, element) in chunk.meta.iter().zip(&chunk.elements) {
+            let full = chunk_info.is_some_and(|(bounds, _)| bounds_contains(view, bounds));
+            for (m, element) in meta.iter().zip(elements) {
+                if full || bounds_intersect(m.bounds, view) {
                     out.push(VisibleElement {
                         element,
                         origin,
-                        order: meta.order,
+                        order: m.order,
                     });
                 }
-            } else {
-                for (i, meta) in chunk.meta.iter().enumerate() {
-                    if bounds_intersect(meta.bounds, view) {
-                        out.push(VisibleElement {
-                            element: &chunk.elements[i],
-                            origin,
-                            order: meta.order,
-                        });
-                    }
-                }
             }
-        };
-
-        if chunk_count(x0, y0, x1, y1) >= self.chunks.len() as i64 {
-            for (&key, chunk) in &self.chunks {
-                push_chunk(key, chunk);
-            }
-        } else {
-            for x in x0..=x1 {
-                for y in y0..=y1 {
-                    let key = (x, y);
-                    if let Some(chunk) = self.chunks.get(&key) {
-                        push_chunk(key, chunk);
-                    }
-                }
-            }
-            for id in &self.oversized {
-                let Some(&(key, idx)) = self.locations.get(id) else {
-                    continue;
-                };
-                if (x0..=x1).contains(&key.0) && (y0..=y1).contains(&key.1) {
-                    continue;
-                }
-                if let Some(chunk) = self.chunks.get(&key) {
-                    if let Some(&meta) = chunk.meta.get(idx) {
-                        if bounds_intersect(meta.bounds, view) {
-                            out.push(VisibleElement {
-                                element: &chunk.elements[idx],
-                                origin: chunk_origin(key),
-                                order: meta.order,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        out.sort_unstable_by_key(|element| element.order);
+            None::<()>
+        });
+        out.sort_unstable_by_key(|el| el.order);
     }
 
-    /// Populate `out` with z-ordered `VisibleKey`s intersecting `view`, reusing
-    /// `out`'s allocation across pan/zoom frames.
     pub fn visible_keys_into(&self, view: Rect, out: &mut Vec<VisibleKey>) {
         out.clear();
-        let (x0, y0, x1, y1) = chunk_range(view);
-        let (x0, y0, x1, y1) = (
-            x0.saturating_sub(1),
-            y0.saturating_sub(1),
-            x1.saturating_add(1),
-            y1.saturating_add(1),
-        );
-
-        if chunk_count(x0, y0, x1, y1) >= self.chunks.len() as i64 {
-            // Zoomed-out / broad viewport: reuse a lazily built z-ordered flat key
-            // list for the current `mutation_version`, skipping O(N log N) sorting
-            // on every pan/zoom frame.
+        if chunk_count(expanded_chunk_range(view)) >= self.chunks.len() as i64 {
             let mut guard = self
                 .z_keys_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let needs_rebuild = guard
+            if guard
                 .as_ref()
-                .is_none_or(|cached| cached.version != self.mutation_version);
-            if needs_rebuild {
+                .is_none_or(|c| c.version != self.mutation_version)
+            {
                 let mut keys = Vec::with_capacity(self.locations.len());
                 let mut total_bounds: Option<Rect> = None;
-                for chunk in self.chunks.values() {
-                    if chunk.meta.is_empty() {
-                        continue;
-                    }
+                for chunk in self.chunks.values().filter(|c| !c.meta.is_empty()) {
                     total_bounds = Some(match total_bounds {
                         Some(acc) => acc.union(&chunk.bounds),
                         None => chunk.bounds,
                     });
                     keys.extend_from_slice(&chunk.meta);
                 }
-                keys.sort_unstable_by_key(|entry| entry.order);
+                keys.sort_unstable_by_key(|k| k.order);
                 *guard = Some(ZKeysCache {
                     version: self.mutation_version,
                     total_bounds: total_bounds.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
@@ -288,134 +331,58 @@ impl Scene {
                     if bounds_contains(view, cached.total_bounds) {
                         out.extend_from_slice(&cached.keys);
                     } else {
-                        for &entry in &cached.keys {
-                            if bounds_intersect(entry.bounds, view) {
-                                out.push(entry);
-                            }
-                        }
+                        out.extend(
+                            cached
+                                .keys
+                                .iter()
+                                .copied()
+                                .filter(|k| bounds_intersect(k.bounds, view)),
+                        );
                     }
                 }
             }
             return;
         }
 
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                let Some(chunk) = self.chunks.get(&(x, y)) else {
-                    continue;
-                };
-                if !bounds_intersect(chunk.bounds, view) {
-                    continue;
-                }
-                if bounds_contains(view, chunk.bounds) {
-                    out.extend_from_slice(&chunk.meta);
-                } else {
-                    for &meta in &chunk.meta {
-                        if bounds_intersect(meta.bounds, view) {
-                            out.push(meta);
-                        }
-                    }
-                }
+        let _ = self.visit_view(view, |_, meta, _, chunk_info| {
+            if chunk_info.is_some_and(|(bounds, _)| bounds_contains(view, bounds)) {
+                out.extend_from_slice(meta);
+            } else {
+                out.extend(
+                    meta.iter()
+                        .copied()
+                        .filter(|m| bounds_intersect(m.bounds, view)),
+                );
             }
-        }
-        for id in &self.oversized {
-            let Some(&(key, idx)) = self.locations.get(id) else {
-                continue;
-            };
-            if (x0..=x1).contains(&key.0) && (y0..=y1).contains(&key.1) {
-                continue;
-            }
-            if let Some(&meta) = self.chunks.get(&key).and_then(|c| c.meta.get(idx)) {
-                if bounds_intersect(meta.bounds, view) {
-                    out.push(meta);
-                }
-            }
-        }
+            None::<()>
+        });
         out.sort_unstable_by_key(|entry| entry.order);
     }
 
-    /// Materialize just the elements intersecting the view.
     pub fn elements_in_view(&self, view: Rect) -> Vec<Element> {
         self.visible_elements(view)
             .into_iter()
-            .map(|visible| {
-                let mut element = visible.element.clone();
-                element.translate_storage(visible.origin.x, visible.origin.y);
+            .map(|v| {
+                let mut element = v.element.clone();
+                element.translate_storage(v.origin.x, v.origin.y);
                 element
             })
             .collect()
     }
 
-    /// Visit every stored element whose chunk or oversized entry may intersect
-    /// `view`, stopping early if `f` returns `Some(value)`.
     pub(super) fn find_stored_in_view<'a, R>(
         &'a self,
         view: Rect,
         mut f: impl FnMut(&'a VisibleKey, &'a Element, Point) -> Option<R>,
     ) -> Option<R> {
-        let (x0, y0, x1, y1) = chunk_range(view);
-        let (x0, y0, x1, y1) = (
-            x0.saturating_sub(1),
-            y0.saturating_sub(1),
-            x1.saturating_add(1),
-            y1.saturating_add(1),
-        );
-
-        if chunk_count(x0, y0, x1, y1) >= self.chunks.len() as i64 {
-            for (&key, chunk) in &self.chunks {
-                if !bounds_intersect(chunk.bounds, view) {
-                    continue;
-                }
-                let origin = chunk_origin(key);
-                for (meta, element) in chunk.meta.iter().zip(&chunk.elements) {
-                    if let Some(hit) = f(meta, element, origin) {
-                        return Some(hit);
-                    }
-                }
-            }
-            return None;
-        }
-
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                let key = (x, y);
-                let Some(chunk) = self.chunks.get(&key) else {
-                    continue;
-                };
-                if !bounds_intersect(chunk.bounds, view) {
-                    continue;
-                }
-                let origin = chunk_origin(key);
-                for (meta, element) in chunk.meta.iter().zip(&chunk.elements) {
-                    if let Some(hit) = f(meta, element, origin) {
-                        return Some(hit);
-                    }
-                }
-            }
-        }
-
-        for id in &self.oversized {
-            let Some(&(key, idx)) = self.locations.get(id) else {
-                continue;
-            };
-            if (x0..=x1).contains(&key.0) && (y0..=y1).contains(&key.1) {
-                continue;
-            }
-            if let Some(chunk) = self.chunks.get(&key) {
-                if let (Some(meta), Some(element)) = (chunk.meta.get(idx), chunk.elements.get(idx))
-                {
-                    if let Some(hit) = f(meta, element, chunk_origin(key)) {
-                        return Some(hit);
-                    }
-                }
-            }
-        }
-
-        None
+        self.visit_view(view, |key, meta, elements, _| {
+            let origin = chunk_origin(key);
+            meta.iter()
+                .zip(elements)
+                .find_map(|(m, el)| f(m, el, origin))
+        })
     }
 
-    /// Borrow each element whose bounds intersect `view` together with its chunk
-    /// origin, without cloning or sorting.
     pub fn for_each_visible_element<'a>(
         &'a self,
         view: Rect,
@@ -429,8 +396,6 @@ impl Scene {
         });
     }
 
-    /// Return the frontmost element hit by `point` within `margin` world units,
-    /// searching only nearby chunks using SoA metadata and max-order pruning.
     pub fn hit_test_topmost(&self, point: Point, margin: f64) -> Option<ElementId> {
         let query = Rect::new(
             point.x - margin,
@@ -438,80 +403,28 @@ impl Scene {
             margin * 2.0,
             margin * 2.0,
         );
-        let (x0, y0, x1, y1) = chunk_range(query);
-        let (x0, y0, x1, y1) = (
-            x0.saturating_sub(1),
-            y0.saturating_sub(1),
-            x1.saturating_add(1),
-            y1.saturating_add(1),
-        );
-
         let mut best: Option<(u64, ElementId)> = None;
-        let test_chunk = |key: (i32, i32),
-                          chunk: &SceneChunk,
-                          best: &mut Option<(u64, ElementId)>| {
-            if best.is_some_and(|(best_order, _)| chunk.max_order <= best_order)
-                || !bounds_intersect(chunk.bounds, query)
-            {
-                return;
+        let _ = self.visit_view(query, |key, meta, elements, chunk_info| {
+            if let (Some((best_order, _)), Some((_, max_order))) = (best, chunk_info) {
+                if max_order <= best_order {
+                    return None;
+                }
             }
             let origin = chunk_origin(key);
             let local = Point::new(point.x - origin.x, point.y - origin.y);
-            // Reverse iteration checks newer (higher z-order) elements first,
-            // maximizing order pruning against elements stacked beneath them.
-            for (i, meta) in chunk.meta.iter().enumerate().rev() {
-                if best.is_some_and(|(best_order, _)| meta.order <= best_order) {
-                    continue;
-                }
-                if bounds_intersect(meta.bounds, query) && chunk.elements[i].hit_test(local, margin)
+            for (m, el) in meta.iter().zip(elements).rev() {
+                if best.is_none_or(|(o, _)| m.order > o)
+                    && bounds_intersect(m.bounds, query)
+                    && el.hit_test(local, margin)
                 {
-                    *best = Some((meta.order, meta.id));
+                    best = Some((m.order, m.id));
                 }
             }
-        };
-
-        if chunk_count(x0, y0, x1, y1) >= self.chunks.len() as i64 {
-            for (&key, chunk) in &self.chunks {
-                test_chunk(key, chunk, &mut best);
-            }
-        } else {
-            for x in x0..=x1 {
-                for y in y0..=y1 {
-                    let key = (x, y);
-                    if let Some(chunk) = self.chunks.get(&key) {
-                        test_chunk(key, chunk, &mut best);
-                    }
-                }
-            }
-            for id in &self.oversized {
-                let Some(&(key, idx)) = self.locations.get(id) else {
-                    continue;
-                };
-                if (x0..=x1).contains(&key.0) && (y0..=y1).contains(&key.1) {
-                    continue;
-                }
-                if let Some(chunk) = self.chunks.get(&key) {
-                    if let Some(&meta) = chunk.meta.get(idx) {
-                        if best.is_some_and(|(best_order, _)| meta.order <= best_order) {
-                            continue;
-                        }
-                        if bounds_intersect(meta.bounds, query) {
-                            let origin = chunk_origin(key);
-                            let local = Point::new(point.x - origin.x, point.y - origin.y);
-                            if chunk.elements[idx].hit_test(local, margin) {
-                                best = Some((meta.order, meta.id));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+            None::<()>
+        });
         best.map(|(_, id)| id)
     }
 
-    /// True if `point` lies inside any element's padded bounds, searching only
-    /// nearby chunks without cloning.
     pub fn point_inside_any_element(&self, point: Point, margin: f64) -> bool {
         let query = Rect::new(
             point.x - margin,
@@ -520,29 +433,24 @@ impl Scene {
             margin * 2.0,
         );
         self.find_stored_in_view(query, |meta, element, origin| {
-            if !bounds_intersect(meta.bounds, query) {
-                return None;
-            }
-            let local = Point::new(point.x - origin.x, point.y - origin.y);
-            element
-                .bounds()
-                .padded(margin)
-                .contains_point(local)
-                .then_some(())
+            (bounds_intersect(meta.bounds, query)
+                && element
+                    .bounds()
+                    .padded(margin)
+                    .contains_point(Point::new(point.x - origin.x, point.y - origin.y)))
+            .then_some(())
         })
         .is_some()
     }
 
-    /// Return z-ordered IDs of elements whose layout bounds are fully contained
-    /// inside `rect`, querying only overlapping chunks without cloning.
     pub fn elements_contained_in(&self, rect: Rect) -> Vec<ElementId> {
-        let mut contained: Vec<(u64, ElementId)> = Vec::new();
+        let mut contained = Vec::new();
         let _ = self.find_stored_in_view(rect, |meta, element, origin| {
-            if bounds_intersect(meta.bounds, rect) {
-                let local_rect = Rect::new(rect.x - origin.x, rect.y - origin.y, rect.w, rect.h);
-                if local_rect.contains_rect(&element.bounds()) {
-                    contained.push((meta.order, meta.id));
-                }
+            if bounds_intersect(meta.bounds, rect)
+                && Rect::new(rect.x - origin.x, rect.y - origin.y, rect.w, rect.h)
+                    .contains_rect(&element.bounds())
+            {
+                contained.push((meta.order, meta.id));
             }
             None::<()>
         });
@@ -550,12 +458,9 @@ impl Scene {
         contained.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// World-space union of every element's layout bounds without cloning or sorting.
     pub fn content_bounds(&self) -> Option<Rect> {
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
+        let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+        let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for (&key, chunk) in &self.chunks {
             let origin = chunk_origin(key);
             for element in &chunk.elements {
@@ -571,68 +476,27 @@ impl Scene {
             .then(|| Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
     }
 
-    /// True when at least one element intersects the view. Stops at the first
-    /// hit instead of collecting the visible set.
     pub fn has_elements_in_view(&self, view: Rect) -> bool {
-        let (x0, y0, x1, y1) = chunk_range(view);
-        let (x0, y0, x1, y1) = (
-            x0.saturating_sub(1),
-            y0.saturating_sub(1),
-            x1.saturating_add(1),
-            y1.saturating_add(1),
-        );
-
-        if chunk_count(x0, y0, x1, y1) >= self.chunks.len() as i64 {
-            return self.chunks.values().any(|chunk| {
-                bounds_intersect(chunk.bounds, view)
-                    && chunk.meta.iter().any(|m| bounds_intersect(m.bounds, view))
-            });
-        }
-
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                if let Some(chunk) = self.chunks.get(&(x, y)) {
-                    if bounds_intersect(chunk.bounds, view)
-                        && chunk.meta.iter().any(|m| bounds_intersect(m.bounds, view))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        self.oversized.iter().any(|id| {
-            let Some(&(key, idx)) = self.locations.get(id) else {
-                return false;
-            };
-            if (x0..=x1).contains(&key.0) && (y0..=y1).contains(&key.1) {
-                return false;
-            }
-            self.chunks
-                .get(&key)
-                .and_then(|c| c.meta.get(idx))
-                .is_some_and(|m| bounds_intersect(m.bounds, view))
+        self.visit_view(view, |_, meta, _, _| {
+            meta.iter()
+                .any(|m| bounds_intersect(m.bounds, view))
+                .then_some(())
         })
+        .is_some()
     }
 
-    /// Center of the element whose visual bounds are nearest to `point`.
     pub fn nearest_element_center(&self, point: Point) -> Option<Point> {
         let mut nearest: Option<(f64, u64, Point)> = None;
         for chunk in self.chunks.values() {
-            if let Some((best, _, _)) = nearest {
-                if distance_to_bounds(chunk.bounds, point) > best {
-                    continue;
-                }
+            if nearest.is_some_and(|(best, _, _)| distance_to_bounds(chunk.bounds, point) > best) {
+                continue;
             }
             for meta in &chunk.meta {
-                let distance = distance_to_bounds(meta.bounds, point);
-                let closer = nearest.is_none_or(|(best, best_order, _)| {
-                    distance
-                        .total_cmp(&best)
-                        .then(meta.order.cmp(&best_order))
-                        .is_lt()
-                });
-                if closer {
-                    nearest = Some((distance, meta.order, meta.bounds.center()));
+                let dist = distance_to_bounds(meta.bounds, point);
+                if nearest.is_none_or(|(best, ord, _)| {
+                    dist.total_cmp(&best).then(meta.order.cmp(&ord)).is_lt()
+                }) {
+                    nearest = Some((dist, meta.order, meta.bounds.center()));
                 }
             }
         }

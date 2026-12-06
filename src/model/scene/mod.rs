@@ -21,9 +21,7 @@ use crate::model::{
     Point, Rect,
 };
 use chunks::{
-    bounds_intersect, chunk_of, chunk_origin, element_bounds, is_oversized, recompute_chunk_bounds,
-    recompute_chunk_max_order, touches_chunk_edge, translation_shrinks_chunk_edge, SceneChunk,
-    ZKeysCache,
+    bounds_intersect, chunk_of, chunk_origin, element_bounds, is_oversized, SceneChunk, ZKeysCache,
 };
 use groups::default_next_group_id;
 use history::{GroupSnapshot, PendingChange};
@@ -550,21 +548,7 @@ impl Scene {
         self.next_revision = self.next_revision.wrapping_add(1);
         self.mutation_version = self.mutation_version.wrapping_add(1);
         element.offset(dx, dy);
-        let new_bounds = Rect::new(
-            old_bounds.x + dx,
-            old_bounds.y + dy,
-            old_bounds.w,
-            old_bounds.h,
-        );
-        meta.bounds = new_bounds;
-        meta.revision = revision;
-        if chunk.meta.len() == 1 {
-            chunk.bounds = new_bounds;
-        } else if translation_shrinks_chunk_edge(chunk.bounds, old_bounds, dx, dy) {
-            chunk.bounds = recompute_chunk_bounds(&chunk.meta);
-        } else {
-            chunk.bounds = chunk.bounds.union(&new_bounds);
-        }
+        chunk.update_after_translate(idx, old_bounds, dx, dy, revision);
     }
 
     fn element_order(&self, id: ElementId) -> Option<u64> {
@@ -614,21 +598,10 @@ impl Scene {
 
     fn take_element_raw(&mut self, id: ElementId) -> Option<Element> {
         let (key, index) = self.locations.remove(&id)?;
-        let (meta, element, empty, moved_id) = {
+        let (meta, mut element, moved_id, empty) = {
             let chunk = self.chunks.get_mut(&key)?;
-            let meta = chunk.meta.swap_remove(index);
-            let element = chunk.elements.swap_remove(index);
-            let moved_id = chunk.meta.get(index).map(|m| m.id);
-            let empty = chunk.meta.is_empty();
-            if !empty {
-                if touches_chunk_edge(chunk.bounds, meta.bounds) {
-                    chunk.bounds = recompute_chunk_bounds(&chunk.meta);
-                }
-                if meta.order == chunk.max_order {
-                    chunk.max_order = recompute_chunk_max_order(&chunk.meta);
-                }
-            }
-            (meta, element, empty, moved_id)
+            let (meta, element, moved_id) = chunk.swap_remove(index);
+            (meta, element, moved_id, chunk.meta.is_empty())
         };
         if let Some(moved_id) = moved_id {
             self.locations.insert(moved_id, (key, index));
@@ -639,7 +612,6 @@ impl Scene {
         self.mutation_version = self.mutation_version.wrapping_add(1);
         let oversized = is_oversized(meta.bounds);
         let origin = chunk_origin(key);
-        let mut element = element;
         match &element {
             Element::Frame(_) => {
                 if let Some(pos) = self.frame_ids.iter().position(|&fid| fid == id) {
@@ -686,24 +658,19 @@ impl Scene {
         let revision = self.next_revision;
         self.next_revision = self.next_revision.wrapping_add(1);
         self.mutation_version = self.mutation_version.wrapping_add(1);
-        let chunk = self.chunks.entry(home).or_insert_with(|| SceneChunk {
-            bounds,
-            max_order: order,
-            meta: Vec::new(),
-            elements: Vec::new(),
-        });
-        if !chunk.meta.is_empty() {
-            chunk.bounds = chunk.bounds.union(&bounds);
-            chunk.max_order = chunk.max_order.max(order);
-        }
-        let idx = chunk.meta.len();
-        chunk.meta.push(VisibleKey {
-            id,
-            order,
-            revision,
-            bounds,
-        });
-        chunk.elements.push(element);
+        let chunk = self
+            .chunks
+            .entry(home)
+            .or_insert_with(|| SceneChunk::new(bounds, order));
+        let idx = chunk.push(
+            VisibleKey {
+                id,
+                order,
+                revision,
+                bounds,
+            },
+            element,
+        );
         self.locations.insert(id, (home, idx));
         self.next_order = self.next_order.max(order.saturating_add(1));
 
@@ -726,7 +693,7 @@ impl Scene {
         let Some(chunk) = self.chunks.get_mut(&key) else {
             return;
         };
-        let (Some(meta), Some(element)) = (chunk.meta.get_mut(idx), chunk.elements.get_mut(idx))
+        let (Some(&meta), Some(element)) = (chunk.meta.get(idx), chunk.elements.get_mut(idx))
         else {
             return;
         };
@@ -735,8 +702,11 @@ impl Scene {
         let dx = world_pos.x - (cur_local.x + origin.x);
         let dy = world_pos.y - (cur_local.y + origin.y);
         let old_bounds = meta.bounds;
-        let new_center = Point::new(old_bounds.center().x + dx, old_bounds.center().y + dy);
-        if chunk_of(new_center) != key {
+        if chunk_of(Point::new(
+            old_bounds.center().x + dx,
+            old_bounds.center().y + dy,
+        )) != key
+        {
             if let Some(mut element) = self.take_element_raw(id) {
                 element.data_mut().world_point = world_pos;
                 self.put_element_raw(element, order);
@@ -748,49 +718,20 @@ impl Scene {
         self.next_revision = self.next_revision.wrapping_add(1);
         self.next_order = self.next_order.max(order.saturating_add(1));
         self.mutation_version = self.mutation_version.wrapping_add(1);
-        let old_order = meta.order;
         element.data_mut().world_point = Point::new(world_pos.x - origin.x, world_pos.y - origin.y);
-        meta.order = order;
-        let new_bounds = Rect::new(
-            old_bounds.x + dx,
-            old_bounds.y + dy,
-            old_bounds.w,
-            old_bounds.h,
-        );
-        meta.bounds = new_bounds;
-        meta.revision = revision;
-        if order >= chunk.max_order {
-            chunk.max_order = order;
-        } else if old_order == chunk.max_order {
-            chunk.max_order = recompute_chunk_max_order(&chunk.meta);
-        }
-        if chunk.meta.len() == 1 {
-            chunk.bounds = new_bounds;
-        } else if translation_shrinks_chunk_edge(chunk.bounds, old_bounds, dx, dy) {
-            chunk.bounds = recompute_chunk_bounds(&chunk.meta);
-        } else {
-            chunk.bounds = chunk.bounds.union(&new_bounds);
-        }
+        chunk.set_order(idx, order);
+        chunk.update_after_translate(idx, old_bounds, dx, dy, revision);
     }
 
     fn set_element_order_raw(&mut self, id: ElementId, order: u64) {
         let Some(&(key, idx)) = self.locations.get(&id) else {
             return;
         };
-        let mut found = false;
-        if let Some(chunk) = self.chunks.get_mut(&key) {
-            if let Some(meta) = chunk.meta.get_mut(idx) {
-                let old_order = meta.order;
-                meta.order = order;
-                if order >= chunk.max_order {
-                    chunk.max_order = order;
-                } else if old_order == chunk.max_order {
-                    chunk.max_order = recompute_chunk_max_order(&chunk.meta);
-                }
-                found = true;
-            }
-        }
-        if found {
+        if self
+            .chunks
+            .get_mut(&key)
+            .is_some_and(|c| c.set_order(idx, order))
+        {
             self.next_order = self.next_order.max(order.saturating_add(1));
             self.mutation_version = self.mutation_version.wrapping_add(1);
         }
