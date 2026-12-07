@@ -35,6 +35,13 @@ body {
   color: var(--color-fg);
 }
 
+/* Inflate SVG repaint/dirty rects in world space so zoomed-out sub-pixel strokes
+   stay inside WebKitGTK/Skia tile invalidation bounds when moving elements. */
+.canvas-stage,
+.canvas-stage > * {
+  outline: var(--canvas-repaint-pad, 3px) solid transparent;
+}
+
 /* Accent-tinted glow under the main toolbar. */
 @utility panel-glow {
   box-shadow: 0 6px 12px -4px var(--accent-glow);

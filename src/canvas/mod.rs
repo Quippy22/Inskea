@@ -250,6 +250,13 @@ pub fn Canvas(
     };
 
     let visible_ids = visible_cache::create_visible_ids_memo(st, props.clone());
+    let repaint_pad_style = {
+        let viewport = props.viewport;
+        create_memo(move |_| {
+            crate::model::elements::LodTier::from_zoom(viewport.with(|vp| vp.effective_zoom()))
+                .repaint_pad_style()
+        })
+    };
     let drawing_preview = overlays::drawing_preview_overlay(st, props.clone());
     let connection_overlay = overlays::connection_points_overlay(st, props.clone());
 
@@ -260,7 +267,7 @@ pub fn Canvas(
             width="100%"
             height="100%"
             shape-rendering="geometricPrecision"
-            style="display: block; user-select: none; -webkit-user-select: none; touch-action: none; transform: translateZ(0); will-change: transform; backface-visibility: hidden;"
+            style="display: block; user-select: none; -webkit-user-select: none; touch-action: none;"
             style:cursor=move || st.cursor_style.get()
             viewBox=view_box
             on:pointerdown=on_pointer_down
@@ -273,99 +280,101 @@ pub fn Canvas(
         >
             {grid::grid_overlay(props.settings, props.hide_center, props.viewport)}
 
-            {
-                let scene = props.scene;
-                let edit_text = st.text_edit.edit_text;
-                view! {
-                    <For
-                        each=move || visible_ids.get()
-                        key=|(id, generation, revision, flags)| (*id, *generation, *revision, *flags)
-                        children=move |(id, _generation, _revision, flags): (ElementId, u32, u64, u8)| {
-                            let (lod, edit_mode) = visible_cache::unpack_render_flags(flags);
-                            let lod_zoom = crate::model::elements::LodTier::from_u8(lod).render_zoom();
-                            if edit_mode == visible_cache::EDIT_MODE_EMBEDDED {
-                                let transform = scene
+            <g class="canvas-stage" style=move || repaint_pad_style.get()>
+                {
+                    let scene = props.scene;
+                    let edit_text = st.text_edit.edit_text;
+                    view! {
+                        <For
+                            each=move || visible_ids.get()
+                            key=|(id, generation, revision, flags)| (*id, *generation, *revision, *flags)
+                            children=move |(id, _generation, _revision, flags): (ElementId, u32, u64, u8)| {
+                                let (lod, edit_mode) = visible_cache::unpack_render_flags(flags);
+                                let lod_zoom = crate::model::elements::LodTier::from_u8(lod).render_zoom();
+                                if edit_mode == visible_cache::EDIT_MODE_EMBEDDED {
+                                    let transform = scene
+                                        .with_untracked(|s| {
+                                            s.with_element(id, |_, origin| {
+                                                (origin.x != 0.0 || origin.y != 0.0)
+                                                    .then(|| format!("translate({} {})", origin.x, origin.y))
+                                            })
+                                        })
+                                        .flatten();
+                                    return view! {
+                                        <g transform=transform pointer-events="none">
+                                            {move || {
+                                                let text = edit_text.get();
+                                                scene
+                                                    .with_untracked(|s| {
+                                                        s.with_element(id, |element, _| {
+                                                            if text.is_empty() {
+                                                                element.render_label_mask()
+                                                            } else {
+                                                                match crate::model::elements::embedded_text::layout_with_text(
+                                                                    element,
+                                                                    &text,
+                                                                ) {
+                                                                    Some(layout) => {
+                                                                        element.render_with_label_layout(&layout)
+                                                                    }
+                                                                    None => element.render_label_mask(),
+                                                                }
+                                                            }
+                                                        })
+                                                    })
+                                                    .unwrap_or_else(|| ().into_view())
+                                            }}
+                                        </g>
+                                    }
+                                    .into_view();
+                                }
+
+                                // Non-edited elements render directly with zero per-element memos
+                                // or reactive closures.
+                                let (transform, inner) = scene
                                     .with_untracked(|s| {
-                                        s.with_element(id, |_, origin| {
-                                            (origin.x != 0.0 || origin.y != 0.0)
-                                                .then(|| format!("translate({} {})", origin.x, origin.y))
+                                        s.with_element(id, |element, origin| {
+                                            let transform = (origin.x != 0.0 || origin.y != 0.0)
+                                                .then(|| format!("translate({} {})", origin.x, origin.y));
+                                            (transform, element.render(lod_zoom))
                                         })
                                     })
-                                    .flatten();
-                                return view! {
-                                    <g transform=transform pointer-events="none">
-                                        {move || {
-                                            let text = edit_text.get();
-                                            scene
-                                                .with_untracked(|s| {
-                                                    s.with_element(id, |element, _| {
-                                                        if text.is_empty() {
-                                                            element.render_label_mask()
-                                                        } else {
-                                                            match crate::model::elements::embedded_text::layout_with_text(
-                                                                element,
-                                                                &text,
-                                                            ) {
-                                                                Some(layout) => {
-                                                                    element.render_with_label_layout(&layout)
-                                                                }
-                                                                None => element.render_label_mask(),
-                                                            }
-                                                        }
-                                                    })
-                                                })
-                                                .unwrap_or_else(|| ().into_view())
-                                        }}
+                                    .unwrap_or_else(|| (None, ().into_view()));
+                                let visibility = (edit_mode == visible_cache::EDIT_MODE_HIDDEN_TEXT)
+                                    .then_some("hidden");
+                                view! {
+                                    <g
+                                        transform=transform
+                                        pointer-events="none"
+                                        style:visibility=visibility
+                                    >
+                                        {inner}
                                     </g>
                                 }
-                                .into_view();
+                                .into_view()
                             }
-
-                            // Non-edited elements render directly with zero per-element memos
-                            // or reactive closures.
-                            let (transform, inner) = scene
-                                .with_untracked(|s| {
-                                    s.with_element(id, |element, origin| {
-                                        let transform = (origin.x != 0.0 || origin.y != 0.0)
-                                            .then(|| format!("translate({} {})", origin.x, origin.y));
-                                        (transform, element.render(lod_zoom))
-                                    })
-                                })
-                                .unwrap_or_else(|| (None, ().into_view()));
-                            let visibility = (edit_mode == visible_cache::EDIT_MODE_HIDDEN_TEXT)
-                                .then_some("hidden");
-                            view! {
-                                <g
-                                    transform=transform
-                                    pointer-events="none"
-                                    style:visibility=visibility
-                                >
-                                    {inner}
-                                </g>
-                            }
-                            .into_view()
-                        }
-                    />
+                        />
+                    }
                 }
-            }
 
-            {drawing_preview}
-            {connection_overlay}
-            {smart_guides::guide_overlay(st.drag.smart_guides, props.viewport, props.settings)}
-            {selection::selection_preview_overlay(
-                st.select_anchor,
-                props.cursor_world,
-                props.settings,
-            )}
-            {selection::selection_handle_overlay(
-                st.selected_ids,
-                props.scene,
-                st.drag.overlay_freeze,
-                st.drag.rotation_delta,
-                props.settings,
-                props.viewport,
-                st.text_edit.editing_id,
-            )}
+                {drawing_preview}
+                {connection_overlay}
+                {smart_guides::guide_overlay(st.drag.smart_guides, props.viewport, props.settings)}
+                {selection::selection_preview_overlay(
+                    st.select_anchor,
+                    props.cursor_world,
+                    props.settings,
+                )}
+                {selection::selection_handle_overlay(
+                    st.selected_ids,
+                    props.scene,
+                    st.drag.overlay_freeze,
+                    st.drag.rotation_delta,
+                    props.settings,
+                    props.viewport,
+                    st.text_edit.editing_id,
+                )}
+            </g>
         </svg>
 
         {text_edit::text_edit_overlay(

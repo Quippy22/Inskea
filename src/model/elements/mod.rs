@@ -428,6 +428,18 @@ impl LodTier {
         self as u8
     }
 
+    /// Inline CSS custom property setting world-space SVG repaint padding so
+    /// zoomed-out sub-pixel strokes (`stroke_width * zoom < 1px`) stay inside
+    /// WebKitGTK/Skia tile invalidation bounds (`>= 2.4` CSS px at every zoom).
+    pub fn repaint_pad_style(self) -> &'static str {
+        match self {
+            Self::Full => "--canvas-repaint-pad: 3px;",
+            Self::Medium => "--canvas-repaint-pad: 6px;",
+            Self::Low => "--canvas-repaint-pad: 12px;",
+            Self::Minimal => "--canvas-repaint-pad: 24px;",
+        }
+    }
+
     /// True when `bounds` shrinks below `MIN_VISIBLE_PX` in both dimensions at
     /// a zoomed-out `zoom`.
     pub fn is_subpixel(bounds: Rect, zoom: f64) -> bool {
@@ -700,10 +712,30 @@ pub(crate) fn snap_angle(angle: f64, divisions: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::StrokeStyle;
+    use super::{LodTier, StrokeStyle};
 
     #[test]
     fn dotted_strokes_leave_a_clear_gap() {
         assert_eq!(StrokeStyle::Dotted.stroke_dasharray(), "2 4");
+    }
+
+    #[test]
+    fn repaint_pad_covers_at_least_two_screen_pixels_across_zoom_range() {
+        for zoom in [
+            0.1, 0.15, 0.199, 0.2, 0.24, 0.449, 0.45, 0.849, 0.85, 1.0, 4.0,
+        ] {
+            let tier = LodTier::from_zoom(zoom);
+            let pad_world: f64 = tier
+                .repaint_pad_style()
+                .strip_prefix("--canvas-repaint-pad: ")
+                .and_then(|s| s.strip_suffix("px;"))
+                .and_then(|s| s.parse().ok())
+                .expect("valid px value");
+            let screen_pad = pad_world * zoom;
+            assert!(
+                screen_pad >= 2.0,
+                "zoom {zoom} ({tier:?}) screen pad {screen_pad} < 2px"
+            );
+        }
     }
 }
