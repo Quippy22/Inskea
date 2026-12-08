@@ -1,6 +1,6 @@
 [package]
 name = "inskea"
-version = "3.5.0"
+version = "3.5.1"
 description = "Inskea - vector illustration app"
 authors = ["Quippy22"]
 license = "MIT"

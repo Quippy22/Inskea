@@ -1,5 +1,16 @@
 # What's New in Inskea
 
+## v3.5.1
+### Performance & Memory Efficiency
+- Lower memory footprint: Shrunk element storage with boxed heavy variants, replaced full baseline scene copies with a 32-byte dirty-check digest, and bounded thumbnail and file caches.
+- Faster canvas & spatial engine: Switched spatial chunks to contiguous metadata with cached z-order keys, O(1) group/frame/connector indices, zero-clone move undo, and faster smart guides, freehand paths, and text wrapping.
+- Multi-threaded library & streaming export: Parallelized desktop board scanning with `rayon` and stat caching, and switched SVG/PDF exports to streaming writers.
+
+### Fixes & Reliability
+- Zoomed-out drag rendering: Padded SVG repaint bounds per zoom tier so moving objects while zoomed out no longer leaves stroke trails or clipped edges.
+- Selection, text & UI fixes: Fixed UTF-16 `Tab` insertion panics, handle hit-testing and drag rollback edge cases, listener leaks, and alignment/styling bugs.
+- Serialization, PDF & desktop hardening: Improved `.skea`/CSV/data-URL handling, hardened PDF path, chart, WinAnsi, and image fallbacks, and tightened desktop CSP and file staging.
+
 ## v3.5.0
 ### Performance & Responsiveness
 - Smoother canvas interaction: Eliminated per-frame scene clones and reactive DOM churn during panning, zooming, and dragging.
