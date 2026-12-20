@@ -139,7 +139,7 @@ pub(crate) fn is_text_input(target: &web_sys::EventTarget) -> bool {
     false
 }
 
-fn is_button_target(target: &web_sys::EventTarget) -> bool {
+pub(crate) fn is_button_target(target: &web_sys::EventTarget) -> bool {
     target
         .clone()
         .dyn_into::<web_sys::HtmlElement>()
