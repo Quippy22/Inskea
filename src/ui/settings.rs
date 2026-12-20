@@ -22,7 +22,14 @@ enum UpdateState {
     Available(UpdateCheck),
     Installing(UpdateCheck),
     ReadyToRelaunch(String),
+    ReadyToInstall(String),
     Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RelaunchPrompt {
+    version: String,
+    deferred_install: bool,
 }
 
 // ── Persistence ─────────────────────────────────────────────────────────────
@@ -169,7 +176,7 @@ pub fn SettingsPanel(
     let open = create_rw_signal(false);
     let update_state = create_rw_signal(UpdateState::Idle);
     let manual_checked = create_rw_signal(false);
-    let relaunch_prompt = create_rw_signal::<Option<String>>(None);
+    let relaunch_prompt = create_rw_signal::<Option<RelaunchPrompt>>(None);
     let notifications = catalogue.notifications;
 
     let run_update_check = move |user_initiated: bool| {
@@ -178,7 +185,10 @@ pub fn SettingsPanel(
         }
         if matches!(
             update_state.get_untracked(),
-            UpdateState::Checking | UpdateState::Installing(_) | UpdateState::ReadyToRelaunch(_)
+            UpdateState::Checking
+                | UpdateState::Installing(_)
+                | UpdateState::ReadyToRelaunch(_)
+                | UpdateState::ReadyToInstall(_)
         ) {
             return;
         }
@@ -224,7 +234,10 @@ pub fn SettingsPanel(
     let run_update_install = move |info: UpdateCheck| {
         if matches!(
             update_state.get_untracked(),
-            UpdateState::Checking | UpdateState::Installing(_) | UpdateState::ReadyToRelaunch(_)
+            UpdateState::Checking
+                | UpdateState::Installing(_)
+                | UpdateState::ReadyToRelaunch(_)
+                | UpdateState::ReadyToInstall(_)
         ) {
             return;
         }
@@ -235,7 +248,18 @@ pub fn SettingsPanel(
                 Ok(UpdateOutcome::ReadyToRelaunch) => {
                     open.set(false);
                     update_state.set(UpdateState::ReadyToRelaunch(version.clone()));
-                    relaunch_prompt.set(Some(version));
+                    relaunch_prompt.set(Some(RelaunchPrompt {
+                        version,
+                        deferred_install: false,
+                    }));
+                }
+                Ok(UpdateOutcome::ReadyToInstall) => {
+                    open.set(false);
+                    update_state.set(UpdateState::ReadyToInstall(version.clone()));
+                    relaunch_prompt.set(Some(RelaunchPrompt {
+                        version,
+                        deferred_install: true,
+                    }));
                 }
                 Ok(UpdateOutcome::OpenedPage) => {
                     update_state.set(UpdateState::Available(info));
@@ -474,6 +498,21 @@ pub fn SettingsPanel(
                                                         }
                                                             .into_view()
                                                     }
+                                                    UpdateState::ReadyToInstall(version) => {
+                                                        let title = format!(
+                                                            "Close Inskea, install v{version}, and relaunch"
+                                                        );
+                                                        view! {
+                                                            <button
+                                                                class=styles::SETTINGS_UPDATE_BTN_ACTIVE
+                                                                title=title
+                                                                on:click=move |_| trigger_relaunch()
+                                                            >
+                                                                "Install & relaunch"
+                                                            </button>
+                                                        }
+                                                            .into_view()
+                                                    }
                                                     UpdateState::Available(info) => {
                                                         let label = if info.can_install {
                                                             format!("Install v{}", info.latest_version)
@@ -537,28 +576,51 @@ pub fn SettingsPanel(
         <Show when=move || relaunch_prompt.get().is_some()>
             {
                 let trigger_relaunch = trigger_relaunch.clone();
-                let version = move || relaunch_prompt.get().unwrap_or_default();
+                let prompt = move || relaunch_prompt.get();
+                let title = move || match prompt() {
+                    Some(p) if p.deferred_install => "Update downloaded",
+                    _ => "Update ready",
+                };
+                let body = move || match prompt() {
+                    Some(p) if p.deferred_install => format!(
+                        "Inskea v{} is ready to install. Inskea needs to close to finish installing the update.",
+                        p.version
+                    ),
+                    Some(p) => format!(
+                        "Inskea v{} has been installed. Relaunch now to switch to the updated version?",
+                        p.version
+                    ),
+                    None => String::new(),
+                };
+                let later_label = move || match prompt() {
+                    Some(p) if p.deferred_install => "Install on exit",
+                    _ => "Later",
+                };
+                let action_label = move || match prompt() {
+                    Some(p) if p.deferred_install => "Install & relaunch",
+                    _ => "Relaunch",
+                };
                 view! {
                     <div class="fixed inset-0 z-[60] bg-black/40"></div>
                     <div class="fixed inset-0 z-[61] grid place-items-center">
                         <div class=format!("{} w-80 p-5", styles::PANEL) role="dialog" aria-modal="true">
-                            <h2 class="text-sm font-medium text-fg">"Update ready"</h2>
+                            <h2 class="text-sm font-medium text-fg">{title}</h2>
                             <p class="mt-2 text-xs text-subtle">
-                                "Inskea v" {version} " has been installed. Relaunch now to switch to the updated version?"
+                                {body}
                             </p>
                             <div class="mt-5 flex justify-end gap-2">
                                 <button
                                     class=styles::BTN_TEXT
                                     on:click=move |_| relaunch_prompt.set(None)
                                 >
-                                    "Later"
+                                    {later_label}
                                 </button>
                                 <button
                                     class=styles::BTN_TEXT_ACTIVE
                                     autofocus=true
                                     on:click=move |_| trigger_relaunch()
                                 >
-                                    "Relaunch"
+                                    {action_label}
                                 </button>
                             </div>
                         </div>

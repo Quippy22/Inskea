@@ -3,6 +3,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use super::package::strip_windows_verbatim_prefix;
+#[cfg(windows)]
+use super::package::{current_exe_path, relocate_exe_for_update};
 use super::{can_overwrite_current_exe, command_exists, UpdateOutcome};
 
 /// Check whether a file path points to an npm installation directory.
@@ -51,7 +54,10 @@ pub(super) fn can_npm_update() -> bool {
 /// Locate the global `node_modules` root containing this executable so
 /// `npm install -g --prefix <prefix>` updates the exact running installation.
 fn npm_global_prefix_for_current_exe() -> Option<PathBuf> {
-    let exe = env::current_exe().and_then(fs::canonicalize).ok()?;
+    let exe = env::current_exe()
+        .and_then(fs::canonicalize)
+        .map(|p| strip_windows_verbatim_prefix(&p))
+        .ok()?;
     let mut current = exe.parent();
     let mut outermost_node_modules = None;
     while let Some(dir) = current {
@@ -69,7 +75,7 @@ fn npm_global_prefix_for_current_exe() -> Option<PathBuf> {
     }
 }
 
-pub(super) fn try_npm_update() -> Result<UpdateOutcome, String> {
+pub(super) fn try_npm_update(staging_dir: Option<&Path>) -> Result<UpdateOutcome, String> {
     if !command_exists("npm") {
         return Err("npm command not found in PATH".into());
     }
@@ -78,6 +84,14 @@ pub(super) fn try_npm_update() -> Result<UpdateOutcome, String> {
 
     #[cfg(windows)]
     {
+        // On Windows, a running `.exe` inside `node_modules` cannot be
+        // unlinked by `npm`. Relocate it first and restore on failure.
+        let relocated = current_exe_path().and_then(|exe| {
+            relocate_exe_for_update(&exe, staging_dir, std::process::id())
+                .ok()
+                .map(|old| (exe, old))
+        });
+
         let mut cmd = Command::new("cmd");
         cmd.args([
             "/C",
@@ -90,17 +104,41 @@ pub(super) fn try_npm_update() -> Result<UpdateOutcome, String> {
         if let Some(prefix) = &prefix_arg {
             cmd.arg("--prefix").arg(prefix);
         }
-        let status = cmd
-            .status()
-            .map_err(|e| format!("failed to run npm install: {e}"))?;
-        if status.success() {
-            return Ok(UpdateOutcome::ReadyToRelaunch);
+        let status = cmd.status();
+        match status {
+            Ok(s) if s.success() => {
+                if let Some((orig, old)) = relocated {
+                    if !orig.is_file() {
+                        let _ = fs::rename(&old, &orig);
+                        return Err(
+                            "npm install succeeded but did not replace the executable".into()
+                        );
+                    }
+                }
+                Ok(UpdateOutcome::ReadyToRelaunch)
+            }
+            Ok(s) => {
+                if let Some((orig, old)) = relocated {
+                    if !orig.is_file() {
+                        let _ = fs::rename(&old, &orig);
+                    }
+                }
+                Err(format!("npm install exited with status {s}"))
+            }
+            Err(e) => {
+                if let Some((orig, old)) = relocated {
+                    if !orig.is_file() {
+                        let _ = fs::rename(&old, &orig);
+                    }
+                }
+                Err(format!("failed to run npm install: {e}"))
+            }
         }
-        return Err(format!("npm install exited with status {status}"));
     }
 
     #[cfg(target_os = "linux")]
     {
+        let _ = staging_dir;
         if can_overwrite_current_exe() {
             let mut cmd = Command::new("npm");
             cmd.args(["install", "-g", "inskea@latest", "--prefer-online"]);
@@ -138,7 +176,7 @@ pub(super) fn try_npm_update() -> Result<UpdateOutcome, String> {
 
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = prefix_arg;
+        let _ = (prefix_arg, staging_dir);
         Err("npm update is not supported on this platform".into())
     }
 }

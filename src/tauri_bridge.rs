@@ -544,6 +544,7 @@ pub struct UpdateCheck {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateOutcome {
     ReadyToRelaunch,
+    ReadyToInstall,
     OpenedPage,
 }
 

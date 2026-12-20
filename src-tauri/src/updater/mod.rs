@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::setup::{http_agent, update_staging_dir};
 use npm::{can_npm_update, is_npm_installation, try_npm_update};
-use package::{can_install_asset, try_install_package, STAGED_WINDOWS_INSTALLER};
+use package::{
+    can_install_asset, is_windows_nsis_installation, spawn_windows_installer, try_install_package,
+    STAGED_WINDOWS_INSTALLER,
+};
 
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/Quippy22/Inskea/releases/latest";
@@ -59,7 +62,10 @@ pub struct UpdateCheck {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateOutcome {
+    /// The updated binary is already installed on disk; relaunching switches to it.
     ReadyToRelaunch,
+    /// A Windows NSIS installer has been downloaded and will run on relaunch or exit.
+    ReadyToInstall,
     OpenedPage,
 }
 
@@ -206,13 +212,18 @@ pub(super) fn can_overwrite_current_exe() -> bool {
     }
 }
 
-/// Pick the release asset that matches the given platform.
+/// Pick the release asset that matches the given platform and installation kind.
+///
+/// On Windows, NSIS installations select `*-setup.exe` while standalone/portable
+/// `.exe` downloads select the standalone `.exe` binary so in-place updates
+/// overwrite the running `.exe` instead of installing a separate NSIS copy.
 pub fn select_asset_for_platform<'a>(
     assets: &'a [GithubAsset],
     os: &str,
     arch: &str,
     arch_linux: bool,
     debian_linux: bool,
+    windows_nsis: bool,
 ) -> Option<&'a GithubAsset> {
     let valid_assets: Vec<&GithubAsset> = assets
         .iter()
@@ -221,17 +232,16 @@ pub fn select_asset_for_platform<'a>(
 
     match os {
         "windows" => {
-            let mut fallback = None;
-            for asset in valid_assets {
-                let lower = asset.name.to_ascii_lowercase();
-                if lower.ends_with("-setup.exe") {
-                    return Some(asset);
-                }
-                if lower.ends_with(".exe") && fallback.is_none() {
-                    fallback = Some(asset);
-                }
+            if windows_nsis {
+                valid_assets
+                    .into_iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+            } else {
+                valid_assets.into_iter().find(|a| {
+                    let lower = a.name.to_ascii_lowercase();
+                    lower.ends_with(".exe") && !lower.ends_with("-setup.exe")
+                })
             }
-            fallback
         }
         "linux" => {
             let find_arch = || {
@@ -321,15 +331,17 @@ pub fn check_for_update() -> Result<UpdateCheck, String> {
     let latest_version = normalize_version(&release.tag_name).to_string();
     let update_available = is_newer_version(&current_version, &latest_version);
 
+    let windows_nsis = is_windows_nsis_installation();
     let selected = select_asset_for_platform(
         &release.assets,
         env::consts::OS,
         env::consts::ARCH,
         is_arch_linux(),
         is_debian_linux(),
+        windows_nsis,
     );
     let can_install = selected
-        .map(|asset| can_install_asset(&asset.name))
+        .map(|asset| can_install_asset(&asset.name, windows_nsis))
         .unwrap_or(false);
 
     Ok(UpdateCheck {
@@ -380,8 +392,10 @@ pub fn install_or_open(
     asset_name: Option<&str>,
     asset_url: Option<&str>,
 ) -> Result<UpdateOutcome, String> {
+    let staging_dir = update_staging_dir(app_handle).ok();
+
     if is_npm_installation() {
-        match try_npm_update() {
+        match try_npm_update(staging_dir.as_deref()) {
             Ok(outcome) => return Ok(outcome),
             Err(err) => {
                 log::warn!("npm update failed, opening npm package page instead: {err}");
@@ -391,10 +405,11 @@ pub fn install_or_open(
         }
     }
 
+    let windows_nsis = is_windows_nsis_installation();
     if let (Some(name), Some(url)) = (asset_name, asset_url) {
-        if can_install_asset(name) {
+        if can_install_asset(name, windows_nsis) {
             match update_staging_dir(app_handle)
-                .and_then(|staging_dir| try_install_package(&staging_dir, name, url))
+                .and_then(|dir| try_install_package(&dir, name, url, windows_nsis))
             {
                 Ok(outcome) => return Ok(outcome),
                 Err(err) => {
@@ -408,9 +423,36 @@ pub fn install_or_open(
     Ok(UpdateOutcome::OpenedPage)
 }
 
-/// Restart into the newly installed version. On Windows, runs the staged NSIS
-/// installer in passive update-and-relaunch mode (`/P /UPDATE /R`) and exits so
-/// the existing installation is overwritten cleanly in place.
+/// Best-effort cleanup of leftover relocated executables and staged update
+/// packages from previous runs. Called from startup background setup.
+pub fn cleanup_stale_files(app_handle: &tauri::AppHandle) {
+    let staging_dir = update_staging_dir(app_handle).ok();
+    package::cleanup_stale_files(staging_dir.as_deref());
+}
+
+/// Run a staged Windows NSIS installer in passive update mode (without `/R`)
+/// when the user chose to defer installation until app exit.
+pub fn run_pending_on_exit() {
+    let staged = {
+        let mut guard = STAGED_WINDOWS_INSTALLER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.take()
+    };
+
+    if let Some(installer) = staged {
+        if let Err(err) = spawn_windows_installer(&installer, false) {
+            log::error!(
+                "failed to launch staged installer {} on exit: {err}",
+                installer.installer_path.display()
+            );
+        }
+    }
+}
+
+/// Restart into the newly installed version. On Windows NSIS installs, runs the
+/// staged NSIS installer in passive update-and-relaunch mode (`/P /UPDATE /R`)
+/// targeting the existing install directory and exits cleanly.
 pub fn relaunch(app_handle: &tauri::AppHandle) -> Result<(), String> {
     let staged = {
         let mut guard = match STAGED_WINDOWS_INSTALLER.lock() {
@@ -424,13 +466,10 @@ pub fn relaunch(app_handle: &tauri::AppHandle) -> Result<(), String> {
     };
 
     if let Some(installer) = staged {
-        if let Err(err) = Command::new(&installer)
-            .args(["/P", "/UPDATE", "/R"])
-            .spawn()
-        {
+        if let Err(err) = spawn_windows_installer(&installer, true) {
             log::error!(
                 "failed to launch staged installer {}: {err}",
-                installer.display()
+                installer.installer_path.display()
             );
             let mut guard = STAGED_WINDOWS_INSTALLER
                 .lock()
@@ -448,12 +487,32 @@ pub fn relaunch(app_handle: &tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::npm::{can_npm_update_for_os, is_npm_path};
+    use super::package::{
+        can_install_windows_asset, cleanup_stale_files_in_dir, format_nsis_installer_args,
+        is_nsis_install_dir, replace_exe_in_place, strip_windows_verbatim_prefix,
+        validate_pe_binary,
+    };
     use super::{
         is_newer_version, is_safe_asset_name, is_valid_github_url, is_valid_npm_url,
         normalize_version, resolve_release_url, select_asset_for_platform, GithubAsset,
         GITHUB_LATEST_RELEASE_PAGE, NPM_PACKAGE_PAGE,
     };
-    use std::path::Path;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "inskea-updater-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn detects_npm_installation_paths() {
@@ -512,6 +571,7 @@ mod tests {
     fn validates_asset_names_and_urls() {
         assert!(is_safe_asset_name("inskea-2.0.0-1-x86_64.pkg.tar.zst"));
         assert!(is_safe_asset_name("Inskea_2.0.0_x64-setup.exe"));
+        assert!(is_safe_asset_name("inskea.exe"));
         assert!(!is_safe_asset_name("../escape.exe"));
         assert!(!is_safe_asset_name("bad/name.deb"));
 
@@ -591,6 +651,11 @@ mod tests {
                     "https://github.com/Quippy22/Inskea/releases/download/v2.0.0/Inskea_2.0.0_x64-setup.exe".into(),
             },
             GithubAsset {
+                name: "inskea.exe".into(),
+                browser_download_url:
+                    "https://github.com/Quippy22/Inskea/releases/download/v2.0.0/inskea.exe".into(),
+            },
+            GithubAsset {
                 name: "Inskea_2.0.0_aarch64.dmg".into(),
                 browser_download_url:
                     "https://github.com/Quippy22/Inskea/releases/download/v2.0.0/Inskea_2.0.0_aarch64.dmg".into(),
@@ -603,28 +668,201 @@ mod tests {
         ];
 
         assert_eq!(
-            select_asset_for_platform(&assets, "linux", "x86_64", true, false)
+            select_asset_for_platform(&assets, "linux", "x86_64", true, false, false)
                 .map(|a| a.name.as_str()),
             Some("inskea-2.0.0-1-x86_64.pkg.tar.zst")
         );
         assert_eq!(
-            select_asset_for_platform(&assets, "linux", "x86_64", false, true)
+            select_asset_for_platform(&assets, "linux", "x86_64", false, true, false)
                 .map(|a| a.name.as_str()),
             Some("Inskea_2.0.0_amd64.deb")
         );
+        // NSIS Windows installation picks the NSIS setup executable.
         assert_eq!(
-            select_asset_for_platform(&assets, "windows", "x86_64", false, false)
+            select_asset_for_platform(&assets, "windows", "x86_64", false, false, true)
                 .map(|a| a.name.as_str()),
             Some("Inskea_2.0.0_x64-setup.exe")
         );
+        // Standalone Windows .exe picks the portable executable, not the NSIS setup.
         assert_eq!(
-            select_asset_for_platform(&assets, "macos", "aarch64", false, false),
-            Some(&assets[4])
+            select_asset_for_platform(&assets, "windows", "x86_64", false, false, false)
+                .map(|a| a.name.as_str()),
+            Some("inskea.exe")
+        );
+        // Standalone Windows .exe does not fall back to -setup.exe when no portable exe exists.
+        let setup_only = vec![assets[3].clone()];
+        assert_eq!(
+            select_asset_for_platform(&setup_only, "windows", "x86_64", false, false, false),
+            None
         );
         assert_eq!(
-            select_asset_for_platform(&assets, "macos", "x86_64", false, false)
+            select_asset_for_platform(&assets, "macos", "aarch64", false, false, false),
+            Some(&assets[5])
+        );
+        assert_eq!(
+            select_asset_for_platform(&assets, "macos", "x86_64", false, false, false)
                 .map(|a| a.name.as_str()),
             Some("Inskea_2.0.0_x64.dmg")
         );
+    }
+
+    #[test]
+    fn windows_can_install_matches_install_kind_and_writability() {
+        assert!(can_install_windows_asset(
+            "Inskea_3.5.1_x64-setup.exe",
+            true,
+            false
+        ));
+        assert!(!can_install_windows_asset("inskea.exe", true, true));
+        assert!(can_install_windows_asset("inskea.exe", false, true));
+        assert!(!can_install_windows_asset("inskea.exe", false, false));
+        assert!(!can_install_windows_asset(
+            "Inskea_3.5.1_x64-setup.exe",
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn distinguishes_nsis_install_dirs_from_portable_folders() {
+        let root = unique_temp_dir("nsis-detect");
+
+        // Portable download folder: no uninstall.exe.
+        let downloads = root.join("Downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        assert!(!is_nsis_install_dir(&downloads));
+
+        // Stray uninstall.exe in Downloads without Inskea fonts or Inskea dir name.
+        fs::write(downloads.join("uninstall.exe"), b"MZ").unwrap();
+        assert!(!is_nsis_install_dir(&downloads));
+
+        // Custom-named NSIS folder with uninstall.exe + bundled font.
+        let custom_nsis = root.join("MyDrawingApp");
+        fs::create_dir_all(custom_nsis.join("fonts")).unwrap();
+        fs::write(custom_nsis.join("uninstall.exe"), b"MZ").unwrap();
+        fs::write(
+            custom_nsis.join("fonts").join("Cabin-Variable.ttf"),
+            b"font",
+        )
+        .unwrap();
+        assert!(is_nsis_install_dir(&custom_nsis));
+
+        // Standard Inskea NSIS folder with uninstall.exe.
+        let std_nsis = root.join("Inskea");
+        fs::create_dir_all(&std_nsis).unwrap();
+        fs::write(std_nsis.join("uninstall.exe"), b"MZ").unwrap();
+        assert!(is_nsis_install_dir(&std_nsis));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\Alice\Inskea")),
+            PathBuf::from(r"C:\Users\Alice\Inskea")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\Inskea")),
+            PathBuf::from(r"\\server\share\Inskea")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"C:\Users\Alice\Inskea")),
+            PathBuf::from(r"C:\Users\Alice\Inskea")
+        );
+    }
+
+    #[test]
+    fn formats_nsis_installer_args_with_unquoted_install_dir_last() {
+        assert_eq!(format_nsis_installer_args(true, None), "/P /UPDATE /R");
+        assert_eq!(format_nsis_installer_args(false, None), "/P /UPDATE");
+        assert_eq!(
+            format_nsis_installer_args(
+                true,
+                Some(Path::new(r"\\?\C:\Users\Alice Smith\AppData\Local\Inskea\"))
+            ),
+            r"/P /UPDATE /R /D=C:\Users\Alice Smith\AppData\Local\Inskea"
+        );
+        assert_eq!(
+            format_nsis_installer_args(false, Some(Path::new(r"D:\My Apps\Inskea"))),
+            r"/P /UPDATE /D=D:\My Apps\Inskea"
+        );
+    }
+
+    #[test]
+    fn replace_exe_in_place_updates_target_and_relocates_old_binary() {
+        let root = unique_temp_dir("self-replace");
+        let app_dir = root.join("Downloads");
+        let staging_dir = root.join("staging");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&staging_dir).unwrap();
+
+        let current_exe = app_dir.join("inskea.exe");
+        let downloaded = staging_dir.join("inskea.exe");
+        fs::write(&current_exe, b"MZ-old-version").unwrap();
+        fs::write(&downloaded, b"MZ-new-version").unwrap();
+
+        let old_path = replace_exe_in_place(&current_exe, &downloaded, &staging_dir, 4242).unwrap();
+        assert_eq!(fs::read(&current_exe).unwrap(), b"MZ-new-version");
+        assert_eq!(fs::read(&old_path).unwrap(), b"MZ-old-version");
+        // Relocated into staging_dir so Downloads stays clean.
+        assert_eq!(old_path.parent(), Some(staging_dir.as_path()));
+        assert_eq!(fs::read_dir(&app_dir).unwrap().count(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replace_exe_in_place_rejects_invalid_pe_without_touching_current_exe() {
+        let root = unique_temp_dir("invalid-pe");
+        let app_dir = root.join("Downloads");
+        let staging_dir = root.join("staging");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&staging_dir).unwrap();
+
+        let current_exe = app_dir.join("inskea.exe");
+        let bad_download = staging_dir.join("inskea.exe");
+        fs::write(&current_exe, b"MZ-old-version").unwrap();
+        fs::write(&bad_download, b"<html>404 Not Found</html>").unwrap();
+
+        assert!(validate_pe_binary(&bad_download).is_err());
+        assert!(replace_exe_in_place(&current_exe, &bad_download, &staging_dir, 4242).is_err());
+        assert_eq!(fs::read(&current_exe).unwrap(), b"MZ-old-version");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_stale_files_removes_only_update_artifacts() {
+        let root = unique_temp_dir("cleanup");
+        let app_dir = root.join("Downloads");
+        let staging_dir = root.join("staging");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&staging_dir).unwrap();
+
+        fs::write(app_dir.join("inskea.exe"), b"MZ").unwrap();
+        fs::write(app_dir.join(".inskea-old-999.exe"), b"MZ").unwrap();
+        fs::write(app_dir.join(".inskea-update-999.tmp"), b"MZ").unwrap();
+        fs::write(app_dir.join("drawing.skea"), b"{}").unwrap();
+
+        fs::write(staging_dir.join(".inskea-old-999.exe"), b"MZ").unwrap();
+        fs::write(staging_dir.join("Inskea_3.5.1_x64-setup.exe"), b"MZ").unwrap();
+        fs::write(staging_dir.join(".inskea.exe.999.part"), b"MZ").unwrap();
+        fs::write(staging_dir.join("keep.txt"), b"ok").unwrap();
+
+        cleanup_stale_files_in_dir(&app_dir, false);
+        cleanup_stale_files_in_dir(&staging_dir, true);
+
+        assert!(app_dir.join("inskea.exe").exists());
+        assert!(app_dir.join("drawing.skea").exists());
+        assert!(!app_dir.join(".inskea-old-999.exe").exists());
+        assert!(!app_dir.join(".inskea-update-999.tmp").exists());
+
+        assert!(staging_dir.join("keep.txt").exists());
+        assert!(!staging_dir.join(".inskea-old-999.exe").exists());
+        assert!(!staging_dir.join("Inskea_3.5.1_x64-setup.exe").exists());
+        assert!(!staging_dir.join(".inskea.exe.999.part").exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

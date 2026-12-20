@@ -283,8 +283,13 @@ pub fn run() {
             setup::run(app.handle())?;
             Ok(())
         })
-        .run(context)
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while building tauri application")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                updater::run_pending_on_exit();
+            }
+        });
 }
 
 #[cfg(test)]

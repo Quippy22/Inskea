@@ -342,6 +342,7 @@ pub fn run(handle: &AppHandle) -> Result<(), String> {
 
     let bg_handle = handle.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        crate::updater::cleanup_stale_files(&bg_handle);
         if let Err(e) = install_fonts(&bg_handle) {
             log::warn!("font install failed, falling back to system font: {e}");
         }
