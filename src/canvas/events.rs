@@ -71,6 +71,11 @@ pub(super) fn start_edge_follow_loop(
     });
 }
 
+fn allows_double_click_text_edit(mode: CanvasMode, tool: Tool) -> bool {
+    matches!(mode, CanvasMode::Pan | CanvasMode::Select)
+        || (mode == CanvasMode::Draw && tool == Tool::Text)
+}
+
 /// Dispatch a pointer-down event to the handler for the active canvas mode.
 fn route_pointer_down(
     detail: u32,
@@ -94,7 +99,10 @@ fn route_pointer_down(
         return;
     }
 
-    if detail >= 2 && handle_text_double_click(detail, world, st, props) {
+    if detail >= 2
+        && allows_double_click_text_edit(mode, props.selected_tool.get_untracked())
+        && handle_text_double_click(detail, world, st, props)
+    {
         props.canvas_mode.set(CanvasMode::Select);
         return;
     }
@@ -697,6 +705,12 @@ pub(super) fn make_on_double_click(
             return;
         }
         if st.text_edit.editing_id.with_untracked(Option::is_some) {
+            return;
+        }
+        if !allows_double_click_text_edit(
+            props.canvas_mode.get_untracked(),
+            props.selected_tool.get_untracked(),
+        ) {
             return;
         }
         let screen = Point::new(ev.client_x() as f64, ev.client_y() as f64);

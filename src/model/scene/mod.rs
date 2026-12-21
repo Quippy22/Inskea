@@ -17,8 +17,7 @@ use crate::catalogue::Snippet;
 use crate::model::elements::world_serialize::WorldElementRef;
 use crate::model::fast_hash::{FastHashMap, FastHashSet};
 use crate::model::{
-    connector, interaction, Bounds, ConnectionEnd, Connector, Element, ElementId, Frame, Offset,
-    Point, Rect,
+    connector, Bounds, ConnectionEnd, Connector, Element, ElementId, Frame, Offset, Point, Rect,
 };
 use chunks::{
     bounds_intersect, chunk_of, chunk_origin, element_bounds, is_oversized, SceneChunk, ZKeysCache,

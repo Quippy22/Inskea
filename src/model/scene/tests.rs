@@ -704,58 +704,85 @@ fn moving_one_shape_leaves_the_other_end_on_its_own_shape() {
 }
 
 #[test]
-fn dropping_on_a_shape_binds_to_its_nearest_connection_point() {
+fn interior_of_shapes_and_images_does_not_force_connection_binding() {
+    use crate::model::Image;
+    use std::sync::Arc;
+
     let mut s = Scene::new();
     let mut rd = ElementData::new(0);
     rd.world_point = Point::new(0.0, 0.0);
-    rd.width = 100.0;
-    rd.height = 100.0;
+    rd.width = 240.0;
+    rd.height = 180.0;
     s.add_element(Element::Rectangle(Rectangle { data: rd }));
 
-    // Inside the shape but nowhere near a grid point: the shape under the
-    // cursor still provides a target.
+    // Clicking inside the rectangle away from perimeter handles stays unbound so
+    // users can draw arrows and lines freely inside it.
+    assert!(s
+        .bind_connection(Point::new(80.0, 60.0), 14.0, None)
+        .is_none());
+    // Center of a large container rectangle also stays unbound.
+    assert!(s
+        .bind_connection(Point::new(120.0, 90.0), 14.0, None)
+        .is_none());
+
+    // Aiming near a perimeter midpoint still binds cleanly.
     let (point, binding) = s
-        .bind_connection(Point::new(15.0, 12.0), 0.5, None)
-        .expect("the shape should bind");
-    assert_eq!(binding, ConnectionEnd::new(1, 0));
-    assert_eq!(point, Point::new(0.0, 0.0));
+        .bind_connection(Point::new(122.0, 5.0), 14.0, None)
+        .expect("nearby edge midpoint should bind");
+    assert_eq!(binding, ConnectionEnd::new(1, 1));
+    assert_eq!(point, Point::new(120.0, 0.0));
+
+    // Image interior (including exact center) never hijacks lines/arrows, while
+    // perimeter handles still attach when aimed at.
+    let mut img_data = ElementData::new(0);
+    img_data.world_point = Point::new(400.0, 0.0);
+    img_data.width = 300.0;
+    img_data.height = 200.0;
+    s.add_element(Element::Image(Image {
+        data: img_data,
+        src: Arc::from("data:image/png;base64,iVBORw0KGgo="),
+    }));
 
     assert!(s
-        .bind_connection(Point::new(500.0, 500.0), 14.0, None)
+        .bind_connection(Point::new(550.0, 100.0), 14.0, None)
         .is_none());
+    assert!(s
+        .bind_connection(Point::new(460.0, 70.0), 14.0, None)
+        .is_none());
+    let (img_edge, img_binding) = s
+        .bind_connection(Point::new(404.0, 100.0), 14.0, None)
+        .expect("image left midpoint should still snap within threshold");
+    assert_eq!(img_binding, ConnectionEnd::new(2, 3));
+    assert_eq!(img_edge, Point::new(400.0, 100.0));
 }
 
 #[test]
-fn a_point_within_the_snap_radius_wins_over_the_shape_fallback() {
+fn hovering_near_a_shape_edge_shows_guide_and_highlights_only_within_snap_radius() {
     let mut s = Scene::new();
     let mut rd = ElementData::new(0);
     rd.world_point = Point::new(0.0, 0.0);
-    rd.width = 100.0;
-    rd.height = 100.0;
+    rd.width = 200.0;
+    rd.height = 200.0;
     s.add_element(Element::Rectangle(Rectangle { data: rd }));
 
-    let (point, binding) = s
-        .bind_connection(Point::new(52.0, 3.0), 14.0, None)
-        .expect("nearby point should bind");
-    assert_eq!(binding, ConnectionEnd::new(1, 1));
-    assert_eq!(point, Point::new(50.0, 0.0));
-}
+    // Deep inside the rectangle: no guide dots cluttering the interior.
+    assert!(s
+        .connection_guide_at(Point::new(100.0, 100.0), 14.0)
+        .is_none());
 
-#[test]
-fn hovering_a_shape_shows_its_connection_grid() {
-    let mut s = Scene::new();
-    let mut rd = ElementData::new(0);
-    rd.world_point = Point::new(0.0, 0.0);
-    rd.width = 100.0;
-    rd.height = 100.0;
-    s.add_element(Element::Rectangle(Rectangle { data: rd }));
-
+    // Approaching a corner (outside snap radius, inside preview radius): hollow dots, no highlight.
     let (id, points, highlight) = s
-        .connection_guide_at(Point::new(15.0, 12.0), 0.5)
-        .expect("hovering the shape should show its grid");
+        .connection_guide_at(Point::new(22.0, 10.0), 14.0)
+        .expect("approaching a handle should show guide dots");
     assert_eq!(id, 1);
-    assert_eq!(points[0], Point::new(0.0, 0.0));
-    assert_eq!(highlight, Some(0));
+    assert_eq!(points.len(), 8);
+    assert_eq!(highlight, None);
+
+    // Inside snap radius of top-left corner: dot highlights solid.
+    let (_, _, active_highlight) = s
+        .connection_guide_at(Point::new(4.0, 5.0), 14.0)
+        .expect("within snap radius should highlight handle");
+    assert_eq!(active_highlight, Some(0));
 }
 
 #[test]

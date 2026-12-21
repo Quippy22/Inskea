@@ -197,6 +197,10 @@ impl Scene {
 
     /// The nearest connection point to `point`, if one lies within
     /// `threshold` world units. Only nearby chunks are searched without cloning.
+    ///
+    /// Interior center anchors (`index == 4`) are skipped for images, frames,
+    /// and large shapes so drawing lines/arrows across their interior never
+    /// snaps unexpectedly to the middle.
     pub fn snap_connection(
         &self,
         point: Point,
@@ -217,6 +221,9 @@ impl Scene {
             }
             let local_pts = connector::all_connection_points(element)?;
             for (index, pt) in local_pts.into_iter().enumerate() {
+                if is_interior_center_suppressed(element, index, threshold) {
+                    continue;
+                }
                 let world = Point::new(pt.x + origin.x, pt.y + origin.y);
                 let dist = (world.x - point.x).hypot(world.y - point.y);
                 if dist <= threshold
@@ -232,111 +239,84 @@ impl Scene {
         best.map(|(_, _, pt, end)| (pt, end))
     }
 
-    /// Bind an endpoint to the nearest connection point. The tight snap radius
-    /// wins first; if no point is that close, the shape under the cursor
-    /// provides its nearest point so dropping an arrow anywhere on a shape
-    /// attaches instead of requiring pixel-perfect aim.
+    /// Bind an endpoint to a shape connection point only when the pointer is
+    /// actually within `threshold` world units of that connection point.
+    ///
+    /// Keeping binding strict to the snap radius allows drawing lines, arrows,
+    /// and annotations freely inside rectangles, frames, and on top of images
+    /// while still attaching cleanly when aiming near a perimeter handle.
     pub fn bind_connection(
         &self,
         point: Point,
         threshold: f64,
         exclude: Option<ElementId>,
     ) -> Option<(Point, ConnectionEnd)> {
-        if let Some(snap) = self.snap_connection(point, threshold, exclude) {
-            return Some(snap);
-        }
-        let (shape_id, points) = self.connection_shape_points_at(point, exclude)?;
-        let (index, target) = nearest_connection(&points, point)?;
-        Some((target, ConnectionEnd::new(shape_id, index)))
+        self.snap_connection(point, threshold, exclude)
     }
 
-    /// The topmost shape (an element with connection points) under `point`,
-    /// returning its id and world-space connection points without cloning the element.
-    fn connection_shape_points_at(
-        &self,
-        point: Point,
-        exclude: Option<ElementId>,
-    ) -> Option<(ElementId, Vec<Point>)> {
-        let margin = interaction::HIT_MARGIN;
-        let view = Rect::new(
-            point.x - margin,
-            point.y - margin,
-            margin * 2.0,
-            margin * 2.0,
-        );
-        let mut best: Option<(u64, ElementId, &Element, Point)> = None;
-        let _ = self.find_stored_in_view(view, |meta, element, origin| {
-            let id = meta.id;
-            if exclude == Some(id)
-                || !bounds_intersect(meta.bounds, view)
-                || connector::connection_points(element).is_none()
-            {
-                return None;
-            }
-            let local = Point::new(point.x - origin.x, point.y - origin.y);
-            if element.bounds().padded(margin).contains_point(local)
-                && best.is_none_or(|(best_ord, _, _, _)| meta.order > best_ord)
-            {
-                best = Some((meta.order, id, element, origin));
-            }
-            None::<()>
-        });
-        let (_, id, element, origin) = best?;
-        let points = connector::all_connection_points(element)?
-            .into_iter()
-            .map(|p| Point::new(p.x + origin.x, p.y + origin.y))
-            .collect();
-        Some((id, points))
-    }
-
-    /// The connection grid of the shape nearest to `point`, for the hover
-    /// overlay. Shows whenever the cursor is over a shape, and highlights the
-    /// point a release would bind to.
+    /// The connection grid of the shape near `point`, for the hover overlay.
+    ///
+    /// Hollow dots appear when approaching a shape's connection points (within
+    /// `2.5 * threshold`), and a dot highlights solid only when within
+    /// `threshold` so the guide matches actual snap behaviour.
     pub fn connection_guide_at(
         &self,
         point: Point,
         threshold: f64,
     ) -> Option<(ElementId, Vec<Point>, Option<usize>)> {
+        let preview_radius = threshold * 2.5;
         let view = Rect::new(
-            point.x - threshold,
-            point.y - threshold,
-            threshold * 2.0,
-            threshold * 2.0,
+            point.x - preview_radius,
+            point.y - preview_radius,
+            preview_radius * 2.0,
+            preview_radius * 2.0,
         );
-        let mut best: Option<(f64, u64, ElementId, Vec<Point>, usize)> = None;
+        struct GuideCandidate {
+            dist: f64,
+            order: u64,
+            id: ElementId,
+            points: Vec<Point>,
+            highlight: Option<usize>,
+        }
+        let mut best: Option<GuideCandidate> = None;
         let _ = self.find_stored_in_view(view, |meta, element, origin| {
             if !bounds_intersect(meta.bounds, view) {
                 return None;
             }
             let local_pts = connector::all_connection_points(element)?;
-            let mut closest_idx = None;
-            let mut closest_dist = threshold;
-            for (index, pt) in local_pts.iter().enumerate() {
-                let dist = (pt.x + origin.x - point.x).hypot(pt.y + origin.y - point.y);
+            let mut world_pts = Vec::with_capacity(local_pts.len());
+            let mut closest_dist = preview_radius;
+            let mut closest_visible_idx = None;
+            for (index, pt) in local_pts.into_iter().enumerate() {
+                if is_interior_center_suppressed(element, index, threshold) {
+                    continue;
+                }
+                let world = Point::new(pt.x + origin.x, pt.y + origin.y);
+                let dist = (world.x - point.x).hypot(world.y - point.y);
+                let visible_idx = world_pts.len();
+                world_pts.push(world);
                 if dist <= closest_dist {
                     closest_dist = dist;
-                    closest_idx = Some(index);
+                    closest_visible_idx = Some(visible_idx);
                 }
             }
-            if let Some(index) = closest_idx {
-                if best.as_ref().is_none_or(|(best_d, best_ord, _, _, _)| {
-                    closest_dist < *best_d || (closest_dist == *best_d && meta.order > *best_ord)
+            if let Some(visible_idx) = closest_visible_idx {
+                let highlight = (closest_dist <= threshold).then_some(visible_idx);
+                if best.as_ref().is_none_or(|b| {
+                    closest_dist < b.dist || (closest_dist == b.dist && meta.order > b.order)
                 }) {
-                    let world_pts = local_pts
-                        .into_iter()
-                        .map(|p| Point::new(p.x + origin.x, p.y + origin.y))
-                        .collect();
-                    best = Some((closest_dist, meta.order, meta.id, world_pts, index));
+                    best = Some(GuideCandidate {
+                        dist: closest_dist,
+                        order: meta.order,
+                        id: meta.id,
+                        points: world_pts,
+                        highlight,
+                    });
                 }
             }
             None::<()>
         });
-        if let Some((_, _, id, points, index)) = best {
-            return Some((id, points, Some(index)));
-        }
-        let (shape_id, points) = self.connection_shape_points_at(point, None)?;
-        let (index, _) = nearest_connection(&points, point)?;
-        Some((shape_id, points, Some(index)))
+        best.map(|b| (b.id, b.points, b.highlight))
     }
 
     /// Drop bindings that point at elements that are about to disappear, using
@@ -408,15 +388,18 @@ impl RepinUpdate {
     }
 }
 
-/// Index and position of the connection point closest to `point`.
-fn nearest_connection(points: &[Point], point: Point) -> Option<(usize, Point)> {
-    points
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            let da = (a.x - point.x).hypot(a.y - point.y);
-            let db = (b.x - point.x).hypot(b.y - point.y);
-            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|(index, candidate)| (index, *candidate))
+/// Suppress the interior center connection point (`index == 4`) on images,
+/// frames, and large shapes so freehand annotations, lines, and arrows drawn
+/// across their interior are never unexpectedly pulled to the middle.
+fn is_interior_center_suppressed(element: &Element, index: usize, threshold: f64) -> bool {
+    if index != 4 {
+        return false;
+    }
+    match element {
+        Element::Image(_) | Element::Frame(_) => true,
+        _ => {
+            let bounds = element.bounds();
+            bounds.w.min(bounds.h) > threshold * 6.0
+        }
+    }
 }
