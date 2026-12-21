@@ -211,6 +211,35 @@ pub fn arrow_left() -> impl IntoView {
     svg(ARROW_LEFT_SVG, DEFAULT_CLASS)
 }
 
+/// Small close (`×`) icon for dismissible controls such as toast notices.
+pub fn close_small() -> impl IntoView {
+    svg(include_str!("icons/x.svg"), "w-3.5 h-3.5")
+}
+
+/// Small info circle icon for informational notifications.
+pub fn info_small() -> impl IntoView {
+    const INFO_SVG: &str = r#"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>"#;
+    svg(INFO_SVG, "w-3.5 h-3.5")
+}
+
+/// Small check-circle icon for success notifications.
+pub fn check_circle_small() -> impl IntoView {
+    const CHECK_CIRCLE_SVG: &str = r#"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>"#;
+    svg(CHECK_CIRCLE_SVG, "w-3.5 h-3.5")
+}
+
+/// Small alert-circle icon for error notifications.
+pub fn alert_circle_small() -> impl IntoView {
+    const ALERT_CIRCLE_SVG: &str = r#"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>"#;
+    svg(ALERT_CIRCLE_SVG, "w-3.5 h-3.5")
+}
+
+/// Small download icon for update-available notifications.
+pub fn download_small() -> impl IntoView {
+    const DOWNLOAD_SVG: &str = r#"<svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>"#;
+    svg(DOWNLOAD_SVG, "w-3.5 h-3.5")
+}
+
 #[cfg(test)]
 mod tests {
     use super::inner;

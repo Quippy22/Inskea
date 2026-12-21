@@ -171,7 +171,7 @@ pub(super) fn download_png_from_svg(svg: String, filename: String, notifications
             return;
         };
         if browser_io::download_blob(&blob, &filename) {
-            notify::info(notifications, format!("Exported {filename}"));
+            notify::success(notifications, format!("Exported {filename}"));
         } else {
             notify::error(notifications, "Could not render the PNG export.");
         }
@@ -196,7 +196,7 @@ pub(super) fn tauri_export_png(svg: String, default_name: String, notifications:
             return;
         };
         match crate::tauri_bridge::save_file_binary(&path, &bytes).await {
-            Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
+            Ok(()) => notify::success(notifications, format!("Exported {}", file_name(&path))),
             Err(e) => notify::error(notifications, format!("Could not export the image: {e}")),
         }
     });

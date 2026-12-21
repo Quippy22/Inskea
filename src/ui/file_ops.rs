@@ -80,7 +80,7 @@ fn browser_save(doc: DocContext, on_done: Option<SaveCallback>) {
     };
     browser_io::download_text(&content, &name);
     doc.mark_saved(Some(name.clone()), saved);
-    notify::info(doc.notifications, format!("Saved {name}"));
+    notify::success(doc.notifications, format!("Saved {name}"));
     report_saved(&on_done, true);
 }
 
@@ -128,7 +128,7 @@ fn save_to_path(doc: DocContext, path: String, on_done: Option<SaveCallback>) {
                 doc.mark_saved_for(generation, path_before, Some(path.clone()), saved);
                 let _ = tauri_bridge::record_canvas_opened(&path).await;
                 let (_, filename) = split_path(&path);
-                notify::info(notifications, format!("Saved {filename}"));
+                notify::success(notifications, format!("Saved {filename}"));
                 report_saved(&on_done, true);
             }
             Err(e) => {

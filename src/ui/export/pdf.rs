@@ -24,12 +24,12 @@ fn deliver_pdf(
             };
             let path = with_extension(path, "pdf");
             match crate::tauri_bridge::save_file_binary(&path, &bytes).await {
-                Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
+                Ok(()) => notify::success(notifications, format!("Exported {}", file_name(&path))),
                 Err(e) => notify::error(notifications, format!("Could not export the PDF: {e}")),
             }
         });
     } else if browser_io::download_bytes(&bytes, &filename, "application/pdf") {
-        notify::info(notifications, browser_toast);
+        notify::success(notifications, browser_toast);
     } else {
         notify::error(notifications, "Could not export the PDF.");
     }

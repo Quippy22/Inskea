@@ -95,7 +95,9 @@ pub fn export_skea(doc: &DocContext) {
             let dir = crate::ui::settings::resolve_default_dir().await;
             if let Some(path) = tauri_bridge::pick_save_path(&default_name, dir.as_deref()).await {
                 match tauri_bridge::save_skea(&path, &content).await {
-                    Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
+                    Ok(()) => {
+                        notify::success(notifications, format!("Exported {}", file_name(&path)))
+                    }
                     Err(e) => {
                         notify::error(notifications, format!("Could not export the drawing: {e}"))
                     }
@@ -103,7 +105,7 @@ pub fn export_skea(doc: &DocContext) {
             }
         });
     } else if browser_io::download_text(&content, &default_name) {
-        notify::info(notifications, format!("Exported {default_name}"));
+        notify::success(notifications, format!("Exported {default_name}"));
     } else {
         notify::error(notifications, "Could not export the drawing.");
     }
@@ -120,12 +122,12 @@ pub fn deliver_svg(svg: String, filename: String, notifications: Notifications) 
             };
             let path = with_extension(path, "svg");
             match tauri_bridge::save_file(&path, &svg).await {
-                Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
+                Ok(()) => notify::success(notifications, format!("Exported {}", file_name(&path))),
                 Err(e) => notify::error(notifications, format!("Could not export the image: {e}")),
             }
         });
     } else if browser_io::download_text(&svg, &filename) {
-        notify::info(notifications, format!("Exported {filename}"));
+        notify::success(notifications, format!("Exported {filename}"));
     } else {
         notify::error(notifications, "Could not export the image.");
     }
@@ -142,12 +144,12 @@ pub fn deliver_csv(csv: String, filename: String, notifications: Notifications) 
             };
             let path = with_extension(path, "csv");
             match tauri_bridge::save_file(&path, &csv).await {
-                Ok(()) => notify::info(notifications, format!("Exported {}", file_name(&path))),
+                Ok(()) => notify::success(notifications, format!("Exported {}", file_name(&path))),
                 Err(e) => notify::error(notifications, format!("Could not export the CSV: {e}")),
             }
         });
     } else if browser_io::download_text(&csv, &filename) {
-        notify::info(notifications, format!("Exported {filename}"));
+        notify::success(notifications, format!("Exported {filename}"));
     } else {
         notify::error(notifications, "Could not export the CSV.");
     }

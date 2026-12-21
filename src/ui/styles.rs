@@ -123,4 +123,28 @@ pub const SLIDER_STEPPER: &str =
     "flex flex-col rounded border border-border overflow-hidden shrink-0";
 
 /// NumberSlider stepper button (up/down arrow).
-pub const SLIDER_STEP_BTN: &str = "flex items-center justify-center px-1 py-0.5 text-subtle hover:text-fg hover:bg-accent/10 transition-colors";
+pub const SLIDER_STEP_BTN: &str =
+    "flex items-center justify-center px-1 py-0.5 text-subtle hover:text-fg hover:bg-accent/10 transition-colors";
+
+// ── Notifications / Toasts ────────────────────────────────────────────────
+
+/// Bottom-centre floating notification stack.
+pub const TOAST_STACK: &str = "fixed bottom-4 left-1/2 -translate-x-1/2 z-[70] flex flex-col items-center gap-2 pointer-events-none max-w-[calc(100vw-2rem)]";
+
+/// Neutral informational toast pill.
+pub const TOAST_INFO: &str = "pointer-events-auto flex items-center gap-2.5 rounded-xl border border-border bg-panel/95 px-3.5 py-2 text-xs text-fg shadow-xl backdrop-blur-md animate-toast-in";
+
+/// Positive confirmation toast pill (save, export, up to date).
+pub const TOAST_SUCCESS: &str = "pointer-events-auto flex items-center gap-2.5 rounded-xl border border-green/45 bg-panel/95 px-3.5 py-2 text-xs text-fg shadow-xl backdrop-blur-md animate-toast-in";
+
+/// Highlighted update-available toast pill with subtle accent framing.
+pub const TOAST_UPDATE: &str = "pointer-events-auto flex items-center gap-2.5 rounded-xl border border-accent/60 bg-panel/95 px-3.5 py-2 text-xs text-fg shadow-xl ring-1 ring-accent/20 backdrop-blur-md animate-toast-in";
+
+/// Error toast pill with red border and readable foreground copy.
+pub const TOAST_ERROR: &str = "pointer-events-auto flex items-center gap-2.5 rounded-xl border border-red/55 bg-panel/95 px-3.5 py-2 text-xs text-fg shadow-xl backdrop-blur-md animate-toast-in";
+
+/// Inline primary action button inside an actionable toast (e.g. Install update).
+pub const TOAST_ACTION_BTN: &str = "ml-1 inline-flex items-center justify-center h-6 px-2.5 text-[11px] font-medium rounded-md border border-accent/80 bg-accent/15 text-accent hover:bg-accent/25 transition-colors shrink-0 whitespace-nowrap cursor-pointer";
+
+/// Compact dismiss (`×`) button on errors and actionable toasts.
+pub const TOAST_DISMISS_BTN: &str = "inline-flex items-center justify-center w-5 h-5 -mr-1 rounded-md text-subtle hover:text-fg hover:bg-surface/60 transition-colors shrink-0 cursor-pointer";

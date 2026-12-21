@@ -179,6 +179,62 @@ pub fn SettingsPanel(
     let relaunch_prompt = create_rw_signal::<Option<RelaunchPrompt>>(None);
     let notifications = catalogue.notifications;
 
+    let run_update_install = move |info: UpdateCheck| {
+        if matches!(
+            update_state.get_untracked(),
+            UpdateState::Checking
+                | UpdateState::Installing(_)
+                | UpdateState::ReadyToRelaunch(_)
+                | UpdateState::ReadyToInstall(_)
+        ) {
+            return;
+        }
+        update_state.set(UpdateState::Installing(info.clone()));
+        let progress_notice_id = info.can_install.then(|| {
+            notify::push(
+                notifications,
+                notify::NoticeKind::Info,
+                format!("Downloading Inskea v{}…", info.latest_version),
+            )
+        });
+        spawn_local(async move {
+            let version = info.latest_version.clone();
+            let result = tauri_bridge::install_update(&info).await;
+            if let Some(id) = progress_notice_id {
+                notify::dismiss(notifications, id);
+            }
+            match result {
+                Ok(UpdateOutcome::ReadyToRelaunch) => {
+                    open.set(false);
+                    update_state.set(UpdateState::ReadyToRelaunch(version.clone()));
+                    relaunch_prompt.set(Some(RelaunchPrompt {
+                        version,
+                        deferred_install: false,
+                    }));
+                }
+                Ok(UpdateOutcome::ReadyToInstall) => {
+                    open.set(false);
+                    update_state.set(UpdateState::ReadyToInstall(version.clone()));
+                    relaunch_prompt.set(Some(RelaunchPrompt {
+                        version,
+                        deferred_install: true,
+                    }));
+                }
+                Ok(UpdateOutcome::OpenedPage) => {
+                    update_state.set(UpdateState::Available(info));
+                    notify::info(
+                        notifications,
+                        format!("Opened Inskea v{version} release page"),
+                    );
+                }
+                Err(e) => {
+                    update_state.set(UpdateState::Available(info));
+                    notify::error(notifications, format!("Update failed: {e}"));
+                }
+            }
+        });
+    };
+
     let run_update_check = move |user_initiated: bool| {
         if !is_tauri {
             return;
@@ -201,22 +257,27 @@ pub fn SettingsPanel(
                 Ok(info) => {
                     if info.update_available {
                         let version = info.latest_version.clone();
-                        update_state.set(UpdateState::Available(info));
-                        if user_initiated {
-                            notify::info(notifications, format!("Inskea v{version} is available."));
+                        let action_label = if info.can_install {
+                            "Install"
                         } else {
-                            notify::info(
-                                notifications,
-                                format!("Inskea v{version} is available in Settings."),
-                            );
-                        }
+                            "Download"
+                        };
+                        let action_info = info.clone();
+                        update_state.set(UpdateState::Available(info));
+                        notify::with_action(
+                            notifications,
+                            notify::NoticeKind::Update,
+                            format!("Inskea v{version} is available"),
+                            action_label,
+                            Rc::new(move || run_update_install(action_info.clone())),
+                        );
                     } else {
                         let current = info.current_version.clone();
                         update_state.set(UpdateState::UpToDate);
                         if user_initiated {
-                            notify::info(
+                            notify::success(
                                 notifications,
-                                format!("Inskea v{current} is up to date."),
+                                format!("Inskea v{current} is up to date"),
                             );
                         }
                     }
@@ -224,53 +285,8 @@ pub fn SettingsPanel(
                 Err(e) => {
                     update_state.set(UpdateState::Failed);
                     if user_initiated {
-                        notify::error(notifications, format!("Could not check for updates: {e}"));
+                        notify::error(notifications, format!("Update check failed: {e}"));
                     }
-                }
-            }
-        });
-    };
-
-    let run_update_install = move |info: UpdateCheck| {
-        if matches!(
-            update_state.get_untracked(),
-            UpdateState::Checking
-                | UpdateState::Installing(_)
-                | UpdateState::ReadyToRelaunch(_)
-                | UpdateState::ReadyToInstall(_)
-        ) {
-            return;
-        }
-        update_state.set(UpdateState::Installing(info.clone()));
-        spawn_local(async move {
-            let version = info.latest_version.clone();
-            match tauri_bridge::install_update(&info).await {
-                Ok(UpdateOutcome::ReadyToRelaunch) => {
-                    open.set(false);
-                    update_state.set(UpdateState::ReadyToRelaunch(version.clone()));
-                    relaunch_prompt.set(Some(RelaunchPrompt {
-                        version,
-                        deferred_install: false,
-                    }));
-                }
-                Ok(UpdateOutcome::ReadyToInstall) => {
-                    open.set(false);
-                    update_state.set(UpdateState::ReadyToInstall(version.clone()));
-                    relaunch_prompt.set(Some(RelaunchPrompt {
-                        version,
-                        deferred_install: true,
-                    }));
-                }
-                Ok(UpdateOutcome::OpenedPage) => {
-                    update_state.set(UpdateState::Available(info));
-                    notify::info(
-                        notifications,
-                        format!("Opened the Inskea v{version} release page."),
-                    );
-                }
-                Err(e) => {
-                    update_state.set(UpdateState::Available(info));
-                    notify::error(notifications, format!("Could not update Inskea: {e}"));
                 }
             }
         });

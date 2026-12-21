@@ -369,7 +369,7 @@ pub fn register_autosave(
                 if !is_tauri {
                     if crate::storage::save_autosave(&content) {
                         doc.mark_saved(None, saved);
-                        notify::info(doc.notifications, "Autosaved");
+                        notify::success(doc.notifications, "Autosaved");
                     } else {
                         notify::error(doc.notifications, "Could not autosave to browser storage.");
                     }
@@ -401,7 +401,7 @@ pub fn register_autosave(
                     match tauri_bridge::save_skea(&path, &content).await {
                         Ok(()) => {
                             doc.mark_saved_for(generation, path_before, Some(path), saved);
-                            notify::info(notifications, "Autosaved");
+                            notify::success(notifications, "Autosaved");
                         }
                         Err(e) => {
                             if doc.generation_now() == generation && doc.path_now() == path_before {
