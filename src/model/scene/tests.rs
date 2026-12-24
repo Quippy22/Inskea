@@ -612,6 +612,7 @@ fn connector_scene() -> Scene {
             elbow_split: None,
             elbow_bends: Vec::new(),
             elbow_angle: 0.0,
+            label_position: 0.5,
         }
         .into(),
     );
@@ -686,6 +687,7 @@ fn moving_one_shape_leaves_the_other_end_on_its_own_shape() {
             elbow_split: None,
             elbow_bends: Vec::new(),
             elbow_angle: 0.0,
+            label_position: 0.5,
         }
         .into(),
     );
@@ -807,6 +809,7 @@ fn a_bound_connector_keeps_its_world_position_across_chunks() {
             elbow_split: None,
             elbow_bends: Vec::new(),
             elbow_angle: 0.0,
+            label_position: 0.5,
         }
         .into(),
     );
@@ -871,6 +874,7 @@ fn connector_binds_to_chart_data_point_and_tracks_value_changes() {
             elbow_split: None,
             elbow_bends: Vec::new(),
             elbow_angle: 0.0,
+            label_position: 0.5,
         }
         .into(),
     );
@@ -1194,6 +1198,7 @@ fn zero_clone_scene_serialize_matches_materialized_elements_across_chunks() {
             elbow_split: Some(0.5),
             elbow_bends: vec![Point::new(0.25, 0.0), Point::new(0.25, 0.5)],
             elbow_angle: 0.75,
+            label_position: 0.5,
         }
         .into(),
     );
@@ -1214,6 +1219,7 @@ fn zero_clone_scene_serialize_matches_materialized_elements_across_chunks() {
             elbow_split: None,
             elbow_bends: Vec::new(),
             elbow_angle: 0.0,
+            label_position: 0.5,
         }
         .into(),
     );

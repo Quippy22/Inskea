@@ -13,8 +13,8 @@ use crate::model::Scene;
 /// added adjustable connector routes; version 10 added hand-shaped elbow
 /// bends; version 11 added text labels attached to elements; version 12 added
 /// document-local catalogue snippets; version 13 added rotated elbow
-/// orientation.
-pub const FORMAT_VERSION: u32 = 13;
+/// orientation; version 14 added connector label positioning along the route.
+pub const FORMAT_VERSION: u32 = 14;
 
 /// Oldest format this build still reads.
 const MIN_FORMAT_VERSION: u32 = 6;
@@ -519,6 +519,7 @@ mod tests {
                 elbow_split: None,
                 elbow_bends: Vec::new(),
                 elbow_angle: 0.0,
+                label_position: 0.5,
             }
             .into(),
         );
@@ -601,6 +602,7 @@ mod tests {
                 elbow_split: Some(0.3),
                 elbow_bends: Vec::new(),
                 elbow_angle: 0.0,
+                label_position: 0.5,
             }
             .into(),
         );
@@ -650,6 +652,7 @@ mod tests {
                 elbow_split: None,
                 elbow_bends: bends.clone(),
                 elbow_angle: 0.0,
+                label_position: 0.5,
             }
             .into(),
         );
@@ -695,6 +698,7 @@ mod tests {
                 elbow_split: None,
                 elbow_bends: vec![Point::new(0.25, 0.0), Point::new(0.25, 0.5)],
                 elbow_angle: 0.75,
+                label_position: 0.5,
             }
             .into(),
         );
@@ -718,6 +722,54 @@ mod tests {
             panic!("expected connector");
         };
         assert_eq!(connector.elbow_angle, 0.0);
+    }
+
+    #[test]
+    fn round_trip_connector_label_position_and_v13_fallback() {
+        use crate::model::elements::connector::Connector;
+        use crate::model::elements::text::EmbeddedText;
+        use crate::model::elements::ConnectorVariant;
+
+        let mut scene = Scene::new();
+        let mut conn = Connector::new(
+            Point::new(0.0, 0.0),
+            Point::new(300.0, 0.0),
+            Color::new(Color::WHITE),
+            ConnectorVariant::Direct,
+        );
+        let mut label = EmbeddedText::new(Color::new(Color::WHITE), 16.0, 300.0, 300.0);
+        label.wrapped.set_raw("Yes");
+        conn.data.embedded_text = Some(Box::new(label));
+        conn.label_position = 0.2;
+        scene.add_element(conn.into());
+
+        let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
+        let Some(Element::Connector(connector)) = loaded.elements().first().cloned() else {
+            panic!("expected connector");
+        };
+        assert!((connector.label_position - 0.2).abs() < 1e-12);
+        assert_eq!(
+            connector
+                .data
+                .embedded_text
+                .as_ref()
+                .map(|l| l.wrapped.raw.as_str()),
+            Some("Yes")
+        );
+
+        // v13 files predate `label_position` and must default to 0.5.
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&save_to_string(&scene).unwrap()).unwrap();
+        raw["format_version"] = serde_json::json!(13);
+        raw["scene"]["elements"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("label_position");
+        let loaded = load_from_str(&serde_json::to_string(&raw).unwrap()).unwrap();
+        let Some(Element::Connector(connector)) = loaded.elements().first().cloned() else {
+            panic!("expected connector");
+        };
+        assert!((connector.label_position - 0.5).abs() < 1e-12);
     }
 
     #[test]
@@ -771,6 +823,7 @@ mod tests {
                 elbow_split: None,
                 elbow_bends: Vec::new(),
                 elbow_angle: 0.0,
+                label_position: 0.5,
             }
             .into(),
         );
@@ -801,6 +854,7 @@ mod tests {
                 elbow_split: None,
                 elbow_bends: Vec::new(),
                 elbow_angle: 0.0,
+                label_position: 0.5,
             }
             .into(),
         );
@@ -832,6 +886,7 @@ mod tests {
                 elbow_split: None,
                 elbow_bends: Vec::new(),
                 elbow_angle: 0.0,
+                label_position: 0.5,
             }
             .into(),
         );

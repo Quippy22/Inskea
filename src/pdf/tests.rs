@@ -549,6 +549,7 @@ fn pdf_renders_ellipse_line_connector_freehand_and_frame() {
         elbow_split: None,
         elbow_bends: Vec::new(),
         elbow_angle: 0.0,
+        label_position: 0.5,
     }
     .into();
     let page_c = render_scene_to_pdf_page(&[connector], view, Theme::Storm);

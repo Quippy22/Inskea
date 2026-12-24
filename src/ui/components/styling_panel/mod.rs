@@ -17,7 +17,7 @@ use self::alignment::alignment_section;
 use self::arrow::arrow_section;
 use self::chart::chart_section;
 use self::color::{color_section, embedded_text_color_section, ColorSlot};
-use self::connector::connector_section;
+use self::connector::{connector_section, ConnectorLabelAnchor};
 use self::edit::edit_section;
 use self::fill::fill_section;
 use self::float_picker::float_picker;
@@ -204,6 +204,22 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         })
     });
     let local_connector_variant = create_rw_signal(init.connector_variant);
+    let local_connector_label_anchor = create_rw_signal(ConnectorLabelAnchor::Mid);
+    let has_connector_label = Signal::derive(move || {
+        let ids = selected_ids.get();
+        if ids.is_empty() {
+            return false;
+        }
+        scene.with(|scene| {
+            ids.iter().any(|&id| {
+                scene
+                    .with_element(id, |el, _| {
+                        matches!(el, Element::Connector(c) if c.data.embedded_text.as_ref().is_some_and(|l| !l.wrapped.raw.is_empty()))
+                    })
+                    .unwrap_or(false)
+            })
+        })
+    });
     let local_chart_style = create_rw_signal(init.chart_style);
     let local_frame_style = create_rw_signal(init.frame_style);
 
@@ -260,6 +276,22 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         set_if_changed(local_line_style, snap.line_style);
         set_if_changed(local_embedded_text_color, snap.embedded_color);
         set_if_changed(local_connector_variant, snap.connector_variant);
+        let anchor = selected_ids.with(|ids| {
+            ids.first()
+                .and_then(|&id| {
+                    scene.with(|s| {
+                        s.with_element(id, |el, _| match el {
+                            Element::Connector(c) => {
+                                Some(ConnectorLabelAnchor::from_position(c.label_position))
+                            }
+                            _ => None,
+                        })
+                        .flatten()
+                    })
+                })
+                .unwrap_or(ConnectorLabelAnchor::Mid)
+        });
+        set_if_changed(local_connector_label_anchor, anchor);
         set_if_changed(local_chart_style, snap.chart_style);
         set_if_changed(local_frame_style, snap.frame_style);
     });
@@ -400,6 +432,22 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                 });
             } else {
                 defaults.connector_variant.set(variant);
+            }
+        }
+    });
+
+    let set_connector_label_anchor: Rc<dyn Fn(ConnectorLabelAnchor)> = Rc::new({
+        let push_snapshot = push_snapshot.clone();
+        move |anchor| {
+            local_connector_label_anchor.set(anchor);
+            let ids = selected_ids.get_untracked();
+            if !ids.is_empty() {
+                let pos = anchor.to_position();
+                mutate_selected_elements(scene, &ids, &push_snapshot, |element| {
+                    if let Element::Connector(connector) = element {
+                        connector.label_position = pos;
+                    }
+                });
             }
         }
     });
@@ -716,7 +764,14 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                 is_rect,
                 is_rounded,
                 is_horizontal,
-            )} {connector_section(is_connector, local_connector_variant, set_connector_variant)}
+            )} {connector_section(
+                is_connector,
+                local_connector_variant,
+                set_connector_variant,
+                has_connector_label,
+                local_connector_label_anchor,
+                set_connector_label_anchor,
+            )}
             {color_section(local_style, set_color, active_slot, color_swatches, hide_stroke)}
             {embedded_text_color_section(
                 local_embedded_text_color,

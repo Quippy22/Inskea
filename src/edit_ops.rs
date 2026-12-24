@@ -439,6 +439,7 @@ mod tests {
             elbow_split: None,
             elbow_bends: Vec::new(),
             elbow_angle: 0.0,
+            label_position: 0.5,
         }
         .into();
 

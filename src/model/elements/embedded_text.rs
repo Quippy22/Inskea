@@ -48,7 +48,9 @@ pub fn layout_for_element(element: &Element) -> Option<EmbeddedTextLayout> {
         }
         Element::Ellipse(_) => layout_box(data, ELLIPSE_WIDTH_RATIO, ELLIPSE_HEIGHT_RATIO),
         Element::Line(line) => layout_line(data, &line.points, line.line_style.curve_mode),
-        Element::Connector(connector) => layout_path(data, &connector.route_points()),
+        Element::Connector(connector) => {
+            layout_path_at(data, &connector.route_points(), connector.label_position)
+        }
         _ => None,
     }
 }
@@ -168,8 +170,19 @@ fn layout_box_raw(
 }
 
 pub fn layout_path(data: &ElementData, points: &[Point]) -> Option<EmbeddedTextLayout> {
+    layout_path_at(data, points, 0.5)
+}
+
+pub fn layout_path_at(
+    data: &ElementData,
+    points: &[Point],
+    position: f64,
+) -> Option<EmbeddedTextLayout> {
     let label = data.embedded_text.as_ref()?;
-    layout_path_raw(label, label.wrapped.raw.as_str(), points, None)
+    if label.wrapped.raw.is_empty() {
+        return None;
+    }
+    layout_path_raw(label, label.wrapped.raw.as_str(), points, None, position)
 }
 
 /// Lay out a path's embedded label only when its scaled font size is readable at `zoom`.
@@ -178,11 +191,26 @@ pub fn layout_path_for_zoom(
     points: &[Point],
     zoom: f64,
 ) -> Option<EmbeddedTextLayout> {
+    layout_path_for_zoom_at(data, points, zoom, 0.5)
+}
+
+pub fn layout_path_for_zoom_at(
+    data: &ElementData,
+    points: &[Point],
+    zoom: f64,
+    position: f64,
+) -> Option<EmbeddedTextLayout> {
     let label = data.embedded_text.as_ref()?;
     if label.wrapped.raw.is_empty() {
         return None;
     }
-    layout_path_raw(label, label.wrapped.raw.as_str(), points, Some(zoom))
+    layout_path_raw(
+        label,
+        label.wrapped.raw.as_str(),
+        points,
+        Some(zoom),
+        position,
+    )
 }
 
 fn layout_path_raw(
@@ -190,6 +218,7 @@ fn layout_path_raw(
     raw: &str,
     points: &[Point],
     lod_zoom: Option<f64>,
+    position: f64,
 ) -> Option<EmbeddedTextLayout> {
     if points.is_empty() {
         return None;
@@ -207,10 +236,11 @@ fn layout_path_raw(
         .map(|line| measure_text_width(line, font_size, FONT_FAMILY))
         .fold(0.0, f64::max);
     let mask_width = (widest + font_size * 0.5).min(width).max(1.0);
+    let frac = position.clamp(0.1, 0.9);
     let center = if route_length <= f64::EPSILON {
         points[0]
     } else {
-        point_at_distance(points, route_length / 2.0)?
+        point_at_distance(points, route_length * frac)?
     };
     let path_bounds = bounds_of_points(points);
     Some(EmbeddedTextLayout {
@@ -263,10 +293,15 @@ pub fn layout_with_text(element: &Element, text: &str) -> Option<EmbeddedTextLay
             text,
             &line_route(&line.points, line.line_style.curve_mode),
             None,
+            0.5,
         ),
-        Element::Connector(connector) => {
-            layout_path_raw(label, text, &connector.route_points(), None)
-        }
+        Element::Connector(connector) => layout_path_raw(
+            label,
+            text,
+            &connector.route_points(),
+            None,
+            connector.label_position,
+        ),
         _ => None,
     }
 }

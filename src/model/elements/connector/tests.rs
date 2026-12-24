@@ -398,3 +398,27 @@ fn connection_normal_returns_none_for_chart_data_point_bindings() {
     chart_bound.end_binding = Some(ConnectionEnd::new(2, CONNECTION_POINT_COUNT + 1));
     assert_eq!(chart_bound.curve_handle(), unbound.curve_handle());
 }
+
+#[test]
+fn connector_label_position_moves_center_and_expands_bounds_and_hit_test() {
+    use crate::model::elements::embedded_text::layout_for_element;
+    use crate::model::elements::text::EmbeddedText;
+
+    let mut conn = connector(Point::new(0.0, 0.0), Point::new(400.0, 0.0));
+    let mut label = EmbeddedText::new(Color::new(Color::WHITE), 20.0, 400.0, 400.0);
+    label.wrapped.set_raw("Approved");
+    conn.data.embedded_text = Some(Box::new(label));
+
+    let mid_layout = layout_for_element(&Element::Connector(Box::new(conn.clone()))).unwrap();
+    assert!((mid_layout.center.x - 200.0).abs() < 1e-6);
+
+    conn.label_position = 0.2;
+    let start_layout = layout_for_element(&Element::Connector(Box::new(conn.clone()))).unwrap();
+    assert!((start_layout.center.x - 80.0).abs() < 1e-6);
+
+    // Bounds must include the label's vertical height above/below the horizontal line.
+    let bounds = conn.bounds();
+    assert!(bounds.h > 10.0, "bounds should encompass label height");
+    // Clicking on the upper portion of the label hits the connector.
+    assert!(conn.hit_test(Point::new(80.0, -8.0), 1.0));
+}

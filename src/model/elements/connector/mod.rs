@@ -104,10 +104,24 @@ pub struct Connector {
     /// so orthogonal bends spin rigidly with the selection.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub elbow_angle: f64,
+    /// Position of an attached text label along the route (`0.1..=0.9`, default `0.5`).
+    #[serde(
+        default = "default_label_position",
+        skip_serializing_if = "is_default_label_position"
+    )]
+    pub label_position: f64,
 }
 
 fn is_zero(value: &f64) -> bool {
     *value == 0.0
+}
+
+pub(crate) fn default_label_position() -> f64 {
+    0.5
+}
+
+pub(crate) fn is_default_label_position(value: &f64) -> bool {
+    (*value - 0.5).abs() < 1e-6
 }
 
 /// Which route handle the pointer grabbed.
@@ -138,6 +152,7 @@ impl Connector {
             elbow_split: None,
             elbow_bends: Vec::new(),
             elbow_angle: 0.0,
+            label_position: 0.5,
         }
     }
 
@@ -158,6 +173,7 @@ impl Connector {
             elbow_split: None,
             elbow_bends: Vec::new(),
             elbow_angle: 0.0,
+            label_position: 0.5,
         }
     }
 
@@ -261,9 +277,12 @@ impl Connector {
         }
         let route = self.route_cow();
         if let Some(label) = label {
-            if let Some(layout) =
-                super::embedded_text::layout_path_for_zoom(&self.data, &route, zoom)
-            {
+            if let Some(layout) = super::embedded_text::layout_path_for_zoom_at(
+                &self.data,
+                &route,
+                zoom,
+                self.label_position,
+            ) {
                 return self.render_masked_with_route(
                     Some(&route),
                     &layout,
@@ -332,18 +351,49 @@ impl Connector {
 impl HitTest for Connector {
     fn hit_test(&self, point: Point, margin: f64) -> bool {
         let route = self.route_points();
-        hit_test_path(
+        if hit_test_path(
             &route,
             CurveMode::Straight,
             (point.x, point.y),
             margin + self.data.style.stroke_width,
-        )
+        ) {
+            return true;
+        }
+        if let Some(layout) =
+            super::embedded_text::layout_path_at(&self.data, &route, self.label_position)
+        {
+            let half_w = layout.mask_width / 2.0 + margin;
+            let half_h = layout.height / 2.0 + margin;
+            return (point.x - layout.center.x).abs() <= half_w
+                && (point.y - layout.center.y).abs() <= half_h;
+        }
+        false
     }
 }
 
 impl Bounds for Connector {
     fn bounds(&self) -> Rect {
-        bounds_of_points(&self.route_points())
+        let route = self.route_points();
+        let mut rect = bounds_of_points(&route);
+        if self
+            .data
+            .embedded_text
+            .as_ref()
+            .is_some_and(|l| !l.wrapped.raw.is_empty())
+        {
+            if let Some(layout) =
+                super::embedded_text::layout_path_at(&self.data, &route, self.label_position)
+            {
+                let label_rect = Rect::new(
+                    layout.center.x - layout.mask_width / 2.0,
+                    layout.center.y - layout.height / 2.0,
+                    layout.mask_width,
+                    layout.height,
+                );
+                rect = rect.union(&label_rect);
+            }
+        }
+        rect
     }
 }
 

@@ -55,6 +55,7 @@ impl Serialize for WorldElementRef<'_> {
                     elbow_split,
                     elbow_bends,
                     elbow_angle,
+                    label_position,
                 } = c.as_ref();
                 TranslatedElementRef::Connector {
                     data: ElementDataRef::new(data, origin),
@@ -67,6 +68,7 @@ impl Serialize for WorldElementRef<'_> {
                     elbow_split: *elbow_split,
                     elbow_bends,
                     elbow_angle: *elbow_angle,
+                    label_position: *label_position,
                 }
                 .serialize(serializer)
             }
@@ -215,6 +217,10 @@ enum TranslatedElementRef<'a> {
         elbow_bends: &'a [Point],
         #[serde(skip_serializing_if = "is_zero_f64")]
         elbow_angle: f64,
+        #[serde(
+            skip_serializing_if = "crate::model::elements::connector::is_default_label_position"
+        )]
+        label_position: f64,
     },
     Text {
         data: ElementDataRef<'a>,

@@ -48,7 +48,8 @@ fn try_open_element_editor(
             true
         }
         element if element.supports_embedded_text() => {
-            if already_selected {
+            let direct_path_label = matches!(element, Element::Connector(_) | Element::Line(_));
+            if already_selected || direct_path_label {
                 let text = element
                     .data()
                     .embedded_text
@@ -57,6 +58,9 @@ fn try_open_element_editor(
                     .unwrap_or_default();
                 let is_new = element.data().embedded_text.is_none();
                 st.text_edit.begin(id, true, is_new, text);
+                if !already_selected {
+                    st.selected_ids.set(vec![id]);
+                }
                 true
             } else {
                 let Some(label) = element.data().embedded_text.as_ref() else {
