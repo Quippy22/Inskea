@@ -18,11 +18,11 @@ use crate::ui::notify::Toasts;
 use crate::ui::styles;
 use crate::ui::{
     file_ops, grip_line_horizontal, grip_line_vertical, shapes_container_class, CanvasStatus,
-    CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor, DeleteUndoBanner,
-    DraggedPanel, FrameReaderOverlay, FramesContext, FramesContextMenu, MainMenu, MainMenuButton,
-    MainMenuContext, OpeningScreen, PanelDrag, PanelSnapHighlight, PanelZone, SaveSnippetDialog,
-    SelectionContextMenu, SettingsPanel, ShortcutsModal, ThemePicker, ToolBar,
-    UnsavedChangesDialog, WelcomeOverlay, WhatsNewModal,
+    CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor, CommandPalette,
+    CommandPaletteContext, DeleteUndoBanner, DraggedPanel, FrameReaderOverlay, FramesContext,
+    FramesContextMenu, MainMenu, MainMenuButton, MainMenuContext, OpeningScreen, PanelDrag,
+    PanelSnapHighlight, PanelZone, SaveSnippetDialog, SelectionContextMenu, SettingsPanel,
+    ShortcutsModal, ThemePicker, ToolBar, UnsavedChangesDialog, WelcomeOverlay, WhatsNewModal,
 };
 use leptos::*;
 
@@ -38,6 +38,7 @@ pub fn App() -> impl IntoView {
     let scene = create_rw_signal(Scene::new());
     let selected_ids = create_rw_signal(Vec::<ElementId>::new());
     let shortcuts_open = create_rw_signal(false);
+    let command_palette_open = create_rw_signal(false);
     let theme_open = create_rw_signal(false);
     let whats_new_open = create_rw_signal(false);
     let main_menu_open = create_rw_signal(false);
@@ -280,6 +281,7 @@ pub fn App() -> impl IntoView {
             || read_mode_index.get().is_some()
             || whats_new_open.get()
             || main_menu_open.get()
+            || command_palette_open.get()
     });
 
     paste_drop::register_file_drop(
@@ -316,6 +318,9 @@ pub fn App() -> impl IntoView {
             if pending_action.with_untracked(Option::is_some) {
                 ev.prevent_default();
                 dialog_cancel.call(());
+            } else if command_palette_open.get_untracked() {
+                ev.prevent_default();
+                command_palette_open.set(false);
             } else if shortcuts_open.get_untracked() {
                 ev.prevent_default();
                 shortcuts_open.set(false);
@@ -377,6 +382,7 @@ pub fn App() -> impl IntoView {
         main_menu: main_menu.clone(),
         clipboard,
         shortcuts_open,
+        command_palette_open,
         modal_open,
         unsaved_open: Signal::derive(move || pending_action.with(Option::is_some)),
         push_snapshot: push_snapshot.clone(),
@@ -487,7 +493,7 @@ pub fn App() -> impl IntoView {
                 on_crop_export=on_crop_export
                 shortcuts_open=shortcuts_open
                 settings=settings
-                image_import=image_import
+                image_import=image_import.clone()
                 chart_import=chart_import.clone()
                 zone=toolbar_zone
                 active_drag=active_drag
@@ -519,6 +525,24 @@ pub fn App() -> impl IntoView {
             />
             <FrameReaderOverlay context=frames.clone() />
             <MainMenu context=main_menu.clone() />
+            <CommandPalette context=CommandPaletteContext {
+                open: command_palette_open,
+                doc: doc.clone(),
+                viewport,
+                canvas_mode,
+                selected_tool,
+                settings,
+                theme_open,
+                shortcuts_open,
+                whats_new_open,
+                main_menu: main_menu.clone(),
+                frames: frames.clone(),
+                image_import,
+                chart_import: chart_import.clone(),
+                push_snapshot: push_snapshot.clone(),
+                do_undo: Rc::new(do_undo),
+                do_redo: Rc::new(do_redo),
+            } />
             <ShortcutsModal shortcuts_open=shortcuts_open />
             <WhatsNewModal open=whats_new_open />
             <ThemePicker open=theme_open settings=settings />

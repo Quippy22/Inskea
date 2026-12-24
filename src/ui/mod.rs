@@ -2,6 +2,7 @@ pub(crate) mod browser_io;
 mod catalogue;
 mod chart_editor;
 pub(crate) mod chart_import;
+mod command_palette;
 pub mod components;
 pub(crate) mod cursor;
 pub mod dock;
@@ -30,6 +31,7 @@ pub use catalogue::{
     CatalogueContext, CatalogueContextMenu, CatalogueTab, SaveSnippetDialog, SelectionContextMenu,
 };
 pub use chart_editor::ChartDataEditor;
+pub use command_palette::{CommandPalette, CommandPaletteContext};
 pub use components::OpeningScreen;
 pub use frames::{FrameReaderOverlay, FramesContext, FramesContextMenu};
 pub use main_menu::{DeleteUndoBanner, MainMenu, MainMenuButton, MainMenuContext};

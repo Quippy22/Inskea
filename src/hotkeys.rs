@@ -20,6 +20,7 @@ pub(crate) const MODE_SHORTCUTS: &[(&str, &str)] = &[
     ("Shift + drag", "Smart guides"),
     ("Alt + drag", "Snap to grid"),
     ("?", "Keyboard shortcuts"),
+    ("Ctrl+K", "Command palette"),
 ];
 
 pub(crate) const TOOL_SHORTCUTS: &[(&str, &str)] = &[
@@ -68,6 +69,7 @@ pub struct HotkeysContext {
     pub main_menu: MainMenuContext,
     pub clipboard: RwSignal<Clipboard>,
     pub shortcuts_open: RwSignal<bool>,
+    pub command_palette_open: RwSignal<bool>,
     /// A blocking dialog is open; canvas shortcuts stay quiet.
     pub modal_open: Signal<bool>,
     /// Whether the unsaved-changes confirmation dialog is currently open.
@@ -113,6 +115,8 @@ fn is_browser_shortcut(key: &str, ctrl: bool, alt: bool, is_tauri: bool) -> bool
                 | "C"
                 | "t"
                 | "T"
+                | "k"
+                | "K"
         );
         let desktop_only = is_tauri && matches!(key, "h" | "H" | "1" | "2" | "3");
         let align = alt && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown");
@@ -152,6 +156,7 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
     let main_menu_open = ctx.main_menu.open;
     let main_menu = ctx.main_menu.clone();
     let shortcuts_open = ctx.shortcuts_open;
+    let command_palette_open = ctx.command_palette_open;
     let modal_open = ctx.modal_open;
     let unsaved_open = ctx.unsaved_open;
     let canvas_mode = ctx.canvas_mode;
@@ -401,6 +406,22 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
             if !ctrl && key == "?" && !in_input {
                 shortcuts_open.set(false);
             }
+            return;
+        }
+
+        if ctrl && matches!(key.as_str(), "k" | "K") {
+            if command_palette_open.get_untracked() {
+                ev.prevent_default();
+                command_palette_open.set(false);
+                return;
+            }
+            if !modal_open.get_untracked() && !in_input {
+                ev.prevent_default();
+                command_palette_open.set(true);
+                return;
+            }
+        }
+        if command_palette_open.get_untracked() {
             return;
         }
 
