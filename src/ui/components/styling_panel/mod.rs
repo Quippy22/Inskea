@@ -30,7 +30,7 @@ use self::utils::{read_panel_snapshot, set_if_changed, uniform_icon_seg};
 use crate::canvas::settings::CanvasSettings;
 use crate::canvas::{CanvasMode, Viewport};
 use crate::edit_ops;
-use crate::edit_ops::Clipboard;
+use crate::edit_ops::{Clipboard, CopiedStyle};
 use crate::model::{
     Bounds, ChartKind, ChartPalette, ChartStyle, Color, Connector, ConnectorVariant, CurveMode,
     EdgeStyle, Element, ElementId, ElementStyle, FrameOrientation, FramePreset, FrameStyle,
@@ -80,6 +80,7 @@ pub struct StylingPanelContext {
     pub chart_editing_id: RwSignal<Option<ElementId>>,
     pub viewport: RwSignal<Viewport>,
     pub clipboard: RwSignal<Clipboard>,
+    pub style_clipboard: RwSignal<Option<CopiedStyle>>,
     pub push_snapshot: Rc<dyn Fn()>,
     pub canvas_mode: RwSignal<CanvasMode>,
     pub cursor_world: RwSignal<Point>,
@@ -114,6 +115,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         chart_editing_id,
         viewport,
         clipboard,
+        style_clipboard,
         push_snapshot,
         canvas_mode,
         cursor_world,
@@ -785,6 +787,8 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                 scene,
                 selected_ids,
                 clipboard,
+                style_clipboard,
+                defaults,
                 push_snapshot.clone(),
                 canvas_mode,
                 cursor_world,

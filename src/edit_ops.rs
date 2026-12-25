@@ -1,13 +1,181 @@
 use crate::model::elements::{Bounds, Offset};
 use crate::model::{
-    Alignment, ConnectionEnd, Distribution, Element, ElementId, Group, LayerOrder, Point, Rect,
-    Scene,
+    Alignment, Color, ConnectionEnd, ConnectorVariant, Distribution, Element, ElementId,
+    ElementStyle, Group, LayerOrder, LineStyle, Point, Rect, Scene, TextAlign,
 };
 use leptos::{
     RwSignal, SignalGet, SignalGetUntracked, SignalSet, SignalUpdate, SignalWithUntracked,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// Copied visual style properties for style eyedropper & copy/paste style.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopiedStyle {
+    pub style: ElementStyle,
+    pub line_style: Option<LineStyle>,
+    pub connector_variant: Option<ConnectorVariant>,
+    pub text_align: Option<TextAlign>,
+    pub embedded_text_color: Option<Color>,
+}
+
+impl CopiedStyle {
+    pub fn from_element(element: &Element) -> Self {
+        let style = element.data().style.clone();
+        let line_style = match element {
+            Element::Line(line) => Some(line.line_style.clone()),
+            Element::Connector(conn) => Some(conn.line_style.clone()),
+            _ => None,
+        };
+        let connector_variant = match element {
+            Element::Connector(conn) => Some(conn.variant),
+            _ => None,
+        };
+        let text_align = match element {
+            Element::Text(text) => Some(text.align),
+            _ => None,
+        };
+        let embedded_text_color = element.data().embedded_text.as_ref().map(|l| l.color);
+        Self {
+            style,
+            line_style,
+            connector_variant,
+            text_align,
+            embedded_text_color,
+        }
+    }
+
+    pub fn apply_to(&self, element: &mut Element) {
+        element.data_mut().style = self.style.clone();
+        if let Some(color) = self.embedded_text_color {
+            if let Some(label) = element.data_mut().embedded_text.as_mut() {
+                label.color = color;
+            }
+        }
+        match element {
+            Element::Line(line) => {
+                if let Some(ref ls) = self.line_style {
+                    line.line_style = ls.clone();
+                }
+            }
+            Element::Connector(conn) => {
+                if let Some(ref ls) = self.line_style {
+                    conn.line_style = ls.clone();
+                }
+                if let Some(variant) = self.connector_variant {
+                    conn.variant = variant;
+                }
+            }
+            Element::Text(text) => {
+                if let Some(align) = self.text_align {
+                    text.align = align;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Copy style from the first selected element (or hovered element if nothing is selected).
+pub fn copy_style(
+    scene: RwSignal<Scene>,
+    selected_ids: RwSignal<Vec<ElementId>>,
+    cursor_world: Point,
+    style_clipboard: RwSignal<Option<CopiedStyle>>,
+    defaults: Option<crate::canvas::DefaultStyles>,
+) -> bool {
+    let target_id = selected_ids.with_untracked(|ids| {
+        ids.first().copied().or_else(|| {
+            scene.with_untracked(|s| {
+                s.hit_test_topmost(cursor_world, crate::model::interaction::CLICK_MARGIN)
+            })
+        })
+    });
+    let Some(id) = target_id else {
+        return false;
+    };
+    let sampled =
+        scene.with_untracked(|s| s.with_element(id, |el, _| CopiedStyle::from_element(el)));
+    let Some(copied) = sampled else {
+        return false;
+    };
+    if let Some(defaults) = defaults {
+        defaults.element.set(copied.style.clone());
+        if let Some(ref ls) = copied.line_style {
+            defaults.line.set(ls.clone());
+        }
+        if let Some(v) = copied.connector_variant {
+            defaults.connector_variant.set(v);
+        }
+    }
+    style_clipboard.set(Some(copied));
+    true
+}
+
+/// Paste the stored style onto all selected elements.
+pub fn paste_style(
+    scene: RwSignal<Scene>,
+    selected_ids: RwSignal<Vec<ElementId>>,
+    style_clipboard: RwSignal<Option<CopiedStyle>>,
+    push_snapshot: &Rc<dyn Fn()>,
+) -> bool {
+    let Some(copied) = style_clipboard.get_untracked() else {
+        return false;
+    };
+    let ids = selected_ids.get_untracked();
+    if ids.is_empty() {
+        return false;
+    }
+    mutate_scene(scene, push_snapshot, |s| {
+        let mut applied = false;
+        for &id in &ids {
+            if let Some(mut el) = s.element_by_id_mut(id) {
+                copied.apply_to(&mut el);
+                applied = true;
+            }
+        }
+        applied
+    })
+}
+
+/// Eyedropper at `cursor_world`: samples the hovered element's style into the
+/// style clipboard & draw defaults, and if a different selection is active,
+/// applies the sampled style directly to the selection.
+pub fn eyedrop_style_at(
+    scene: RwSignal<Scene>,
+    selected_ids: RwSignal<Vec<ElementId>>,
+    cursor_world: Point,
+    style_clipboard: RwSignal<Option<CopiedStyle>>,
+    defaults: crate::canvas::DefaultStyles,
+    push_snapshot: &Rc<dyn Fn()>,
+) -> Option<&'static str> {
+    let hit_id = scene.with_untracked(|s| {
+        s.hit_test_topmost(cursor_world, crate::model::interaction::CLICK_MARGIN)
+    })?;
+    let copied =
+        scene.with_untracked(|s| s.with_element(hit_id, |el, _| CopiedStyle::from_element(el)))?;
+    defaults.element.set(copied.style.clone());
+    if let Some(ref ls) = copied.line_style {
+        defaults.line.set(ls.clone());
+    }
+    if let Some(v) = copied.connector_variant {
+        defaults.connector_variant.set(v);
+    }
+    style_clipboard.set(Some(copied.clone()));
+
+    let sel = selected_ids.get_untracked();
+    if !sel.is_empty() && !(sel.len() == 1 && sel[0] == hit_id) {
+        mutate_scene(scene, push_snapshot, |s| {
+            for &id in &sel {
+                if let Some(mut el) = s.element_by_id_mut(id) {
+                    copied.apply_to(&mut el);
+                }
+            }
+        });
+        return Some("Applied sampled style");
+    }
+    Some("Sampled style")
+}
 
 /// Copied elements plus the group structure they carried.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -546,6 +714,56 @@ mod tests {
         selected_ids.set(Vec::new());
         assert!(!copy_selection(scene, selected_ids, clipboard));
         assert_eq!(clipboard.get_untracked().elements.len(), 1);
+
+        runtime.dispose();
+    }
+
+    #[test]
+    fn copy_and_paste_style_transfers_visual_properties_without_altering_geometry() {
+        use crate::model::{Ellipse, StrokeStyle};
+
+        let runtime = leptos::create_runtime();
+        let mut s = Scene::new();
+        let mut src_data = ElementData::new(0);
+        src_data.world_point = Point::new(0.0, 0.0);
+        src_data.width = 100.0;
+        src_data.height = 60.0;
+        src_data.style.stroke_color = Color::new("#FF00AA");
+        src_data.style.fill_color = Some(Color::new("#112233"));
+        src_data.style.stroke_width = 5.0;
+        src_data.style.stroke_style = StrokeStyle::Dashed;
+        src_data.style.opacity = 0.65;
+        let id1 = s.add_element(Element::Rectangle(Rectangle { data: src_data }));
+
+        let mut dst_data = ElementData::new(0);
+        dst_data.world_point = Point::new(250.0, 80.0);
+        dst_data.width = 140.0;
+        dst_data.height = 90.0;
+        let id2 = s.add_element(Element::Ellipse(Ellipse { data: dst_data }));
+
+        let scene = leptos::create_rw_signal(s);
+        let selected_ids = leptos::create_rw_signal(vec![id1]);
+        let style_cb = leptos::create_rw_signal(None);
+        let snap: Rc<dyn Fn()> = Rc::new(|| {});
+
+        assert!(copy_style(
+            scene,
+            selected_ids,
+            Point::new(0.0, 0.0),
+            style_cb,
+            None
+        ));
+        selected_ids.set(vec![id2]);
+        assert!(paste_style(scene, selected_ids, style_cb, &snap));
+
+        let updated = scene.with_untracked(|sc| sc.element_by_id(id2).unwrap());
+        assert_eq!(updated.data().world_point, Point::new(250.0, 80.0));
+        assert_eq!(updated.data().width, 140.0);
+        assert_eq!(updated.data().style.stroke_color, Color::new("#FF00AA"));
+        assert_eq!(updated.data().style.fill_color, Some(Color::new("#112233")));
+        assert_eq!(updated.data().style.stroke_width, 5.0);
+        assert_eq!(updated.data().style.stroke_style, StrokeStyle::Dashed);
+        assert!((updated.data().style.opacity - 0.65).abs() < 1e-9);
 
         runtime.dispose();
     }

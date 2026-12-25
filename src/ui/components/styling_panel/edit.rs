@@ -1,14 +1,17 @@
 use crate::canvas::CanvasMode;
-use crate::edit_ops::{self, Clipboard};
+use crate::edit_ops::{self, Clipboard, CopiedStyle};
 use crate::model::{ElementId, Point, Scene};
 use crate::ui::{icon, styles};
 use leptos::*;
 use std::rc::Rc;
 
+#[allow(clippy::too_many_arguments)]
 pub fn edit_section(
     scene: RwSignal<Scene>,
     selected_ids: RwSignal<Vec<ElementId>>,
     clipboard: RwSignal<Clipboard>,
+    style_clipboard: RwSignal<Option<CopiedStyle>>,
+    defaults: crate::canvas::DefaultStyles,
     push_snapshot: Rc<dyn Fn()>,
     canvas_mode: RwSignal<CanvasMode>,
     cursor_world: RwSignal<Point>,
@@ -16,6 +19,7 @@ pub fn edit_section(
 ) -> impl IntoView {
     let push_dup = push_snapshot.clone();
     let push_paste = push_snapshot.clone();
+    let push_paste_style = push_snapshot.clone();
     view! {
         <div class="shrink-0" class:hidden=move || canvas_mode.get() != CanvasMode::Select>
             <div class=styles::SETTINGS_LABEL class:mb-1=move || true>
@@ -62,6 +66,40 @@ pub fn edit_section(
                     title="Paste clipboard (Ctrl+V)"
                 >
                     {icon::paste()}
+                </button>
+                <button
+                    class=styles::BTN_LAYER
+                    on:click=move |_| {
+                        if edit_ops::copy_style(
+                            scene,
+                            selected_ids,
+                            cursor_world.get_untracked(),
+                            style_clipboard,
+                            Some(defaults),
+                        ) {
+                            crate::ui::notify::info(notifications, "Copied style");
+                        }
+                    }
+                    title="Copy style (Alt+C)"
+                >
+                    {icon::pipette()}
+                </button>
+                <button
+                    class=styles::BTN_LAYER
+                    class:opacity-40=move || style_clipboard.with(Option::is_none)
+                    on:click=move |_| {
+                        if edit_ops::paste_style(
+                            scene,
+                            selected_ids,
+                            style_clipboard,
+                            &push_paste_style,
+                        ) {
+                            crate::ui::notify::info(notifications, "Pasted style");
+                        }
+                    }
+                    title="Paste style (Alt+V)"
+                >
+                    {icon::paintbrush()}
                 </button>
             </div>
         </div>

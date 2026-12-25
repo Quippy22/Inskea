@@ -1,7 +1,7 @@
-use crate::canvas::CanvasMode;
+use crate::canvas::{CanvasMode, DefaultStyles};
 use crate::document::DocContext;
-use crate::edit_ops::{self, Clipboard};
-use crate::model::{Alignment, Distribution};
+use crate::edit_ops::{self, Clipboard, CopiedStyle};
+use crate::model::{Alignment, Distribution, Point};
 use crate::tauri_bridge;
 use crate::ui::dock::Tool;
 use crate::ui::{notify, MainMenuContext};
@@ -35,6 +35,8 @@ pub(crate) const TOOL_SHORTCUTS: &[(&str, &str)] = &[
 pub(crate) const EDIT_SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+C", "Copy"),
     ("Ctrl+V", "Paste"),
+    ("Alt+C / Alt+V", "Copy / paste style"),
+    ("i", "Style eyedropper (sample / apply)"),
     ("Ctrl+D", "Duplicate"),
     ("Ctrl+T", "Add or edit element text"),
     ("Ctrl+G", "Group"),
@@ -68,6 +70,9 @@ pub struct HotkeysContext {
     pub doc: DocContext,
     pub main_menu: MainMenuContext,
     pub clipboard: RwSignal<Clipboard>,
+    pub style_clipboard: RwSignal<Option<CopiedStyle>>,
+    pub defaults: DefaultStyles,
+    pub cursor_world: RwSignal<Point>,
     pub shortcuts_open: RwSignal<bool>,
     pub command_palette_open: RwSignal<bool>,
     /// A blocking dialog is open; canvas shortcuts stay quiet.
@@ -376,6 +381,60 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                 ctx.canvas_mode.set(CanvasMode::Draw);
             }
             (false, "d") => ctx.canvas_mode.set(CanvasMode::Draw),
+            (false, "i") | (false, "I") if !alt => {
+                if let Some(msg) = edit_ops::eyedrop_style_at(
+                    ctx.doc.scene,
+                    ctx.doc.selected_ids,
+                    ctx.cursor_world.get_untracked(),
+                    ctx.style_clipboard,
+                    ctx.defaults,
+                    &ctx.push_snapshot,
+                ) {
+                    notify::info(ctx.doc.notifications, msg);
+                }
+            }
+            (false, "c") | (false, "C") if alt => {
+                if edit_ops::copy_style(
+                    ctx.doc.scene,
+                    ctx.doc.selected_ids,
+                    ctx.cursor_world.get_untracked(),
+                    ctx.style_clipboard,
+                    Some(ctx.defaults),
+                ) {
+                    notify::info(ctx.doc.notifications, "Copied style");
+                }
+            }
+            (false, "v") | (false, "V") if alt => {
+                if edit_ops::paste_style(
+                    ctx.doc.scene,
+                    ctx.doc.selected_ids,
+                    ctx.style_clipboard,
+                    &ctx.push_snapshot,
+                ) {
+                    notify::info(ctx.doc.notifications, "Pasted style");
+                }
+            }
+            (true, "c") | (true, "C") if alt => {
+                if edit_ops::copy_style(
+                    ctx.doc.scene,
+                    ctx.doc.selected_ids,
+                    ctx.cursor_world.get_untracked(),
+                    ctx.style_clipboard,
+                    Some(ctx.defaults),
+                ) {
+                    notify::info(ctx.doc.notifications, "Copied style");
+                }
+            }
+            (true, "v") | (true, "V") if alt => {
+                if edit_ops::paste_style(
+                    ctx.doc.scene,
+                    ctx.doc.selected_ids,
+                    ctx.style_clipboard,
+                    &ctx.push_snapshot,
+                ) {
+                    notify::info(ctx.doc.notifications, "Pasted style");
+                }
+            }
             (true, "c") | (true, "C") => {
                 if edit_ops::copy_selection(ctx.doc.scene, ctx.doc.selected_ids, ctx.clipboard) {
                     notify::info(ctx.doc.notifications, "Copied");

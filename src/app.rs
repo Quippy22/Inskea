@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::canvas::settings::CanvasSettings;
 use crate::canvas::{Canvas, CanvasMode, CropExportCallback, PendingPlacement, Viewport};
 use crate::document::{DocContext, PendingAction, RequestAction};
-use crate::edit_ops::Clipboard;
+use crate::edit_ops::{Clipboard, CopiedStyle};
 use crate::history::History;
 use crate::hotkeys::{register_hotkeys, HotkeysContext};
 use crate::lifecycle;
@@ -59,6 +59,7 @@ pub fn App() -> impl IntoView {
     let settings = create_rw_signal(CanvasSettings::default());
     let save_dir = create_rw_signal::<Option<String>>(None);
     let clipboard = create_rw_signal(Clipboard::default());
+    let style_clipboard = create_rw_signal::<Option<CopiedStyle>>(None);
 
     let tools_zone = create_rw_signal(settings.get_untracked().tools_zone);
     let shapes_zone = create_rw_signal(settings.get_untracked().shapes_zone);
@@ -381,6 +382,9 @@ pub fn App() -> impl IntoView {
         doc: doc.clone(),
         main_menu: main_menu.clone(),
         clipboard,
+        style_clipboard,
+        defaults,
+        cursor_world,
         shortcuts_open,
         command_palette_open,
         modal_open,
@@ -528,6 +532,9 @@ pub fn App() -> impl IntoView {
             <CommandPalette context=CommandPaletteContext {
                 open: command_palette_open,
                 doc: doc.clone(),
+                style_clipboard,
+                defaults,
+                cursor_world,
                 viewport,
                 canvas_mode,
                 selected_tool,
@@ -630,6 +637,7 @@ pub fn App() -> impl IntoView {
                             chart_editing_id,
                             viewport,
                             clipboard,
+                            style_clipboard,
                             push_snapshot,
                             canvas_mode,
                             cursor_world,

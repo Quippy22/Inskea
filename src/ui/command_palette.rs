@@ -23,6 +23,9 @@ use crate::ui::notify;
 pub struct CommandPaletteContext {
     pub open: RwSignal<bool>,
     pub doc: DocContext,
+    pub style_clipboard: RwSignal<Option<edit_ops::CopiedStyle>>,
+    pub defaults: crate::canvas::DefaultStyles,
+    pub cursor_world: RwSignal<crate::model::Point>,
     pub viewport: RwSignal<Viewport>,
     pub canvas_mode: RwSignal<CanvasMode>,
     pub selected_tool: RwSignal<Tool>,
@@ -255,6 +258,47 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
         Some("Ctrl+Shift+Z"),
         ctx.do_redo.clone(),
     );
+    {
+        let doc = ctx.doc.clone();
+        let style_clipboard = ctx.style_clipboard;
+        let defaults = ctx.defaults;
+        let cursor_world = ctx.cursor_world;
+        add(
+            "edit-copy-style",
+            "Edit",
+            "Copy style (Eyedropper)".to_string(),
+            "pipette sample color stroke fill",
+            Some("Alt+C"),
+            Rc::new(move || {
+                if edit_ops::copy_style(
+                    doc.scene,
+                    doc.selected_ids,
+                    cursor_world.get_untracked(),
+                    style_clipboard,
+                    Some(defaults),
+                ) {
+                    notify::info(doc.notifications, "Copied style");
+                }
+            }),
+        );
+    }
+    {
+        let doc = ctx.doc.clone();
+        let style_clipboard = ctx.style_clipboard;
+        let snap = ctx.push_snapshot.clone();
+        add(
+            "edit-paste-style",
+            "Edit",
+            "Paste style to selection".to_string(),
+            "apply color stroke fill brush",
+            Some("Alt+V"),
+            Rc::new(move || {
+                if edit_ops::paste_style(doc.scene, doc.selected_ids, style_clipboard, &snap) {
+                    notify::info(doc.notifications, "Pasted style");
+                }
+            }),
+        );
+    }
     {
         let doc = ctx.doc.clone();
         let snap = ctx.push_snapshot.clone();
