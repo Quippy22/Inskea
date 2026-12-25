@@ -142,6 +142,14 @@ pub struct ElementData {
     /// Boxed so elements without a label pay only 8 bytes instead of 64+.
     #[serde(default)]
     pub embedded_text: Option<Box<EmbeddedText>>,
+    /// When `true`, marquee selection, dragging, resizing, erasing, and
+    /// deletion skip this element until unlocked.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+}
+
+pub(crate) fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ElementData {
@@ -155,6 +163,7 @@ impl ElementData {
             rotation: 0.0,
             style: ElementStyle::default(),
             embedded_text: None,
+            locked: false,
         }
     }
 

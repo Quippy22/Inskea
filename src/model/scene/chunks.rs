@@ -397,6 +397,20 @@ impl Scene {
     }
 
     pub fn hit_test_topmost(&self, point: Point, margin: f64) -> Option<ElementId> {
+        self.hit_test_topmost_filtered(point, margin, false)
+    }
+
+    /// Topmost unlocked element under `point`, skipping locked elements.
+    pub fn hit_test_topmost_unlocked(&self, point: Point, margin: f64) -> Option<ElementId> {
+        self.hit_test_topmost_filtered(point, margin, true)
+    }
+
+    fn hit_test_topmost_filtered(
+        &self,
+        point: Point,
+        margin: f64,
+        skip_locked: bool,
+    ) -> Option<ElementId> {
         let query = Rect::new(
             point.x - margin,
             point.y - margin,
@@ -413,6 +427,9 @@ impl Scene {
             let origin = chunk_origin(key);
             let local = Point::new(point.x - origin.x, point.y - origin.y);
             for (m, el) in meta.iter().zip(elements).rev() {
+                if skip_locked && el.data().locked {
+                    continue;
+                }
                 if best.is_none_or(|(o, _)| m.order > o)
                     && bounds_intersect(m.bounds, query)
                     && el.hit_test(local, margin)
@@ -433,7 +450,8 @@ impl Scene {
             margin * 2.0,
         );
         self.find_stored_in_view(query, |meta, element, origin| {
-            (bounds_intersect(meta.bounds, query)
+            (!element.data().locked
+                && bounds_intersect(meta.bounds, query)
                 && element
                     .bounds()
                     .padded(margin)
@@ -446,7 +464,8 @@ impl Scene {
     pub fn elements_contained_in(&self, rect: Rect) -> Vec<ElementId> {
         let mut contained = Vec::new();
         let _ = self.find_stored_in_view(rect, |meta, element, origin| {
-            if bounds_intersect(meta.bounds, rect)
+            if !element.data().locked
+                && bounds_intersect(meta.bounds, rect)
                 && Rect::new(rect.x - origin.x, rect.y - origin.y, rect.w, rect.h)
                     .contains_rect(&element.bounds())
             {

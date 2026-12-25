@@ -288,8 +288,9 @@ pub struct CanvasInputs {
 // ── Helper functions used by pointer event handlers ──────────────────────
 
 pub fn hit_and_erase(point: Point, scene: RwSignal<Scene>) {
-    let id =
-        scene.with_untracked(|s| s.hit_test_topmost(point, crate::model::interaction::HIT_MARGIN));
+    let id = scene.with_untracked(|s| {
+        s.hit_test_topmost_unlocked(point, crate::model::interaction::HIT_MARGIN)
+    });
     if let Some(id) = id {
         scene.update(|s| s.remove_by_id(id));
     }

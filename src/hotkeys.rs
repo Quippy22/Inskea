@@ -41,6 +41,8 @@ pub(crate) const EDIT_SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+T", "Add or edit element text"),
     ("Ctrl+G", "Group"),
     ("Ctrl+Shift+G", "Ungroup"),
+    ("Ctrl+L", "Lock / unlock selection"),
+    ("Ctrl+Shift+L", "Unlock all elements"),
     ("Ctrl+Alt+←/→/↑/↓", "Align selection"),
     ("Ctrl+Alt+Shift+←/↑", "Distribute selection"),
 ];
@@ -122,6 +124,8 @@ fn is_browser_shortcut(key: &str, ctrl: bool, alt: bool, is_tauri: bool) -> bool
                 | "T"
                 | "k"
                 | "K"
+                | "l"
+                | "L"
         );
         let desktop_only = is_tauri && matches!(key, "h" | "H" | "1" | "2" | "3");
         let align = alt && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown");
@@ -440,12 +444,46 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                     notify::info(ctx.doc.notifications, "Copied");
                 }
             }
+            (true, "l") | (true, "L") => {
+                if shift {
+                    let count = edit_ops::unlock_all(ctx.doc.scene, &ctx.push_snapshot);
+                    if count > 0 {
+                        notify::info(
+                            ctx.doc.notifications,
+                            if count == 1 {
+                                "Unlocked 1 element".to_string()
+                            } else {
+                                format!("Unlocked {count} elements")
+                            },
+                        );
+                    }
+                } else if let Some(msg) = edit_ops::toggle_lock_selection(
+                    ctx.doc.scene,
+                    ctx.doc.selected_ids,
+                    ctx.cursor_world.get_untracked(),
+                    &ctx.push_snapshot,
+                ) {
+                    notify::info(ctx.doc.notifications, msg);
+                }
+            }
             (false, "Delete") | (false, "Backspace") => {
-                let ids = ctx.doc.selected_ids.get_untracked();
+                let ids: Vec<_> = ctx.doc.selected_ids.with_untracked(|sel| {
+                    ctx.doc.scene.with_untracked(|s| {
+                        sel.iter()
+                            .copied()
+                            .filter(|&id| {
+                                s.with_element(id, |el, _| !el.data().locked)
+                                    .unwrap_or(false)
+                            })
+                            .collect()
+                    })
+                });
                 if !ids.is_empty() {
                     (ctx.push_snapshot)();
                     ctx.doc.scene.update(|s| s.remove_elements(&ids));
-                    ctx.doc.selected_ids.set(Vec::new());
+                    ctx.doc.selected_ids.update(|sel| {
+                        sel.retain(|id| !ids.contains(id));
+                    });
                     notify::info(ctx.doc.notifications, "Deleted elements");
                 }
             }

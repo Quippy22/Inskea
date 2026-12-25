@@ -317,6 +317,45 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
     }
     {
         let doc = ctx.doc.clone();
+        let cursor_world = ctx.cursor_world;
+        let snap = ctx.push_snapshot.clone();
+        add(
+            "edit-lock",
+            "Edit",
+            "Lock / unlock selection".to_string(),
+            "freeze background protect",
+            Some("Ctrl+L"),
+            Rc::new(move || {
+                if let Some(msg) = edit_ops::toggle_lock_selection(
+                    doc.scene,
+                    doc.selected_ids,
+                    cursor_world.get_untracked(),
+                    &snap,
+                ) {
+                    notify::info(doc.notifications, msg);
+                }
+            }),
+        );
+    }
+    {
+        let doc = ctx.doc.clone();
+        let snap = ctx.push_snapshot.clone();
+        add(
+            "edit-unlock-all",
+            "Edit",
+            "Unlock all elements".to_string(),
+            "unfreeze release",
+            Some("Ctrl+Shift+L"),
+            Rc::new(move || {
+                let count = edit_ops::unlock_all(doc.scene, &snap);
+                if count > 0 {
+                    notify::info(doc.notifications, format!("Unlocked {count} elements"));
+                }
+            }),
+        );
+    }
+    {
+        let doc = ctx.doc.clone();
         let snap = ctx.push_snapshot.clone();
         add(
             "edit-group",

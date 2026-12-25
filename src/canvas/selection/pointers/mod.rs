@@ -34,7 +34,7 @@ pub(super) fn world_per_px(props: &CanvasInputs) -> f64 {
 fn handle_element_selection(world: Point, st: &mut CanvasState, props: &CanvasInputs) -> bool {
     let Some(id) = props
         .scene
-        .with(|scene| scene.hit_test_topmost(world, HIT_MARGIN))
+        .with(|scene| scene.hit_test_topmost_unlocked(world, HIT_MARGIN))
     else {
         return false;
     };
@@ -135,7 +135,8 @@ pub fn select_pointer_down(
     };
 
     let mut single_path = false;
-    if ids.len() == 1 {
+    let has_locked = selected_els.iter().any(|el| el.data().locked);
+    if ids.len() == 1 && !has_locked {
         if let Some(el) = selected_els.first() {
             if hit_test::handle_chart_value_hit(world, st, props, el)
                 || hit_test::handle_path_point_hit(world, st, props, el)
@@ -148,6 +149,7 @@ pub fn select_pointer_down(
     }
 
     if !ids.is_empty()
+        && !has_locked
         && !single_path
         && hit_test::handle_selection_handles(world, st, props, &ids, &selected_els)
     {

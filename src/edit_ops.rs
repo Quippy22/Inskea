@@ -177,6 +177,81 @@ pub fn eyedrop_style_at(
     Some("Sampled style")
 }
 
+/// Toggle lock state on the selected elements (or unlock a hovered locked element
+/// when nothing is selected). Locking clears the newly locked elements from
+/// selection so they immediately stay out of the way.
+pub fn toggle_lock_selection(
+    scene: RwSignal<Scene>,
+    selected_ids: RwSignal<Vec<ElementId>>,
+    cursor_world: Point,
+    push_snapshot: &Rc<dyn Fn()>,
+) -> Option<&'static str> {
+    let ids = selected_ids.get_untracked();
+    if ids.is_empty() {
+        let hovered_locked = scene.with_untracked(|s| {
+            let id = s.hit_test_topmost(cursor_world, crate::model::interaction::CLICK_MARGIN)?;
+            let is_locked = s
+                .with_element(id, |el, _| el.data().locked)
+                .unwrap_or(false);
+            is_locked.then_some(id)
+        });
+        let id = hovered_locked?;
+        mutate_scene(scene, push_snapshot, |s| {
+            if let Some(mut el) = s.element_by_id_mut(id) {
+                el.data_mut().locked = false;
+            }
+        });
+        selected_ids.set(vec![id]);
+        return Some("Unlocked element");
+    }
+
+    let any_unlocked = scene.with_untracked(|s| {
+        ids.iter().any(|&id| {
+            s.with_element(id, |el, _| !el.data().locked)
+                .unwrap_or(false)
+        })
+    });
+    let target_locked = any_unlocked;
+    mutate_scene(scene, push_snapshot, |s| {
+        for &id in &ids {
+            if let Some(mut el) = s.element_by_id_mut(id) {
+                el.data_mut().locked = target_locked;
+            }
+        }
+    });
+    if target_locked {
+        selected_ids.set(Vec::new());
+        Some("Locked elements")
+    } else {
+        Some("Unlocked elements")
+    }
+}
+
+/// Unlock every locked element in the scene. Returns the count unlocked.
+pub fn unlock_all(scene: RwSignal<Scene>, push_snapshot: &Rc<dyn Fn()>) -> usize {
+    let locked_ids: Vec<ElementId> = scene.with_untracked(|s| {
+        let mut out = Vec::new();
+        s.for_each_element(|el| {
+            if el.data().locked {
+                out.push(el.id());
+            }
+        });
+        out
+    });
+    if locked_ids.is_empty() {
+        return 0;
+    }
+    let count = locked_ids.len();
+    mutate_scene(scene, push_snapshot, |s| {
+        for id in locked_ids {
+            if let Some(mut el) = s.element_by_id_mut(id) {
+                el.data_mut().locked = false;
+            }
+        }
+    });
+    count
+}
+
 /// Copied elements plus the group structure they carried.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Clipboard {
@@ -764,6 +839,61 @@ mod tests {
         assert_eq!(updated.data().style.stroke_width, 5.0);
         assert_eq!(updated.data().style.stroke_style, StrokeStyle::Dashed);
         assert!((updated.data().style.opacity - 0.65).abs() < 1e-9);
+
+        runtime.dispose();
+    }
+
+    #[test]
+    fn locking_skips_unlocked_hit_testing_and_marquee_until_unlocked() {
+        let runtime = leptos::create_runtime();
+        let mut s = Scene::new();
+        let mut r1 = ElementData::new(0);
+        r1.world_point = Point::new(0.0, 0.0);
+        r1.width = 100.0;
+        r1.height = 100.0;
+        r1.style.fill_color = Some(Color::new("#222222"));
+        let id1 = s.add_element(Element::Rectangle(Rectangle { data: r1 }));
+
+        let mut r2 = ElementData::new(0);
+        r2.world_point = Point::new(10.0, 10.0);
+        r2.width = 80.0;
+        r2.height = 80.0;
+        r2.style.fill_color = Some(Color::new("#333333"));
+        let id2 = s.add_element(Element::Rectangle(Rectangle { data: r2 }));
+
+        let scene = leptos::create_rw_signal(s);
+        let selected_ids = leptos::create_rw_signal(vec![id2]);
+        let snap: Rc<dyn Fn()> = Rc::new(|| {});
+
+        assert_eq!(
+            toggle_lock_selection(scene, selected_ids, Point::new(50.0, 50.0), &snap),
+            Some("Locked elements")
+        );
+        assert!(selected_ids.get_untracked().is_empty());
+
+        // Unlocked hit-test skips locked topmost element id2 and hits id1 underneath.
+        assert_eq!(
+            scene.with_untracked(|sc| sc.hit_test_topmost_unlocked(Point::new(50.0, 50.0), 4.0)),
+            Some(id1)
+        );
+        // Unfiltered hit-test (for right-click unlock) still finds id2.
+        assert_eq!(
+            scene.with_untracked(|sc| sc.hit_test_topmost(Point::new(50.0, 50.0), 4.0)),
+            Some(id2)
+        );
+        // Marquee containment skips locked id2.
+        assert_eq!(
+            scene.with_untracked(
+                |sc| sc.elements_contained_in(Rect::new(-10.0, -10.0, 200.0, 200.0))
+            ),
+            vec![id1]
+        );
+
+        assert_eq!(unlock_all(scene, &snap), 1);
+        assert_eq!(
+            scene.with_untracked(|sc| sc.hit_test_topmost_unlocked(Point::new(50.0, 50.0), 4.0)),
+            Some(id2)
+        );
 
         runtime.dispose();
     }

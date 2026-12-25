@@ -363,6 +363,7 @@ mod tests {
                 opacity: 1.0,
             },
             embedded_text: None,
+            locked: false,
         }
     }
 
@@ -552,6 +553,7 @@ mod tests {
                 opacity: 1.0,
             },
             embedded_text: None,
+            locked: false,
         };
         let orig = ElementData {
             id: 1,
@@ -570,6 +572,7 @@ mod tests {
                 opacity: 1.0,
             },
             embedded_text: None,
+            locked: false,
         };
         resize_scale_element(
             &mut data,
@@ -606,6 +609,7 @@ mod tests {
                 opacity: 1.0,
             },
             embedded_text: None,
+            locked: false,
         };
         let orig = ElementData {
             id: 1,
@@ -624,6 +628,7 @@ mod tests {
                 opacity: 1.0,
             },
             embedded_text: None,
+            locked: false,
         };
         resize_scale_element(
             &mut data,

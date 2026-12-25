@@ -104,7 +104,7 @@ pub(crate) fn handle_text_double_click(
     }
 
     let Some(element) = props.scene.with(|scene| {
-        let id = scene.hit_test_topmost(world, CLICK_MARGIN)?;
+        let id = scene.hit_test_topmost_unlocked(world, CLICK_MARGIN)?;
         scene.element_by_id(id)
     }) else {
         return false;
@@ -125,7 +125,7 @@ pub(super) fn handle_group_member_double_click(
     }
     let Some(id) = props
         .scene
-        .with(|scene| scene.hit_test_topmost(world, HIT_MARGIN))
+        .with(|scene| scene.hit_test_topmost_unlocked(world, HIT_MARGIN))
     else {
         return false;
     };

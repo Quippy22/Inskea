@@ -649,15 +649,52 @@ pub fn SelectionContextMenu(
             None => (None, None),
         };
         let frames_for_menu = frames.clone();
+        let any_locked = context.selected_ids.with(|ids| {
+            context.scene.with(|s| {
+                ids.iter().any(|&id| {
+                    s.with_element(id, |el, _| el.data().locked)
+                        .unwrap_or(false)
+                })
+            })
+        });
+        let toggle_lock = {
+            let scene = context.scene;
+            let selected_ids = context.selected_ids;
+            let cursor_world = context.cursor_world;
+            let push_snapshot = context.push_snapshot.clone();
+            let notifications = context.notifications;
+            move |_| {
+                close();
+                if let Some(msg) = crate::edit_ops::toggle_lock_selection(
+                    scene,
+                    selected_ids,
+                    cursor_world.get_untracked(),
+                    &push_snapshot,
+                ) {
+                    notify::info(notifications, msg);
+                }
+            }
+        };
 
         view! {
             <ContextMenuOverlay
                 x=x
                 y=y
                 est_width=184.0
-                est_height=84.0
+                est_height=116.0
                 on_close=Callback::new(move |_| close())
             >
+                <button class=styles::MENU_ITEM on:click=toggle_lock role="menuitem">
+                    <span>{if any_locked { "Unlock" } else { "Lock" }}</span>
+                    <span class="text-subtle">
+                        {if any_locked {
+                            icon::unlock_small().into_view()
+                        } else {
+                            icon::lock_small().into_view()
+                        }}
+                    </span>
+                </button>
+                <div class="h-px bg-border my-1"></div>
                 {match (selected_chart_id, chart_editing_id) {
                     (Some(cid), Some(edit_sig)) => view! {
                         <button

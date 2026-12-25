@@ -13,8 +13,9 @@ use crate::model::Scene;
 /// added adjustable connector routes; version 10 added hand-shaped elbow
 /// bends; version 11 added text labels attached to elements; version 12 added
 /// document-local catalogue snippets; version 13 added rotated elbow
-/// orientation; version 14 added connector label positioning along the route.
-pub const FORMAT_VERSION: u32 = 14;
+/// orientation; version 14 added connector label positioning along the route;
+/// version 15 added element locking.
+pub const FORMAT_VERSION: u32 = 15;
 
 /// Oldest format this build still reads.
 const MIN_FORMAT_VERSION: u32 = 6;
@@ -770,6 +771,28 @@ mod tests {
             panic!("expected connector");
         };
         assert!((connector.label_position - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn round_trip_locked_flag_and_v14_fallback() {
+        let mut scene = Scene::new();
+        let mut rd = ElementData::new(0);
+        rd.locked = true;
+        scene.add_element(Element::Rectangle(Rectangle { data: rd }));
+
+        let loaded = load_from_str(&save_to_string(&scene).unwrap()).unwrap();
+        assert!(loaded.elements()[0].data().locked);
+
+        // v14 files predate `locked` and must default to false.
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&save_to_string(&scene).unwrap()).unwrap();
+        raw["format_version"] = serde_json::json!(14);
+        raw["scene"]["elements"][0]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("locked");
+        let loaded = load_from_str(&serde_json::to_string(&raw).unwrap()).unwrap();
+        assert!(!loaded.elements()[0].data().locked);
     }
 
     #[test]

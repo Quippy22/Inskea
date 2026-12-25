@@ -150,6 +150,8 @@ struct ElementDataRef<'a> {
     rotation: f64,
     style: &'a ElementStyle,
     embedded_text: &'a Option<Box<EmbeddedText>>,
+    #[serde(skip_serializing_if = "crate::model::elements::is_false")]
+    locked: bool,
 }
 
 impl<'a> ElementDataRef<'a> {
@@ -162,6 +164,7 @@ impl<'a> ElementDataRef<'a> {
             rotation: data.rotation,
             style: &data.style,
             embedded_text: &data.embedded_text,
+            locked: data.locked,
         }
     }
 }

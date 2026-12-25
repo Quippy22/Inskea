@@ -20,6 +20,18 @@ pub fn edit_section(
     let push_dup = push_snapshot.clone();
     let push_paste = push_snapshot.clone();
     let push_paste_style = push_snapshot.clone();
+    let push_lock = push_snapshot;
+    let is_locked = Signal::derive(move || {
+        selected_ids.with(|ids| {
+            scene.with(|s| {
+                !ids.is_empty()
+                    && ids.iter().all(|&id| {
+                        s.with_element(id, |el, _| el.data().locked)
+                            .unwrap_or(false)
+                    })
+            })
+        })
+    });
     view! {
         <div class="shrink-0" class:hidden=move || canvas_mode.get() != CanvasMode::Select>
             <div class=styles::SETTINGS_LABEL class:mb-1=move || true>
@@ -100,6 +112,34 @@ pub fn edit_section(
                     title="Paste style (Alt+V)"
                 >
                     {icon::paintbrush()}
+                </button>
+                <button
+                    class=move || {
+                        if is_locked.get() {
+                            styles::BTN_ICON_ACTIVE
+                        } else {
+                            styles::BTN_LAYER
+                        }
+                    }
+                    on:click=move |_| {
+                        if let Some(msg) = edit_ops::toggle_lock_selection(
+                            scene,
+                            selected_ids,
+                            cursor_world.get_untracked(),
+                            &push_lock,
+                        ) {
+                            crate::ui::notify::info(notifications, msg);
+                        }
+                    }
+                    title="Lock / unlock selection (Ctrl+L)"
+                >
+                    {move || {
+                        if is_locked.get() {
+                            icon::lock_small().into_view()
+                        } else {
+                            icon::unlock_small().into_view()
+                        }
+                    }}
                 </button>
             </div>
         </div>
