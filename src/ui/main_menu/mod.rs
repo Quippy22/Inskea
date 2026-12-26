@@ -72,7 +72,10 @@ pub fn MainMenuButton(context: MainMenuContext) -> impl IntoView {
 }
 
 #[component]
-pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
+pub fn MainMenu(
+    context: MainMenuContext,
+    updater: crate::ui::settings::UpdateController,
+) -> impl IntoView {
     if !tauri_bridge::is_tauri() {
         return view! {}.into_view();
     }
@@ -114,12 +117,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
         });
     }
 
-    let startup_signal = crate::ui::settings::bind_setting(
-        context.settings,
-        |s| s.open_home_on_start,
-        |s, v| s.open_home_on_start = v,
-    );
-
+    let updater_stored = store_value(updater);
     let filtered_cards = create_memo(move |_| {
         let q = search_query.get();
         let only_pinned = pinned_only.get();
@@ -233,7 +231,7 @@ pub fn MainMenu(context: MainMenuContext) -> impl IntoView {
                             "Open"
                         </button>
 
-                        <SettingsPopover ctx=ctx_stored startup_signal=startup_signal />
+                        <SettingsPopover ctx=ctx_stored updater=updater_stored.get_value() />
 
                         <button
                             type="button"

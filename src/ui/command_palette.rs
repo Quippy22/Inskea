@@ -30,6 +30,7 @@ pub struct CommandPaletteContext {
     pub canvas_mode: RwSignal<CanvasMode>,
     pub selected_tool: RwSignal<Tool>,
     pub settings: RwSignal<CanvasSettings>,
+    pub browser_settings_open: RwSignal<bool>,
     pub theme_open: RwSignal<bool>,
     pub shortcuts_open: RwSignal<bool>,
     pub whats_new_open: RwSignal<bool>,
@@ -672,6 +673,25 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
                     };
                 });
                 notify::info(notifications, next_label);
+            }),
+        );
+    }
+    {
+        let main_menu = ctx.main_menu.clone();
+        let browser_settings_open = ctx.browser_settings_open;
+        add(
+            "settings-open",
+            "Settings",
+            "Open Settings".to_string(),
+            "preferences config options grid theme",
+            None,
+            Rc::new(move || {
+                if tauri_bridge::is_tauri() {
+                    main_menu.open.set(true);
+                    main_menu.settings_open.set(true);
+                } else {
+                    browser_settings_open.set(true);
+                }
             }),
         );
     }

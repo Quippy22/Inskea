@@ -22,7 +22,8 @@ use crate::ui::{
     CommandPaletteContext, DeleteUndoBanner, DraggedPanel, FrameReaderOverlay, FramesContext,
     FramesContextMenu, MainMenu, MainMenuButton, MainMenuContext, OpeningScreen, PanelDrag,
     PanelSnapHighlight, PanelZone, SaveSnippetDialog, SelectionContextMenu, SettingsPanel,
-    ShortcutsModal, ThemePicker, ToolBar, UnsavedChangesDialog, WelcomeOverlay, WhatsNewModal,
+    ShortcutsModal, ThemePicker, ToolBar, UnsavedChangesDialog, UpdateController, WelcomeOverlay,
+    WhatsNewModal,
 };
 use leptos::*;
 
@@ -39,6 +40,7 @@ pub fn App() -> impl IntoView {
     let selected_ids = create_rw_signal(Vec::<ElementId>::new());
     let shortcuts_open = create_rw_signal(false);
     let command_palette_open = create_rw_signal(false);
+    let browser_settings_open = create_rw_signal(false);
     let theme_open = create_rw_signal(false);
     let whats_new_open = create_rw_signal(false);
     let main_menu_open = create_rw_signal(false);
@@ -275,6 +277,8 @@ pub fn App() -> impl IntoView {
 
     let snippet_open = catalogue.pending;
     let read_mode_index = frames.read_mode_index;
+    let updater = UpdateController::new(notifications, request_action.clone());
+
     let modal_open = Signal::derive(move || {
         pending_action.with(Option::is_some)
             || theme_open.get()
@@ -282,6 +286,7 @@ pub fn App() -> impl IntoView {
             || read_mode_index.get().is_some()
             || whats_new_open.get()
             || main_menu_open.get()
+            || browser_settings_open.get()
             || command_palette_open.get()
     });
 
@@ -339,6 +344,9 @@ pub fn App() -> impl IntoView {
             } else if main_menu_settings_open.get_untracked() {
                 ev.prevent_default();
                 main_menu_settings_open.set(false);
+            } else if browser_settings_open.get_untracked() {
+                ev.prevent_default();
+                browser_settings_open.set(false);
             } else if main_menu_open.get_untracked() {
                 ev.prevent_default();
                 main_menu_escape.close_menu();
@@ -522,13 +530,16 @@ pub fn App() -> impl IntoView {
             <MainMenuButton context=main_menu.clone() />
             <SettingsPanel
                 settings=settings
+                browser_settings_open=browser_settings_open
                 theme_open=theme_open
+                shortcuts_open=shortcuts_open
+                whats_new_open=whats_new_open
                 catalogue=catalogue.clone()
                 frames=frames.clone()
-                request_action=request_action
+                updater=updater.clone()
             />
             <FrameReaderOverlay context=frames.clone() />
-            <MainMenu context=main_menu.clone() />
+            <MainMenu context=main_menu.clone() updater=updater />
             <CommandPalette context=CommandPaletteContext {
                 open: command_palette_open,
                 doc: doc.clone(),
@@ -539,6 +550,7 @@ pub fn App() -> impl IntoView {
                 canvas_mode,
                 selected_tool,
                 settings,
+                browser_settings_open,
                 theme_open,
                 shortcuts_open,
                 whats_new_open,

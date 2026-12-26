@@ -39,7 +39,7 @@ pub use panel_zone::{
     grip_line_horizontal, grip_line_vertical, shapes_container_class, DraggedPanel, PanelDrag,
     PanelSnapHighlight, PanelZone,
 };
-pub use settings::SettingsPanel;
+pub use settings::{SettingsPanel, UpdateController};
 pub use shortcuts_modal::ShortcutsModal;
 pub use status::CanvasStatus;
 pub use theme_picker::ThemePicker;

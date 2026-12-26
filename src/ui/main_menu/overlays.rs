@@ -1,19 +1,19 @@
 //! Main Menu popover, context menu, and confirmation dialog overlays.
 
 use super::context::MainMenuContext;
-use crate::tauri_bridge;
-use crate::ui::components::{ContextMenuOverlay, SegmentedControl};
+use crate::ui::components::ContextMenuOverlay;
+use crate::ui::settings::{SettingsModal, UpdateController};
 use crate::ui::{icon, styles};
 use leptos::*;
-use wasm_bindgen_futures::spawn_local;
 
 #[component]
 pub(super) fn SettingsPopover(
     ctx: StoredValue<MainMenuContext>,
-    startup_signal: RwSignal<bool>,
+    updater: UpdateController,
 ) -> impl IntoView {
     let settings_open = ctx.with_value(|c| c.settings_open);
-    let startup_opts = &[(true, "Menu"), (false, "Blank")];
+    let updater_badge = store_value(updater.clone());
+    let menu_ctx = ctx.get_value();
 
     view! {
         <div class="relative">
@@ -27,107 +27,27 @@ pub(super) fn SettingsPopover(
                     }
                 }
                 on:click=move |_| settings_open.update(|v| *v = !*v)
-                title="Directory & App Settings"
+                title="Settings"
             >
                 {icon::gear()}
             </button>
-
-            <Show when=move || settings_open.get()>
-                <div
-                    class="fixed inset-0 z-10"
-                    on:click=move |_| settings_open.set(false)
-                ></div>
-                <div class="absolute right-0 top-full mt-2 z-20 w-72 rounded-lg bg-panel/95 backdrop-blur-md border border-border shadow-xl p-4 space-y-3 animate-dropdown-in">
-                    <div class="space-y-1.5">
-                        <div class="flex items-center justify-between">
-                            <span class=styles::SETTINGS_LABEL>"Save directory"</span>
-                            {move || {
-                                ctx.with_value(|c| c.save_dir.get().is_some()).then(|| view! {
-                                    <button
-                                        type="button"
-                                        class="text-[11px] text-subtle hover:text-accent transition-colors"
-                                        on:click=move |_| ctx.with_value(|c| c.reset_save_dir())
-                                    >
-                                        "Reset"
-                                    </button>
-                                })
-                            }}
-                        </div>
-                        <div
-                            class="rounded-md border border-border bg-bg/70 px-2.5 py-1.5 font-mono text-[11px] text-fg truncate"
-                            title=move || ctx.with_value(|c| c.effective_dir.get())
-                        >
-                            {move || {
-                                let d = ctx.with_value(|c| c.effective_dir.get());
-                                if d.is_empty() { "Default".to_string() } else { d }
-                            }}
-                        </div>
-                        <div class="flex gap-1.5">
-                            <button
-                                type="button"
-                                class="flex-1 h-7 rounded-md border border-border text-xs text-fg hover:bg-surface/60 transition-colors"
-                                on:click=move |_| ctx.with_value(|c| c.change_save_dir())
-                            >
-                                "Change…"
-                            </button>
-                            <button
-                                type="button"
-                                class="flex-1 h-7 rounded-md border border-border text-xs text-fg hover:bg-surface/60 transition-colors"
-                                on:click=move |_| {
-                                    let dir = ctx.with_value(|c| c.save_dir.get_untracked());
-                                    spawn_local(async move {
-                                        let _ = tauri_bridge::open_directory(dir.as_deref()).await;
-                                    });
-                                }
-                            >
-                                "Open Folder"
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="h-px bg-border/70"></div>
-
-                    <div class="flex items-center justify-between">
-                        <span class=styles::SETTINGS_LABEL>"On launch"</span>
-                        <SegmentedControl options=startup_opts active=startup_signal />
-                    </div>
-
-                    <div class="h-px bg-border/70"></div>
-
-                    <div class="flex gap-1.5">
-                        <button
-                            type="button"
-                            class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
-                            on:click=move |_| {
-                                settings_open.set(false);
-                                ctx.with_value(|c| c.theme_open.set(true));
-                            }
-                        >
-                            "Theme"
-                        </button>
-                        <button
-                            type="button"
-                            class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
-                            on:click=move |_| {
-                                settings_open.set(false);
-                                ctx.with_value(|c| c.shortcuts_open.set(true));
-                            }
-                        >
-                            "Shortcuts"
-                        </button>
-                        <button
-                            type="button"
-                            class="flex-1 h-7 rounded-md border border-border text-[11px] text-subtle hover:text-fg hover:bg-surface/60 transition-colors"
-                            on:click=move |_| {
-                                settings_open.set(false);
-                                ctx.with_value(|c| c.whats_new_open.set(true));
-                            }
-                        >
-                            "What's New"
-                        </button>
-                    </div>
-                </div>
+            <Show when=move || updater_badge.with_value(UpdateController::has_pending_update)>
+                <span
+                    class="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent"
+                    title="Update available"
+                ></span>
             </Show>
+
+            <SettingsModal
+                open=settings_open
+                settings=menu_ctx.settings
+                updater=updater
+                theme_open=menu_ctx.theme_open
+                shortcuts_open=menu_ctx.shortcuts_open
+                whats_new_open=menu_ctx.whats_new_open
+                notifications=menu_ctx.doc.notifications
+                main_menu=menu_ctx
+            />
         </div>
     }
 }
