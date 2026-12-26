@@ -1,14 +1,20 @@
+use crate::canvas::settings::CanvasSettings;
 use crate::canvas::Viewport;
 use crate::model::{Point, Scene};
+use crate::ui::minimap::Minimap;
 use crate::ui::styles;
 use crate::util::window_size;
 use leptos::ev;
 use leptos::*;
 
-/// Bottom-right canvas HUD: counts for the whole document, plus a jump-to
-/// action while the viewport is empty.
+/// Bottom-right canvas HUD: interactive minimap, counts for the whole document,
+/// plus a jump-to action while the viewport is empty.
 #[component]
-pub fn CanvasStatus(scene: RwSignal<Scene>, viewport: RwSignal<Viewport>) -> impl IntoView {
+pub fn CanvasStatus(
+    scene: RwSignal<Scene>,
+    viewport: RwSignal<Viewport>,
+    settings: RwSignal<CanvasSettings>,
+) -> impl IntoView {
     let screen_size = create_rw_signal(window_size());
     let resize_handle = window_event_listener(ev::resize, move |_| screen_size.set(window_size()));
     on_cleanup(move || resize_handle.remove());
@@ -38,6 +44,7 @@ pub fn CanvasStatus(scene: RwSignal<Scene>, viewport: RwSignal<Viewport>) -> imp
 
     view! {
         <div class=styles::CONTAINER_HUD>
+            <Minimap scene=scene viewport=viewport settings=settings screen_size=screen_size />
             {move || {
                 nothing_in_view
                     .get()

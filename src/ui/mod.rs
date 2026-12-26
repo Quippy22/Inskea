@@ -12,6 +12,7 @@ pub(crate) mod frames;
 pub(crate) mod icon;
 pub(crate) mod image_import;
 pub(crate) mod main_menu;
+mod minimap;
 pub(crate) mod notify;
 pub mod panel_zone;
 pub(crate) mod settings;

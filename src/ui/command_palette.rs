@@ -649,6 +649,32 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
         let settings = ctx.settings;
         let notifications = ctx.doc.notifications;
         add(
+            "view-toggle-minimap",
+            "View",
+            "Toggle minimap".to_string(),
+            "overview radar navigator corner",
+            None,
+            Rc::new(move || {
+                let mut enabled = false;
+                settings.update(|s| {
+                    s.show_minimap = !s.show_minimap;
+                    enabled = s.show_minimap;
+                });
+                notify::info(
+                    notifications,
+                    if enabled {
+                        "Minimap enabled"
+                    } else {
+                        "Minimap hidden"
+                    },
+                );
+            }),
+        );
+    }
+    {
+        let settings = ctx.settings;
+        let notifications = ctx.doc.notifications;
+        add(
             "view-cycle-grid",
             "View",
             "Cycle grid style (Dot / Line / Off)".to_string(),

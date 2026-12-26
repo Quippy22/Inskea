@@ -237,6 +237,8 @@ struct PersistentSettings {
     #[serde(default)]
     open_home_on_start: Option<bool>,
     #[serde(default)]
+    show_minimap: Option<bool>,
+    #[serde(default)]
     save_dir: Option<String>,
     /// Pre-theme settings stored a two-value canvas background. Read it only
     /// so old files keep their look after the upgrade.
@@ -263,6 +265,7 @@ pub fn settings_to_toml(settings: &CanvasSettings, save_dir: Option<&str>) -> St
         toolbar_zone: Some(settings.toolbar_zone),
         auto_return_to_pan: Some(settings.auto_return_to_pan),
         open_home_on_start: Some(settings.open_home_on_start),
+        show_minimap: Some(settings.show_minimap),
         save_dir: save_dir
             .map(|d| d.trim().to_string())
             .filter(|d| !d.is_empty()),
@@ -298,6 +301,7 @@ pub fn settings_from_toml(content: &str) -> Option<(CanvasSettings, Option<Strin
         toolbar_zone: s.toolbar_zone.unwrap_or(PanelZone::Top),
         auto_return_to_pan: s.auto_return_to_pan.unwrap_or(false),
         open_home_on_start: s.open_home_on_start.unwrap_or(true),
+        show_minimap: s.show_minimap.unwrap_or(true),
     };
     let save_dir = s.save_dir.filter(|d| !d.trim().is_empty());
     Some((canvas, save_dir))
@@ -358,6 +362,7 @@ pub fn SettingsModal(
         |s| s.open_home_on_start,
         |s, v| s.open_home_on_start = v,
     );
+    let show_minimap = bind_setting(settings, |s| s.show_minimap, |s, v| s.show_minimap = v);
 
     let center_opts = &[
         (CenterStyle::Crosshair, "Crosshair"),
@@ -501,6 +506,16 @@ pub fn SettingsModal(
                                     increment=5.0
                                     label="Grid spacing (px)"
                                 />
+                            </div>
+
+                            <div class="flex items-center justify-between gap-3 rounded-lg border border-border/60 bg-surface/25 px-3.5 py-2.5">
+                                <div>
+                                    <div class="text-xs font-medium text-fg">"Minimap"</div>
+                                    <div class="text-[11px] text-subtle">
+                                        "Show board overview radar in the bottom-right corner"
+                                    </div>
+                                </div>
+                                <SegmentedControl options=toggle_opts active=show_minimap />
                             </div>
 
                             <div class="flex items-center justify-between gap-3 rounded-lg border border-border/60 bg-surface/25 px-3.5 py-2.5">
@@ -921,6 +936,7 @@ mod tests {
             toolbar_zone: PanelZone::Top,
             auto_return_to_pan: true,
             open_home_on_start: false,
+            show_minimap: false,
         };
 
         let content = settings_to_toml(&settings, Some("/tmp/my-boards"));
@@ -952,6 +968,7 @@ canvas_bg = "Dark"
         assert_eq!(parsed.toolbar_zone, PanelZone::Top);
         assert!(!parsed.auto_return_to_pan);
         assert!(parsed.open_home_on_start);
+        assert!(parsed.show_minimap);
         assert!(save_dir.is_none());
         assert_eq!(settings_from_toml(&light).unwrap().0.theme, Theme::Paper);
     }

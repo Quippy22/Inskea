@@ -234,6 +234,7 @@ pub struct CanvasSettings {
     pub toolbar_zone: PanelZone,
     pub auto_return_to_pan: bool,
     pub open_home_on_start: bool,
+    pub show_minimap: bool,
 }
 
 impl Default for CanvasSettings {
@@ -249,6 +250,7 @@ impl Default for CanvasSettings {
             toolbar_zone: PanelZone::Top,
             auto_return_to_pan: false,
             open_home_on_start: true,
+            show_minimap: true,
         }
     }
 }

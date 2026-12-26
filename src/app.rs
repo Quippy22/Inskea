@@ -526,7 +526,7 @@ pub fn App() -> impl IntoView {
                 active_drag=active_drag
                 on_drop_snap=on_panel_zone_changed
             />
-            <CanvasStatus scene=scene viewport=viewport />
+            <CanvasStatus scene=scene viewport=viewport settings=settings />
             <MainMenuButton context=main_menu.clone() />
             <SettingsPanel
                 settings=settings
