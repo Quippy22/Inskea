@@ -252,6 +252,133 @@ pub fn unlock_all(scene: RwSignal<Scene>, push_snapshot: &Rc<dyn Fn()>) -> usize
     count
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipAxis {
+    Horizontal,
+    Vertical,
+}
+
+fn mirror_point(point: &mut Point, center: Point, axis: FlipAxis) {
+    match axis {
+        FlipAxis::Horizontal => point.x = 2.0 * center.x - point.x,
+        FlipAxis::Vertical => point.y = 2.0 * center.y - point.y,
+    }
+}
+
+fn mirror_connection_index(point: u8, axis: FlipAxis) -> u8 {
+    if point >= 9 {
+        return point;
+    }
+    let row = point / 3;
+    let col = point % 3;
+    match axis {
+        FlipAxis::Horizontal => row * 3 + (2 - col),
+        FlipAxis::Vertical => (2 - row) * 3 + col,
+    }
+}
+
+fn flip_element(
+    element: &mut Element,
+    center: Point,
+    axis: FlipAxis,
+    selected_set: &std::collections::HashSet<ElementId>,
+) {
+    match element {
+        Element::Line(line) => {
+            for p in line.points.iter_mut() {
+                mirror_point(p, center, axis);
+            }
+            mirror_point(&mut line.data.world_point, center, axis);
+        }
+        Element::Freehand(fh) => {
+            for p in fh.points.iter_mut() {
+                mirror_point(p, center, axis);
+            }
+            mirror_point(&mut fh.data.world_point, center, axis);
+        }
+        Element::Connector(conn) => {
+            for p in conn.points.iter_mut() {
+                mirror_point(p, center, axis);
+            }
+            mirror_point(&mut conn.data.world_point, center, axis);
+            if let Some(bend) = conn.curve_bend.as_mut() {
+                *bend = -*bend;
+            }
+            conn.elbow_angle = -conn.elbow_angle;
+            for binding in [&mut conn.start_binding, &mut conn.end_binding] {
+                if let Some(end) = binding {
+                    if selected_set.contains(&end.element) {
+                        end.point = mirror_connection_index(end.point, axis);
+                    } else {
+                        *binding = None;
+                    }
+                }
+            }
+        }
+        _ => {
+            let data = element.data_mut();
+            match axis {
+                FlipAxis::Horizontal => {
+                    data.world_point.x = 2.0 * center.x - (data.world_point.x + data.width);
+                }
+                FlipAxis::Vertical => {
+                    data.world_point.y = 2.0 * center.y - (data.world_point.y + data.height);
+                }
+            }
+            if data.rotation != 0.0 {
+                data.rotation = -data.rotation;
+            }
+        }
+    }
+}
+
+/// Mirror the unlocked selected elements horizontally or vertically around
+/// their combined bounding-box center.
+pub fn flip_selection(
+    scene: RwSignal<Scene>,
+    selected_ids: RwSignal<Vec<ElementId>>,
+    axis: FlipAxis,
+    push_snapshot: &Rc<dyn Fn()>,
+) -> bool {
+    let ids: Vec<ElementId> = selected_ids.with_untracked(|sel| {
+        scene.with_untracked(|s| {
+            sel.iter()
+                .copied()
+                .filter(|&id| {
+                    s.with_element(id, |el, _| !el.data().locked)
+                        .unwrap_or(false)
+                })
+                .collect()
+        })
+    });
+    if ids.is_empty() {
+        return false;
+    }
+
+    let Some(bounds) = scene.with_untracked(|s| {
+        let els = s.elements_for_ids(&ids);
+        els.iter()
+            .map(Bounds::bounds)
+            .reduce(|acc, r| acc.union(&r))
+    }) else {
+        return false;
+    };
+    let center = bounds.center();
+    let selected_set: std::collections::HashSet<ElementId> = ids.iter().copied().collect();
+
+    mutate_scene(scene, push_snapshot, |s| {
+        for &id in &ids {
+            if let Some(mut el) = s.element_by_id_mut(id) {
+                flip_element(&mut el, center, axis, &selected_set);
+            }
+        }
+        for &id in &ids {
+            s.refresh_connectors_for(id);
+        }
+        true
+    })
+}
+
 /// Copied elements plus the group structure they carried.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Clipboard {
@@ -894,6 +1021,68 @@ mod tests {
             scene.with_untracked(|sc| sc.hit_test_topmost_unlocked(Point::new(50.0, 50.0), 4.0)),
             Some(id2)
         );
+
+        runtime.dispose();
+    }
+
+    #[test]
+    fn flip_selection_mirrors_boxes_rotations_and_lines() {
+        use crate::model::{Line, LineStyle};
+
+        let runtime = leptos::create_runtime();
+        let mut s = Scene::new();
+        let mut r1 = ElementData::new(0);
+        r1.world_point = Point::new(0.0, 0.0);
+        r1.width = 40.0;
+        r1.height = 20.0;
+        r1.rotation = 0.5;
+        let id1 = s.add_element(Element::Rectangle(Rectangle { data: r1 }));
+
+        let mut r2 = ElementData::new(0);
+        r2.world_point = Point::new(160.0, 80.0);
+        r2.width = 40.0;
+        r2.height = 20.0;
+        let id2 = s.add_element(Element::Rectangle(Rectangle { data: r2 }));
+
+        let id3 = s.add_element(Element::Line(Line {
+            data: ElementData::new(0),
+            points: vec![Point::new(0.0, 0.0), Point::new(100.0, 50.0)].into_boxed_slice(),
+            line_style: LineStyle::default(),
+        }));
+
+        let scene = leptos::create_rw_signal(s);
+        let selected_ids = leptos::create_rw_signal(vec![id1, id2, id3]);
+        let snap: Rc<dyn Fn()> = Rc::new(|| {});
+
+        // Combined bounds: x in 0..200 (cx = 100), y in 0..100 (cy = 50).
+        assert!(flip_selection(
+            scene,
+            selected_ids,
+            FlipAxis::Horizontal,
+            &snap
+        ));
+        let e1 = scene.with_untracked(|sc| sc.element_by_id(id1).unwrap());
+        let e2 = scene.with_untracked(|sc| sc.element_by_id(id2).unwrap());
+        assert!((e1.data().world_point.x - 160.0).abs() < 1e-9);
+        assert!((e1.data().rotation + 0.5).abs() < 1e-9);
+        assert!((e2.data().world_point.x - 0.0).abs() < 1e-9);
+
+        let Element::Line(line) = scene.with_untracked(|sc| sc.element_by_id(id3).unwrap()) else {
+            panic!("expected line");
+        };
+        assert!((line.points[0].x - 200.0).abs() < 1e-9);
+        assert!((line.points[1].x - 100.0).abs() < 1e-9);
+
+        // Flip vertically: e1 (y=0..20) moves to y=80..100, rotation flips back to +0.5.
+        assert!(flip_selection(
+            scene,
+            selected_ids,
+            FlipAxis::Vertical,
+            &snap
+        ));
+        let e1 = scene.with_untracked(|sc| sc.element_by_id(id1).unwrap());
+        assert!((e1.data().world_point.y - 80.0).abs() < 1e-9);
+        assert!((e1.data().rotation - 0.5).abs() < 1e-9);
 
         runtime.dispose();
     }

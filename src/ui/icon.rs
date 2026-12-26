@@ -264,6 +264,18 @@ pub fn unlock_small() -> impl IntoView {
     svg(UNLOCK_SVG, "w-4 h-4")
 }
 
+/// Flip horizontal icon.
+pub fn flip_horizontal() -> impl IntoView {
+    const FLIP_H_SVG: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="m8 7-5 5 5 5V7Z"/><path d="m16 7 5 5-5 5V7Z"/></svg>"#;
+    svg(FLIP_H_SVG, "w-4 h-4")
+}
+
+/// Flip vertical icon.
+pub fn flip_vertical() -> impl IntoView {
+    const FLIP_V_SVG: &str = r#"<svg viewBox="0 0 24 24"><path d="M3 12h18"/><path d="m7 8 5-5 5 5H7Z"/><path d="m7 16 5 5 5-5H7Z"/></svg>"#;
+    svg(FLIP_V_SVG, "w-4 h-4")
+}
+
 #[cfg(test)]
 mod tests {
     use super::inner;

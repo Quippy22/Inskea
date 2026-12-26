@@ -386,6 +386,48 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
             }),
         );
     }
+    {
+        let doc = ctx.doc.clone();
+        let snap = ctx.push_snapshot.clone();
+        add(
+            "edit-flip-h",
+            "Arrange",
+            "Flip horizontal".to_string(),
+            "mirror reflect reverse",
+            Some("Shift+H"),
+            Rc::new(move || {
+                if edit_ops::flip_selection(
+                    doc.scene,
+                    doc.selected_ids,
+                    edit_ops::FlipAxis::Horizontal,
+                    &snap,
+                ) {
+                    notify::info(doc.notifications, "Flipped horizontally");
+                }
+            }),
+        );
+    }
+    {
+        let doc = ctx.doc.clone();
+        let snap = ctx.push_snapshot.clone();
+        add(
+            "edit-flip-v",
+            "Arrange",
+            "Flip vertical".to_string(),
+            "mirror reflect invert",
+            Some("Shift+V"),
+            Rc::new(move || {
+                if edit_ops::flip_selection(
+                    doc.scene,
+                    doc.selected_ids,
+                    edit_ops::FlipAxis::Vertical,
+                    &snap,
+                ) {
+                    notify::info(doc.notifications, "Flipped vertically");
+                }
+            }),
+        );
+    }
     for (id, label, alignment, msg) in [
         ("align-left", "Align left", Alignment::Left, "Aligned left"),
         (

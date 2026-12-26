@@ -18,7 +18,7 @@ pub(crate) const MODE_SHORTCUTS: &[(&str, &str)] = &[
     ("Esc", "Cancel / pan mode"),
     ("Delete", "Delete selection"),
     ("Shift + drag", "Smart guides"),
-    ("Alt + drag", "Snap to grid"),
+    ("Alt + drag", "Quick clone / snap to grid"),
     ("?", "Keyboard shortcuts"),
     ("Ctrl+K", "Command palette"),
 ];
@@ -43,6 +43,7 @@ pub(crate) const EDIT_SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+Shift+G", "Ungroup"),
     ("Ctrl+L", "Lock / unlock selection"),
     ("Ctrl+Shift+L", "Unlock all elements"),
+    ("Shift+H / Shift+V", "Flip horizontal / vertical"),
     ("Ctrl+Alt+←/→/↑/↓", "Align selection"),
     ("Ctrl+Alt+Shift+←/↑", "Distribute selection"),
 ];
@@ -385,6 +386,26 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                 ctx.canvas_mode.set(CanvasMode::Draw);
             }
             (false, "d") => ctx.canvas_mode.set(CanvasMode::Draw),
+            (false, "H") if shift && !alt => {
+                if edit_ops::flip_selection(
+                    ctx.doc.scene,
+                    ctx.doc.selected_ids,
+                    edit_ops::FlipAxis::Horizontal,
+                    &ctx.push_snapshot,
+                ) {
+                    notify::info(ctx.doc.notifications, "Flipped horizontally");
+                }
+            }
+            (false, "V") if shift && !alt => {
+                if edit_ops::flip_selection(
+                    ctx.doc.scene,
+                    ctx.doc.selected_ids,
+                    edit_ops::FlipAxis::Vertical,
+                    &ctx.push_snapshot,
+                ) {
+                    notify::info(ctx.doc.notifications, "Flipped vertically");
+                }
+            }
             (false, "i") | (false, "I") if !alt => {
                 if let Some(msg) = edit_ops::eyedrop_style_at(
                     ctx.doc.scene,

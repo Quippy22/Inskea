@@ -260,7 +260,9 @@ pub(super) fn do_move(world: Point, anchor: Point, st: &mut CanvasState, props: 
                 })
             })
         })
-    } else if st.alt_pressed.get_untracked() {
+    } else if st.alt_pressed.get_untracked()
+        && st.drag.quick_clone_ids.with_untracked(Option::is_none)
+    {
         // Alt grid-snaps live, like Shift snaps to the smart guides: the
         // selection's top-left tracks the nearest grid intersection while the
         // drag runs, and the raw delta resumes when Alt is released.
@@ -408,6 +410,7 @@ pub(crate) fn clear_drag_state(st: &mut CanvasState) {
     st.drag.smart_guide_targets.set(Vec::new());
     st.drag.smart_guide_frame.set(None);
     st.drag.pending_shift_toggle.set(None);
+    st.drag.quick_clone_ids.set(None);
     st.select_anchor.set(None);
 }
 
@@ -417,6 +420,13 @@ pub(crate) fn clear_drag_state(st: &mut CanvasState) {
 /// all drag state so pointer-up cannot re-apply anything.
 pub(crate) fn cancel_drag(st: &mut CanvasState, props: &mut CanvasInputs) {
     let action = st.drag.drag_action.get_untracked();
+    if let Some((cloned_ids, orig_ids)) = st.drag.quick_clone_ids.get_untracked() {
+        props.scene.update(|s| s.remove_elements(&cloned_ids));
+        st.selected_ids.set(orig_ids);
+        (props.discard_snapshot)();
+        clear_drag_state(st);
+        return;
+    }
     let originals = st.drag.drag_originals.get_untracked();
     if !originals.is_empty() {
         props.scene.update(|s| {

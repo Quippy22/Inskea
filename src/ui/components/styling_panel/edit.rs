@@ -20,6 +20,8 @@ pub fn edit_section(
     let push_dup = push_snapshot.clone();
     let push_paste = push_snapshot.clone();
     let push_paste_style = push_snapshot.clone();
+    let push_flip_h = push_snapshot.clone();
+    let push_flip_v = push_snapshot.clone();
     let push_lock = push_snapshot;
     let is_locked = Signal::derive(move || {
         selected_ids.with(|ids| {
@@ -112,6 +114,38 @@ pub fn edit_section(
                     title="Paste style (Alt+V)"
                 >
                     {icon::paintbrush()}
+                </button>
+                <button
+                    class=styles::BTN_LAYER
+                    on:click=move |_| {
+                        if edit_ops::flip_selection(
+                            scene,
+                            selected_ids,
+                            edit_ops::FlipAxis::Horizontal,
+                            &push_flip_h,
+                        ) {
+                            crate::ui::notify::info(notifications, "Flipped horizontally");
+                        }
+                    }
+                    title="Flip horizontal (Shift+H)"
+                >
+                    {icon::flip_horizontal()}
+                </button>
+                <button
+                    class=styles::BTN_LAYER
+                    on:click=move |_| {
+                        if edit_ops::flip_selection(
+                            scene,
+                            selected_ids,
+                            edit_ops::FlipAxis::Vertical,
+                            &push_flip_v,
+                        ) {
+                            crate::ui::notify::info(notifications, "Flipped vertically");
+                        }
+                    }
+                    title="Flip vertical (Shift+V)"
+                >
+                    {icon::flip_vertical()}
                 </button>
                 <button
                     class=move || {
