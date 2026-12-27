@@ -635,12 +635,59 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
     // ── View & Settings ──────────────────────────────────────────────────────
     {
         let viewport = ctx.viewport;
+        let doc = ctx.doc.clone();
+        add(
+            "view-zoom-fit",
+            "View",
+            "Zoom to fit all".to_string(),
+            "camera frame overview bounds",
+            Some("Shift+1"),
+            Rc::new(move || {
+                let screen = window_size();
+                let mut fitted = false;
+                doc.scene.with_untracked(|s| {
+                    viewport.update(|vp| {
+                        fitted = vp.zoom_to_fit(s, screen);
+                    });
+                });
+                if !fitted {
+                    notify::info(doc.notifications, "Canvas is empty");
+                }
+            }),
+        );
+    }
+    {
+        let viewport = ctx.viewport;
+        let doc = ctx.doc.clone();
+        add(
+            "view-zoom-selection",
+            "View",
+            "Zoom to selection".to_string(),
+            "camera focus selected bounds",
+            Some("Shift+2"),
+            Rc::new(move || {
+                let screen = window_size();
+                let ids = doc.selected_ids.get_untracked();
+                let mut fitted = false;
+                doc.scene.with_untracked(|s| {
+                    viewport.update(|vp| {
+                        fitted = vp.zoom_to_selection(s, &ids, screen);
+                    });
+                });
+                if !fitted {
+                    notify::info(doc.notifications, "Select elements to zoom to selection");
+                }
+            }),
+        );
+    }
+    {
+        let viewport = ctx.viewport;
         add(
             "view-reset-zoom",
             "View",
             "Reset zoom to 100%".to_string(),
             "camera scale",
-            None,
+            Some("Shift+0"),
             Rc::new(move || {
                 viewport.update(|vp| vp.zoom = 1.0);
             }),

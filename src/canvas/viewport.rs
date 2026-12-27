@@ -1,4 +1,4 @@
-use crate::model::{Point, Rect};
+use crate::model::{Bounds, ElementId, Point, Rect, Scene};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
@@ -115,6 +115,49 @@ impl Viewport {
         let zoom_x = avail_w / w;
         let zoom_y = avail_h / h;
         self.zoom = zoom_x.min(zoom_y).clamp(min_zoom, max_zoom);
+    }
+
+    /// Pan and zoom the viewport to fit all elements in `scene`.
+    /// Returns `false` if the scene has no elements.
+    pub fn zoom_to_fit(&mut self, scene: &Scene, screen_size: Point) -> bool {
+        let mut bounds: Option<Rect> = None;
+        for el in scene.elements() {
+            let b = el.bounds();
+            bounds = Some(match bounds {
+                Some(acc) => acc.union(&b),
+                None => b,
+            });
+        }
+        let Some(rect) = bounds else {
+            return false;
+        };
+        self.fit_rect(rect, screen_size, 72.0, 0.1, 2.0);
+        true
+    }
+
+    /// Pan and zoom the viewport to fit the selected element IDs in `scene`.
+    /// Returns `false` if none of the selected IDs exist in `scene`.
+    pub fn zoom_to_selection(
+        &mut self,
+        scene: &Scene,
+        selected_ids: &[ElementId],
+        screen_size: Point,
+    ) -> bool {
+        let mut bounds: Option<Rect> = None;
+        for id in selected_ids {
+            if let Some(el) = scene.element_by_id(*id) {
+                let b = el.bounds();
+                bounds = Some(match bounds {
+                    Some(acc) => acc.union(&b),
+                    None => b,
+                });
+            }
+        }
+        let Some(rect) = bounds else {
+            return false;
+        };
+        self.fit_rect(rect, screen_size, 72.0, 0.1, 4.0);
+        true
     }
 }
 
@@ -365,5 +408,47 @@ mod tests {
         assert!((vp.offset_y - 400.0).abs() < 1e-9);
         // Available width = 800 -> zoom_x = 1.0, Available height = 600 -> zoom_y = 1.5 => min = 1.0
         assert!((vp.zoom - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn zoom_to_fit_and_selection_handle_empty_and_populated_scenes() {
+        use crate::model::{Element, ElementData, Rectangle};
+
+        let mut vp = Viewport::default();
+        let screen = Point::new(1000.0, 800.0);
+        let mut scene = Scene::new();
+
+        assert!(!vp.zoom_to_fit(&scene, screen));
+        assert!(!vp.zoom_to_selection(&scene, &[], screen));
+
+        let a = scene.add_element(Element::Rectangle(Rectangle {
+            data: ElementData {
+                world_point: Point::new(0.0, 0.0),
+                width: 100.0,
+                height: 100.0,
+                ..ElementData::new(0)
+            },
+        }));
+        let b = scene.add_element(Element::Rectangle(Rectangle {
+            data: ElementData {
+                world_point: Point::new(5900.0, 300.0),
+                width: 100.0,
+                height: 100.0,
+                ..ElementData::new(0)
+            },
+        }));
+
+        assert!(vp.zoom_to_fit(&scene, screen));
+        assert!((vp.offset_x - 3000.0).abs() < 1e-6);
+        assert!((vp.offset_y - 200.0).abs() < 1e-6);
+
+        assert!(vp.zoom_to_selection(&scene, &[a], screen));
+        assert!((vp.offset_x - 50.0).abs() < 1e-6);
+        assert!((vp.offset_y - 50.0).abs() < 1e-6);
+        assert!(vp.zoom > 1.0 && vp.zoom <= 4.0);
+
+        assert!(vp.zoom_to_selection(&scene, &[b], screen));
+        assert!((vp.offset_x - 5950.0).abs() < 1e-6);
+        assert!((vp.offset_y - 350.0).abs() < 1e-6);
     }
 }

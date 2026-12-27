@@ -397,6 +397,7 @@ pub fn App() -> impl IntoView {
         style_clipboard,
         defaults,
         cursor_world,
+        viewport,
         shortcuts_open,
         command_palette_open,
         find_open,

@@ -1,4 +1,4 @@
-use crate::canvas::{CanvasMode, DefaultStyles};
+use crate::canvas::{CanvasMode, DefaultStyles, Viewport};
 use crate::document::DocContext;
 use crate::edit_ops::{self, Clipboard, CopiedStyle};
 use crate::model::{Alignment, Distribution, Point};
@@ -22,6 +22,8 @@ pub(crate) const MODE_SHORTCUTS: &[(&str, &str)] = &[
     ("?", "Keyboard shortcuts"),
     ("Ctrl+K", "Command palette"),
     ("Ctrl+F", "Find text on canvas"),
+    ("Shift+1 / Shift+2", "Zoom to fit / selection"),
+    ("Shift+0", "Reset zoom to 100%"),
 ];
 
 pub(crate) const TOOL_SHORTCUTS: &[(&str, &str)] = &[
@@ -77,6 +79,7 @@ pub struct HotkeysContext {
     pub style_clipboard: RwSignal<Option<CopiedStyle>>,
     pub defaults: DefaultStyles,
     pub cursor_world: RwSignal<Point>,
+    pub viewport: RwSignal<Viewport>,
     pub shortcuts_open: RwSignal<bool>,
     pub command_palette_open: RwSignal<bool>,
     pub find_open: RwSignal<bool>,
@@ -365,6 +368,38 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
                 // This match arm claims Ctrl+T so the browser cannot open a tab.
             }
             (false, "?") => ctx.shortcuts_open.update(|v| *v = !*v),
+            (false, "!") | (false, "1") if shift && !alt => {
+                let screen = crate::util::window_size();
+                let mut fitted = false;
+                ctx.doc.scene.with_untracked(|s| {
+                    ctx.viewport.update(|vp| {
+                        fitted = vp.zoom_to_fit(s, screen);
+                    });
+                });
+                if !fitted {
+                    notify::info(ctx.doc.notifications, "Canvas is empty");
+                }
+            }
+            (false, "@") | (false, "2") if shift && !alt => {
+                let screen = crate::util::window_size();
+                let ids = ctx.doc.selected_ids.get_untracked();
+                let mut fitted = false;
+                ctx.doc.scene.with_untracked(|s| {
+                    ctx.viewport.update(|vp| {
+                        fitted = vp.zoom_to_selection(s, &ids, screen);
+                    });
+                });
+                if !fitted {
+                    notify::info(
+                        ctx.doc.notifications,
+                        "Select elements to zoom to selection",
+                    );
+                }
+            }
+            (false, ")") | (false, "0") if shift && !alt => {
+                ctx.viewport.update(|vp| vp.zoom = 1.0);
+                notify::info(ctx.doc.notifications, "Zoom: 100%");
+            }
             (false, "e") => ctx.canvas_mode.set(CanvasMode::Erase),
             (false, "1") => {
                 ctx.selected_tool.set(Tool::Rectangle);
