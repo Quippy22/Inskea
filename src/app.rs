@@ -17,13 +17,13 @@ use crate::ui::image_import::ImageImport;
 use crate::ui::notify::Toasts;
 use crate::ui::styles;
 use crate::ui::{
-    file_ops, grip_line_horizontal, grip_line_vertical, shapes_container_class, CanvasStatus,
-    CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor, CommandPalette,
-    CommandPaletteContext, DeleteUndoBanner, DraggedPanel, FrameReaderOverlay, FramesContext,
-    FramesContextMenu, MainMenu, MainMenuButton, MainMenuContext, OpeningScreen, PanelDrag,
-    PanelSnapHighlight, PanelZone, SaveSnippetDialog, SelectionContextMenu, SettingsPanel,
-    ShortcutsModal, ThemePicker, ToolBar, UnsavedChangesDialog, UpdateController, WelcomeOverlay,
-    WhatsNewModal,
+    file_ops, grip_line_horizontal, grip_line_vertical, shapes_container_class, CanvasFindBar,
+    CanvasStatus, CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor,
+    CommandPalette, CommandPaletteContext, DeleteUndoBanner, DraggedPanel, FrameReaderOverlay,
+    FramesContext, FramesContextMenu, MainMenu, MainMenuButton, MainMenuContext, OpeningScreen,
+    PanelDrag, PanelSnapHighlight, PanelZone, SaveSnippetDialog, SelectionContextMenu,
+    SettingsPanel, ShortcutsModal, ThemePicker, ToolBar, UnsavedChangesDialog, UpdateController,
+    WelcomeOverlay, WhatsNewModal,
 };
 use leptos::*;
 
@@ -40,6 +40,7 @@ pub fn App() -> impl IntoView {
     let selected_ids = create_rw_signal(Vec::<ElementId>::new());
     let shortcuts_open = create_rw_signal(false);
     let command_palette_open = create_rw_signal(false);
+    let find_open = create_rw_signal(false);
     let browser_settings_open = create_rw_signal(false);
     let theme_open = create_rw_signal(false);
     let whats_new_open = create_rw_signal(false);
@@ -327,6 +328,9 @@ pub fn App() -> impl IntoView {
             } else if command_palette_open.get_untracked() {
                 ev.prevent_default();
                 command_palette_open.set(false);
+            } else if find_open.get_untracked() {
+                ev.prevent_default();
+                find_open.set(false);
             } else if shortcuts_open.get_untracked() {
                 ev.prevent_default();
                 shortcuts_open.set(false);
@@ -395,6 +399,7 @@ pub fn App() -> impl IntoView {
         cursor_world,
         shortcuts_open,
         command_palette_open,
+        find_open,
         modal_open,
         unsaved_open: Signal::derive(move || pending_action.with(Option::is_some)),
         push_snapshot: push_snapshot.clone(),
@@ -540,6 +545,13 @@ pub fn App() -> impl IntoView {
             />
             <FrameReaderOverlay context=frames.clone() />
             <MainMenu context=main_menu.clone() updater=updater />
+            <CanvasFindBar
+                open=find_open
+                scene=scene
+                selected_ids=selected_ids
+                viewport=viewport
+                canvas_mode=canvas_mode
+            />
             <CommandPalette context=CommandPaletteContext {
                 open: command_palette_open,
                 doc: doc.clone(),
@@ -552,6 +564,7 @@ pub fn App() -> impl IntoView {
                 settings,
                 browser_settings_open,
                 theme_open,
+                find_open,
                 shortcuts_open,
                 whats_new_open,
                 main_menu: main_menu.clone(),

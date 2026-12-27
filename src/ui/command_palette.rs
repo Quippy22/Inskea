@@ -32,6 +32,7 @@ pub struct CommandPaletteContext {
     pub settings: RwSignal<CanvasSettings>,
     pub browser_settings_open: RwSignal<bool>,
     pub theme_open: RwSignal<bool>,
+    pub find_open: RwSignal<bool>,
     pub shortcuts_open: RwSignal<bool>,
     pub whats_new_open: RwSignal<bool>,
     pub main_menu: MainMenuContext,
@@ -793,6 +794,17 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
             "changelog release notes",
             None,
             Rc::new(move || whats_new_open.set(true)),
+        );
+    }
+    {
+        let find_open = ctx.find_open;
+        add(
+            "nav-find-text",
+            "Navigation",
+            "Find text on canvas".to_string(),
+            "search label locate",
+            Some("Ctrl+F"),
+            Rc::new(move || find_open.set(true)),
         );
     }
     if tauri_bridge::is_tauri() {

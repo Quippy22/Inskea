@@ -8,6 +8,7 @@ pub(crate) mod cursor;
 pub mod dock;
 pub(crate) mod export;
 pub(crate) mod file_ops;
+mod find_bar;
 pub(crate) mod frames;
 pub(crate) mod icon;
 pub(crate) mod image_import;
@@ -34,6 +35,7 @@ pub use catalogue::{
 pub use chart_editor::ChartDataEditor;
 pub use command_palette::{CommandPalette, CommandPaletteContext};
 pub use components::OpeningScreen;
+pub use find_bar::CanvasFindBar;
 pub use frames::{FrameReaderOverlay, FramesContext, FramesContextMenu};
 pub use main_menu::{DeleteUndoBanner, MainMenu, MainMenuButton, MainMenuContext};
 pub use panel_zone::{

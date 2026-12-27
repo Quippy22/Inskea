@@ -21,6 +21,7 @@ pub(crate) const MODE_SHORTCUTS: &[(&str, &str)] = &[
     ("Alt + drag", "Quick clone / snap to grid"),
     ("?", "Keyboard shortcuts"),
     ("Ctrl+K", "Command palette"),
+    ("Ctrl+F", "Find text on canvas"),
 ];
 
 pub(crate) const TOOL_SHORTCUTS: &[(&str, &str)] = &[
@@ -78,6 +79,7 @@ pub struct HotkeysContext {
     pub cursor_world: RwSignal<Point>,
     pub shortcuts_open: RwSignal<bool>,
     pub command_palette_open: RwSignal<bool>,
+    pub find_open: RwSignal<bool>,
     /// A blocking dialog is open; canvas shortcuts stay quiet.
     pub modal_open: Signal<bool>,
     /// Whether the unsaved-changes confirmation dialog is currently open.
@@ -125,6 +127,8 @@ fn is_browser_shortcut(key: &str, ctrl: bool, alt: bool, is_tauri: bool) -> bool
                 | "T"
                 | "k"
                 | "K"
+                | "f"
+                | "F"
                 | "l"
                 | "L"
         );
@@ -167,6 +171,7 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
     let main_menu = ctx.main_menu.clone();
     let shortcuts_open = ctx.shortcuts_open;
     let command_palette_open = ctx.command_palette_open;
+    let find_open = ctx.find_open;
     let modal_open = ctx.modal_open;
     let unsaved_open = ctx.unsaved_open;
     let canvas_mode = ctx.canvas_mode;
@@ -540,6 +545,11 @@ pub fn register_hotkeys(ctx: HotkeysContext) {
             }
         }
         if command_palette_open.get_untracked() {
+            return;
+        }
+        if ctrl && matches!(key.as_str(), "f" | "F") && !modal_open.get_untracked() {
+            ev.prevent_default();
+            find_open.set(true);
             return;
         }
 
