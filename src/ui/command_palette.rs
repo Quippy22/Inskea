@@ -33,6 +33,7 @@ pub struct CommandPaletteContext {
     pub browser_settings_open: RwSignal<bool>,
     pub theme_open: RwSignal<bool>,
     pub find_open: RwSignal<bool>,
+    pub diagram_import_open: RwSignal<bool>,
     pub shortcuts_open: RwSignal<bool>,
     pub whats_new_open: RwSignal<bool>,
     pub main_menu: MainMenuContext,
@@ -568,6 +569,42 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
             "table spreadsheet",
             None,
             Rc::new(move || chart_import.pick_csv()),
+        );
+    }
+    {
+        let diagram_import_open = ctx.diagram_import_open;
+        add(
+            "file-import-diagram",
+            "File",
+            "Import Mermaid / Markdown diagram…".to_string(),
+            "flowchart outline graph text",
+            None,
+            Rc::new(move || diagram_import_open.set(true)),
+        );
+    }
+    {
+        let doc = ctx.doc.clone();
+        let viewport = ctx.viewport;
+        let canvas_mode = ctx.canvas_mode;
+        let default_style = ctx.defaults.element;
+        let image_import = ctx.image_import.clone();
+        let push_snapshot = ctx.push_snapshot.clone();
+        add(
+            "file-import-svg",
+            "File",
+            "Import SVG (Vector)…".to_string(),
+            "vector graphics shapes",
+            None,
+            Rc::new(move || {
+                crate::ui::diagram_import::pick_svg_file(
+                    doc.clone(),
+                    viewport,
+                    canvas_mode,
+                    default_style,
+                    image_import.clone(),
+                    push_snapshot.clone(),
+                );
+            }),
         );
     }
     {

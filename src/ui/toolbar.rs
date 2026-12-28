@@ -152,6 +152,8 @@ pub fn ToolBar<F1, F2>(
     export_crop_active: RwSignal<bool>,
     on_crop_export: RwSignal<Option<CropExportCallback>>,
     shortcuts_open: RwSignal<bool>,
+    diagram_import_open: RwSignal<bool>,
+    default_style: RwSignal<crate::model::ElementStyle>,
     settings: RwSignal<CanvasSettings>,
     image_import: ImageImport,
     chart_import: ChartImport,
@@ -229,9 +231,32 @@ where
             file_ops::import_drawing(doc.clone(), viewport, canvas_mode, push_snapshot.clone());
         }
     };
-    let on_import_image = move || {
+    let on_import_image = {
+        let image_import = image_import.clone();
+        move || {
+            close_menu();
+            image_import.pick();
+        }
+    };
+    let on_import_svg = {
+        let doc = doc.clone();
+        let image_import = image_import.clone();
+        let push_snapshot = image_import.push_snapshot.clone();
+        move || {
+            close_menu();
+            crate::ui::diagram_import::pick_svg_file(
+                doc.clone(),
+                viewport,
+                canvas_mode,
+                default_style,
+                image_import.clone(),
+                push_snapshot.clone(),
+            );
+        }
+    };
+    let on_import_diagram = move || {
         close_menu();
-        image_import.pick();
+        diagram_import_open.set(true);
     };
 
     // ── Export actions ─────────────────────────────────────────────────
@@ -449,6 +474,14 @@ where
         DropdownItem::Action {
             label: "Image",
             on_click: Rc::new(on_import_image),
+        },
+        DropdownItem::Action {
+            label: "SVG (Vector)…",
+            on_click: Rc::new(on_import_svg),
+        },
+        DropdownItem::Action {
+            label: "Mermaid / Markdown…",
+            on_click: Rc::new(on_import_diagram),
         },
         DropdownItem::Action {
             label: "CSV / Data (Chart)",

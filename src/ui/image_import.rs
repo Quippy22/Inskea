@@ -103,6 +103,11 @@ impl ImageImport {
         });
     }
 
+    /// Import pre-encoded image data URLs, optionally centred on a world point.
+    pub fn place_data_urls(&self, data_urls: Vec<String>, at: Option<Point>) {
+        self.place(data_urls, at);
+    }
+
     /// Measure each data URL, then add the images as one undoable edit.
     fn place(&self, data_urls: Vec<String>, at: Option<Point>) {
         if data_urls.is_empty() {

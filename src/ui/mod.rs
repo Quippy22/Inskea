@@ -5,6 +5,7 @@ pub(crate) mod chart_import;
 mod command_palette;
 pub mod components;
 pub(crate) mod cursor;
+pub(crate) mod diagram_import;
 pub mod dock;
 pub(crate) mod export;
 pub(crate) mod file_ops;
@@ -35,6 +36,7 @@ pub use catalogue::{
 pub use chart_editor::ChartDataEditor;
 pub use command_palette::{CommandPalette, CommandPaletteContext};
 pub use components::OpeningScreen;
+pub use diagram_import::ImportDiagramModal;
 pub use find_bar::CanvasFindBar;
 pub use frames::{FrameReaderOverlay, FramesContext, FramesContextMenu};
 pub use main_menu::{DeleteUndoBanner, MainMenu, MainMenuButton, MainMenuContext};

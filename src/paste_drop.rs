@@ -248,6 +248,33 @@ pub fn register_paste(
                     return;
                 }
 
+                // Import pasted SVG markup or Mermaid flowchart directly as editable elements.
+                let is_svg = crate::ui::diagram_import::looks_like_svg(trimmed);
+                let is_mermaid =
+                    crate::ui::diagram_import::parse_mermaid_flowchart(trimmed).is_some();
+                if is_svg || is_mermaid {
+                    let style = default_style.get_untracked();
+                    let mode = if is_svg {
+                        crate::ui::diagram_import::DiagramImportMode::Svg
+                    } else {
+                        crate::ui::diagram_import::DiagramImportMode::Mermaid
+                    };
+                    if crate::ui::diagram_import::import_diagram_text(
+                        &doc,
+                        viewport,
+                        canvas_mode,
+                        &style,
+                        &image_import,
+                        &push_snapshot,
+                        trimmed,
+                        mode,
+                        Some(target_point),
+                    ) {
+                        event.prevent_default();
+                        return;
+                    }
+                }
+
                 event.prevent_default();
                 let new_id = edit_ops::mutate_scene(doc.scene, &push_snapshot, |s| {
                     edit_ops::paste_text_to_scene(

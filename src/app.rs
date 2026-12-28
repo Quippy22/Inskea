@@ -20,10 +20,10 @@ use crate::ui::{
     file_ops, grip_line_horizontal, grip_line_vertical, shapes_container_class, CanvasFindBar,
     CanvasStatus, CatalogueContext, CatalogueContextMenu, CatalogueTab, ChartDataEditor,
     CommandPalette, CommandPaletteContext, DeleteUndoBanner, DraggedPanel, FrameReaderOverlay,
-    FramesContext, FramesContextMenu, MainMenu, MainMenuButton, MainMenuContext, OpeningScreen,
-    PanelDrag, PanelSnapHighlight, PanelZone, SaveSnippetDialog, SelectionContextMenu,
-    SettingsPanel, ShortcutsModal, ThemePicker, ToolBar, UnsavedChangesDialog, UpdateController,
-    WelcomeOverlay, WhatsNewModal,
+    FramesContext, FramesContextMenu, ImportDiagramModal, MainMenu, MainMenuButton,
+    MainMenuContext, OpeningScreen, PanelDrag, PanelSnapHighlight, PanelZone, SaveSnippetDialog,
+    SelectionContextMenu, SettingsPanel, ShortcutsModal, ThemePicker, ToolBar,
+    UnsavedChangesDialog, UpdateController, WelcomeOverlay, WhatsNewModal,
 };
 use leptos::*;
 
@@ -41,6 +41,7 @@ pub fn App() -> impl IntoView {
     let shortcuts_open = create_rw_signal(false);
     let command_palette_open = create_rw_signal(false);
     let find_open = create_rw_signal(false);
+    let diagram_import_open = create_rw_signal(false);
     let browser_settings_open = create_rw_signal(false);
     let theme_open = create_rw_signal(false);
     let whats_new_open = create_rw_signal(false);
@@ -289,6 +290,7 @@ pub fn App() -> impl IntoView {
             || main_menu_open.get()
             || browser_settings_open.get()
             || command_palette_open.get()
+            || diagram_import_open.get()
     });
 
     paste_drop::register_file_drop(
@@ -510,6 +512,8 @@ pub fn App() -> impl IntoView {
                 export_crop_active=export_crop_active
                 on_crop_export=on_crop_export
                 shortcuts_open=shortcuts_open
+                diagram_import_open=diagram_import_open
+                default_style=defaults.element
                 settings=settings
                 image_import=image_import.clone()
                 chart_import=chart_import.clone()
@@ -566,16 +570,26 @@ pub fn App() -> impl IntoView {
                 browser_settings_open,
                 theme_open,
                 find_open,
+                diagram_import_open,
                 shortcuts_open,
                 whats_new_open,
                 main_menu: main_menu.clone(),
                 frames: frames.clone(),
-                image_import,
+                image_import: image_import.clone(),
                 chart_import: chart_import.clone(),
                 push_snapshot: push_snapshot.clone(),
                 do_undo: Rc::new(do_undo),
                 do_redo: Rc::new(do_redo),
             } />
+            <ImportDiagramModal
+                open=diagram_import_open
+                doc=doc.clone()
+                viewport=viewport
+                canvas_mode=canvas_mode
+                default_style=defaults.element
+                image_import=image_import
+                push_snapshot=push_snapshot.clone()
+            />
             <ShortcutsModal shortcuts_open=shortcuts_open />
             <WhatsNewModal open=whats_new_open />
             <ThemePicker open=theme_open settings=settings />
