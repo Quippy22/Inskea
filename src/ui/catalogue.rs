@@ -676,12 +676,51 @@ pub fn SelectionContextMenu(
             }
         };
 
+        let copy_png = {
+            let context = context.clone();
+            move |_| {
+                close();
+                let bg = context.settings.get_untracked().theme;
+                let vp = context.viewport.get_untracked();
+                let selected = context.selected_ids.get_untracked();
+                context.scene.with_untracked(|s| {
+                    crate::ui::export::copy_selection_png(
+                        s,
+                        &vp,
+                        crate::util::window_size(),
+                        &selected,
+                        bg,
+                        context.notifications,
+                    );
+                });
+            }
+        };
+        let copy_svg = {
+            let context = context.clone();
+            move |_| {
+                close();
+                let bg = context.settings.get_untracked().theme;
+                let vp = context.viewport.get_untracked();
+                let selected = context.selected_ids.get_untracked();
+                context.scene.with_untracked(|s| {
+                    crate::ui::export::copy_selection_svg(
+                        s,
+                        &vp,
+                        crate::util::window_size(),
+                        &selected,
+                        bg,
+                        context.notifications,
+                    );
+                });
+            }
+        };
+
         view! {
             <ContextMenuOverlay
                 x=x
                 y=y
                 est_width=184.0
-                est_height=116.0
+                est_height=180.0
                 on_close=Callback::new(move |_| close())
             >
                 <button class=styles::MENU_ITEM on:click=toggle_lock role="menuitem">
@@ -693,6 +732,14 @@ pub fn SelectionContextMenu(
                             icon::lock_small().into_view()
                         }}
                     </span>
+                </button>
+                <button class=styles::MENU_ITEM on:click=copy_png role="menuitem">
+                    <span>"Copy as PNG"</span>
+                    <span class="text-subtle">{icon::copy()}</span>
+                </button>
+                <button class=styles::MENU_ITEM on:click=copy_svg role="menuitem">
+                    <span>"Copy as SVG"</span>
+                    <span class="text-subtle">{icon::copy()}</span>
                 </button>
                 <div class="h-px bg-border my-1"></div>
                 {match (selected_chart_id, chart_editing_id) {

@@ -492,10 +492,54 @@ where
         ]
     };
 
+    let on_copy_selection = Rc::new({
+        let doc = doc.clone();
+        move |fmt: ExportFormat| {
+            close_menu();
+            let bg = settings.get_untracked().theme;
+            let vp = viewport.get_untracked();
+            let selected = doc.selected_ids.get_untracked();
+            doc.scene.with_untracked(|s| match fmt {
+                ExportFormat::Png => export::copy_selection_png(
+                    s,
+                    &vp,
+                    window_size(),
+                    &selected,
+                    bg,
+                    doc.notifications,
+                ),
+                ExportFormat::Svg => export::copy_selection_svg(
+                    s,
+                    &vp,
+                    window_size(),
+                    &selected,
+                    bg,
+                    doc.notifications,
+                ),
+            });
+        }
+    });
+
     let mut export_items: Vec<DropdownItem> = vec![
         DropdownItem::Action {
             label: "Export .skea",
             on_click: Rc::new(on_export_skea),
+        },
+        DropdownItem::Separator,
+        DropdownItem::Header { label: "Clipboard" },
+        DropdownItem::Action {
+            label: "Copy selection as PNG",
+            on_click: Rc::new({
+                let f = on_copy_selection.clone();
+                move || f(ExportFormat::Png)
+            }),
+        },
+        DropdownItem::Action {
+            label: "Copy selection as SVG",
+            on_click: Rc::new({
+                let f = on_copy_selection.clone();
+                move || f(ExportFormat::Svg)
+            }),
         },
         DropdownItem::Separator,
         DropdownItem::Header { label: "PNG" },

@@ -178,6 +178,55 @@ pub(super) fn download_png_from_svg(svg: String, filename: String, notifications
     });
 }
 
+/// Rasterize `svg` to a PNG `Blob` and write it to the system clipboard using
+/// `navigator.clipboard.write([new ClipboardItem({ "image/png": blob })])`.
+pub(super) fn copy_png_from_svg(svg: String, notifications: Notifications) {
+    spawn_local(async move {
+        let Some(blob) = svg_to_png_blob(&svg).await else {
+            notify::error(notifications, "Could not render the PNG image.");
+            return;
+        };
+        let Some(window) = web_sys::window() else {
+            notify::error(notifications, "Clipboard is unavailable.");
+            return;
+        };
+        let Ok(ctor_val) = js_sys::Reflect::get(&window, &JsValue::from_str("ClipboardItem"))
+        else {
+            notify::error(notifications, "Image clipboard is not supported here.");
+            return;
+        };
+        let Ok(ctor) = ctor_val.dyn_into::<js_sys::Function>() else {
+            notify::error(notifications, "Image clipboard is not supported here.");
+            return;
+        };
+        let payload = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&payload, &JsValue::from_str("image/png"), &blob);
+        let args = js_sys::Array::of1(&payload);
+        let Ok(item) = js_sys::Reflect::construct(&ctor, &args) else {
+            notify::error(notifications, "Could not create clipboard image.");
+            return;
+        };
+        let clipboard = window.navigator().clipboard();
+        let Ok(write_fn) = js_sys::Reflect::get(&clipboard, &JsValue::from_str("write"))
+            .and_then(|v| v.dyn_into::<js_sys::Function>())
+        else {
+            notify::error(notifications, "Image clipboard is not supported here.");
+            return;
+        };
+        let items = js_sys::Array::of1(&item);
+        match write_fn.call1(&clipboard, &items) {
+            Ok(val) => match val.dyn_into::<js_sys::Promise>() {
+                Ok(promise) => match wasm_bindgen_futures::JsFuture::from(promise).await {
+                    Ok(_) => notify::success(notifications, "Copied selection as PNG"),
+                    Err(_) => notify::error(notifications, "Could not copy PNG to clipboard."),
+                },
+                Err(_) => notify::success(notifications, "Copied selection as PNG"),
+            },
+            Err(_) => notify::error(notifications, "Could not copy PNG to clipboard."),
+        }
+    });
+}
+
 pub(super) fn tauri_export_png(svg: String, default_name: String, notifications: Notifications) {
     spawn_local(async move {
         let Some(blob) = svg_to_png_blob(&svg).await else {

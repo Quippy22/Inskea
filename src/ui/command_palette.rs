@@ -575,6 +575,60 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
         let settings = ctx.settings;
         let viewport = ctx.viewport;
         add(
+            "export-copy-png",
+            "Export",
+            "Copy selection as PNG".to_string(),
+            "clipboard image raster",
+            None,
+            Rc::new(move || {
+                let bg = settings.with_untracked(|s| s.theme);
+                let vp = viewport.get_untracked();
+                let selected = doc.selected_ids.get_untracked();
+                doc.scene.with_untracked(|s| {
+                    export::copy_selection_png(
+                        s,
+                        &vp,
+                        window_size(),
+                        &selected,
+                        bg,
+                        doc.notifications,
+                    );
+                });
+            }),
+        );
+    }
+    {
+        let doc = ctx.doc.clone();
+        let settings = ctx.settings;
+        let viewport = ctx.viewport;
+        add(
+            "export-copy-svg",
+            "Export",
+            "Copy selection as SVG".to_string(),
+            "clipboard vector markup",
+            None,
+            Rc::new(move || {
+                let bg = settings.with_untracked(|s| s.theme);
+                let vp = viewport.get_untracked();
+                let selected = doc.selected_ids.get_untracked();
+                doc.scene.with_untracked(|s| {
+                    export::copy_selection_svg(
+                        s,
+                        &vp,
+                        window_size(),
+                        &selected,
+                        bg,
+                        doc.notifications,
+                    );
+                });
+            }),
+        );
+    }
+    {
+        let doc = ctx.doc.clone();
+        let settings = ctx.settings;
+        let viewport = ctx.viewport;
+        add(
             "export-png",
             "Export",
             "Export canvas as PNG".to_string(),

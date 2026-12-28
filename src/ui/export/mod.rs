@@ -12,8 +12,9 @@ pub(crate) use svg::scene_to_thumbnail_svg;
 pub use svg::{scene_to_svg, scene_to_svg_crop};
 
 use crate::canvas::settings::Theme;
+use crate::canvas::Viewport;
 use crate::document::DocContext;
-use crate::model::{Element, ElementId, Scene};
+use crate::model::{Element, ElementId, Point, Scene};
 use crate::skea;
 use crate::tauri_bridge;
 use crate::ui::browser_io;
@@ -162,6 +163,67 @@ pub fn deliver_png(svg: String, filename: String, notifications: Notifications) 
     } else {
         raster::download_png_from_svg(svg, filename, notifications);
     }
+}
+
+/// Build an SVG string cropped to the given selected element IDs, or `None` if nothing is selected.
+pub fn selection_svg(
+    scene: &Scene,
+    viewport: &Viewport,
+    screen_size: Point,
+    selected: &[ElementId],
+    bg: Theme,
+) -> Option<String> {
+    if selected.is_empty() {
+        return None;
+    }
+    let svg = scene_to_svg(scene, viewport, screen_size, Some(selected), bg);
+    if svg.is_empty() {
+        None
+    } else {
+        Some(svg)
+    }
+}
+
+/// Copy the currently selected elements as raw SVG markup to the system clipboard.
+pub fn copy_selection_svg(
+    scene: &Scene,
+    viewport: &Viewport,
+    screen_size: Point,
+    selected: &[ElementId],
+    bg: Theme,
+    notifications: Notifications,
+) {
+    let Some(svg) = selection_svg(scene, viewport, screen_size, selected, bg) else {
+        notify::error(notifications, "Select elements to copy as SVG.");
+        return;
+    };
+    let Some(window) = web_sys::window() else {
+        notify::error(notifications, "Clipboard is unavailable.");
+        return;
+    };
+    let promise = window.navigator().clipboard().write_text(&svg);
+    spawn_local(async move {
+        match wasm_bindgen_futures::JsFuture::from(promise).await {
+            Ok(_) => notify::success(notifications, "Copied selection as SVG"),
+            Err(_) => notify::error(notifications, "Could not copy SVG to clipboard."),
+        }
+    });
+}
+
+/// Render the currently selected elements to a PNG image and write it to the system clipboard.
+pub fn copy_selection_png(
+    scene: &Scene,
+    viewport: &Viewport,
+    screen_size: Point,
+    selected: &[ElementId],
+    bg: Theme,
+    notifications: Notifications,
+) {
+    let Some(svg) = selection_svg(scene, viewport, screen_size, selected, bg) else {
+        notify::error(notifications, "Select elements to copy as PNG.");
+        return;
+    };
+    raster::copy_png_from_svg(svg, notifications);
 }
 
 /// Export a single [`Element::Frame`] (and all canvas elements intersecting its bounds)

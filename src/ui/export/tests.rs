@@ -208,3 +208,24 @@ fn thumbnail_crop_prioritizes_named_cover_frame() {
     let tall = frame_crop_to_aspect(Rect::new(0.0, 0.0, 100.0, 400.0), 480.0 / 300.0);
     assert_eq!(tall, Rect::new(-270.0, 0.0, 640.0, 400.0));
 }
+
+#[test]
+fn selection_svg_requires_non_empty_valid_selection() {
+    let mut scene = Scene::new();
+    let vp = Viewport::default();
+    let screen = Point::new(800.0, 600.0);
+    assert!(selection_svg(&scene, &vp, screen, &[], Theme::Storm).is_none());
+
+    let mut rect = Rectangle {
+        data: ElementData::new(0),
+    };
+    rect.data.world_point = Point::new(20.0, 30.0);
+    rect.data.width = 120.0;
+    rect.data.height = 80.0;
+    let id = scene.add_element(Element::Rectangle(rect));
+
+    assert!(selection_svg(&scene, &vp, screen, &[999], Theme::Storm).is_none());
+    let svg = selection_svg(&scene, &vp, screen, &[id], Theme::Storm).unwrap();
+    assert!(svg.starts_with("<svg "));
+    assert!(svg.contains("<rect"));
+}
