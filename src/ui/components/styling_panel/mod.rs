@@ -224,6 +224,8 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
     let local_chart_style = create_rw_signal(init.chart_style);
     let local_frame_style = create_rw_signal(init.frame_style);
+    let local_image_lock_aspect = create_rw_signal(true);
+    let local_image_crop = create_rw_signal(crate::model::elements::image::ImageCrop::default());
 
     let stroke_size = create_rw_signal(local_style.get_untracked().stroke_width);
     let text_size = create_rw_signal(local_style.get_untracked().font_size);
@@ -296,6 +298,23 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         set_if_changed(local_connector_label_anchor, anchor);
         set_if_changed(local_chart_style, snap.chart_style);
         set_if_changed(local_frame_style, snap.frame_style);
+        let (img_lock, img_crop) = selected_ids.with(|ids| {
+            ids.first()
+                .and_then(|&id| {
+                    scene.with(|s| {
+                        s.with_element(id, |el, _| match el {
+                            Element::Image(img) => {
+                                Some((img.lock_aspect, img.crop.unwrap_or_default()))
+                            }
+                            _ => None,
+                        })
+                        .flatten()
+                    })
+                })
+                .unwrap_or((true, crate::model::elements::image::ImageCrop::default()))
+        });
+        set_if_changed(local_image_lock_aspect, img_lock);
+        set_if_changed(local_image_crop, img_crop);
     });
 
     let update_style: UpdateStyle = Rc::new({
@@ -689,6 +708,38 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         }
     });
 
+    let toggle_image_lock_aspect: Rc<dyn Fn()> = Rc::new({
+        let push_snapshot = push_snapshot.clone();
+        move || {
+            let next = !local_image_lock_aspect.get_untracked();
+            local_image_lock_aspect.set(next);
+            let ids = selected_ids.get_untracked();
+            if !ids.is_empty() {
+                mutate_selected_elements(scene, &ids, &push_snapshot, |el| {
+                    if let Element::Image(img) = el {
+                        img.lock_aspect = next;
+                    }
+                });
+            }
+        }
+    });
+
+    let set_image_crop: Rc<dyn Fn(crate::model::elements::image::ImageCrop)> = Rc::new({
+        let push_snapshot = push_snapshot.clone();
+        move |crop| {
+            let sanitized = crop.sanitized();
+            local_image_crop.set(sanitized);
+            let ids = selected_ids.get_untracked();
+            if !ids.is_empty() {
+                mutate_selected_elements(scene, &ids, &push_snapshot, |el| {
+                    if let Element::Image(img) = el {
+                        img.crop = (!sanitized.is_empty()).then_some(sanitized);
+                    }
+                });
+            }
+        }
+    });
+
     let color_swatches: &[&str] = &[
         Color::WHITE,
         Color::YELLOW,
@@ -737,6 +788,14 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                 text_size,
                 text_size_cb,
                 styling_kind,
+                is_horizontal,
+            )}
+            {image_section(
+                is_image,
+                local_image_lock_aspect,
+                local_image_crop,
+                toggle_image_lock_aspect,
+                set_image_crop,
                 is_horizontal,
             )} <div
                 class=move || if is_horizontal.get() { "flex flex-col gap-1 shrink-0" } else { "flex flex-col gap-1.5 mt-1" }
@@ -818,4 +877,110 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         </div>
         {float_picker(active_slot, picker_color, picker_on_change, picker_ref, settings, zone)}
     }
+}
+
+fn image_section(
+    is_image: Signal<bool>,
+    lock_aspect: RwSignal<bool>,
+    crop: RwSignal<crate::model::elements::image::ImageCrop>,
+    toggle_lock_aspect: Rc<dyn Fn()>,
+    set_crop: Rc<dyn Fn(crate::model::elements::image::ImageCrop)>,
+    is_horizontal: Signal<bool>,
+) -> View {
+    let crop_slider =
+        |label: &'static str,
+         getter: fn(crate::model::elements::image::ImageCrop) -> f64,
+         setter: fn(&mut crate::model::elements::image::ImageCrop, f64)| {
+            let set_crop = set_crop.clone();
+            view! {
+                <div class="flex items-center gap-1.5 text-[11px]">
+                    <span class="w-3 text-subtle font-medium">{label}</span>
+                    <input
+                        type="range"
+                        min="0"
+                        max="80"
+                        step="1"
+                        class="flex-1 accent-[var(--color-accent)] h-1 cursor-pointer"
+                        prop:value=move || format!("{}", (getter(crop.get()) * 100.0).round() as i32)
+                        on:input=move |ev| {
+                            if let Ok(pct) = event_target_value(&ev).parse::<f64>() {
+                                let mut next = crop.get_untracked();
+                                setter(&mut next, (pct / 100.0).clamp(0.0, 0.8));
+                                set_crop(next);
+                            }
+                        }
+                    />
+                    <span class="w-7 text-right font-mono tabular-nums text-[10px] text-subtle">
+                        {move || format!("{}%", (getter(crop.get()) * 100.0).round() as i32)}
+                    </span>
+                </div>
+            }
+        };
+
+    let reset_crop = {
+        let set_crop = set_crop.clone();
+        move |_| set_crop(crate::model::elements::image::ImageCrop::default())
+    };
+
+    view! {
+        <div
+            class=move || {
+                if is_horizontal.get() {
+                    "flex flex-row items-center gap-3 shrink-0"
+                } else {
+                    "flex flex-col gap-2"
+                }
+            }
+            class:hidden=move || !is_image.get()
+        >
+            <div class="flex items-center justify-between gap-2">
+                <span class=styles::SETTINGS_LABEL>"Aspect ratio"</span>
+                <button
+                    type="button"
+                    class=move || {
+                        if lock_aspect.get() {
+                            format!("{} h-7 px-2 text-[11px] gap-1", styles::BTN_TEXT_ACTIVE)
+                        } else {
+                            format!("{} h-7 px-2 text-[11px] gap-1", styles::BTN_TEXT)
+                        }
+                    }
+                    title="Lock image aspect ratio while resizing corners (Shift toggles temporarily)"
+                    on:click=move |_| toggle_lock_aspect()
+                >
+                    <span>
+                        {move || {
+                            if lock_aspect.get() {
+                                icon::lock_small().into_view()
+                            } else {
+                                icon::unlock_small().into_view()
+                            }
+                        }}
+                    </span>
+                    <span>{move || if lock_aspect.get() { "Locked" } else { "Free" }}</span>
+                </button>
+            </div>
+
+            <div class="flex flex-col gap-1">
+                <div class="flex items-center justify-between gap-2">
+                    <span class=styles::SETTINGS_LABEL>"Crop"</span>
+                    <Show when=move || !crop.get().is_empty()>
+                        <button
+                            type="button"
+                            class="text-[10px] text-accent hover:underline"
+                            on:click=reset_crop.clone()
+                        >
+                            "Reset"
+                        </button>
+                    </Show>
+                </div>
+                <div class="flex flex-col gap-1">
+                    {crop_slider("L", |c| c.left, |c, v| c.left = v)}
+                    {crop_slider("R", |c| c.right, |c, v| c.right = v)}
+                    {crop_slider("T", |c| c.top, |c, v| c.top = v)}
+                    {crop_slider("B", |c| c.bottom, |c, v| c.bottom = v)}
+                </div>
+            </div>
+        </div>
+    }
+    .into_view()
 }

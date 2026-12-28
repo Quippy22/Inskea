@@ -14,8 +14,9 @@ use crate::model::Scene;
 /// bends; version 11 added text labels attached to elements; version 12 added
 /// document-local catalogue snippets; version 13 added rotated elbow
 /// orientation; version 14 added connector label positioning along the route;
-/// version 15 added element locking.
-pub const FORMAT_VERSION: u32 = 15;
+/// version 15 added element locking; version 16 added non-destructive image
+/// cropping and aspect-ratio lock.
+pub const FORMAT_VERSION: u32 = 16;
 
 /// Oldest format this build still reads.
 const MIN_FORMAT_VERSION: u32 = 6;
@@ -974,5 +975,60 @@ mod tests {
             r#"{{"meta":{{"author":"test"}},"format_version":{FORMAT_VERSION},"scene":{{"elements":[],"next_id":1}}}}"#
         );
         assert!(load_from_str(&extra_key).unwrap().is_empty());
+    }
+
+    #[test]
+    fn round_trip_image_crop_and_v15_fallback() {
+        use crate::model::elements::image::{Image, ImageCrop};
+
+        let mut scene = Scene::new();
+        let mut img = Image::new(
+            "data:image/png;base64,AAAA".into(),
+            200.0,
+            100.0,
+            Point::new(150.0, 100.0),
+        );
+        img.crop = Some(ImageCrop {
+            left: 0.1,
+            top: 0.2,
+            right: 0.15,
+            bottom: 0.05,
+        });
+        img.lock_aspect = false;
+        scene.add_element(Element::Image(img));
+
+        let json = save_to_string(&scene).unwrap();
+        let loaded = load_from_str(&json).unwrap();
+        let Some(Element::Image(loaded_img)) = loaded.elements().first().cloned() else {
+            panic!("expected image");
+        };
+        assert_eq!(
+            loaded_img.crop,
+            Some(ImageCrop {
+                left: 0.1,
+                top: 0.2,
+                right: 0.15,
+                bottom: 0.05,
+            })
+        );
+        assert!(!loaded_img.lock_aspect);
+
+        // Simulate a v15 image missing crop and lock_aspect fields.
+        let mut raw: serde_json::Value = serde_json::from_str(&json).unwrap();
+        raw["format_version"] = serde_json::json!(15);
+        let obj = raw
+            .pointer_mut("/scene/elements/0")
+            .unwrap()
+            .as_object_mut()
+            .unwrap();
+        obj.remove("crop");
+        obj.remove("lock_aspect");
+
+        let migrated = load_from_str(&serde_json::to_string(&raw).unwrap()).unwrap();
+        let Some(Element::Image(v15_img)) = migrated.elements().first().cloned() else {
+            panic!("expected v15 image");
+        };
+        assert_eq!(v15_img.crop, None);
+        assert!(v15_img.lock_aspect);
     }
 }

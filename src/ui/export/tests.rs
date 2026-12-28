@@ -229,3 +229,34 @@ fn selection_svg_requires_non_empty_valid_selection() {
     assert!(svg.starts_with("<svg "));
     assert!(svg.contains("<rect"));
 }
+
+#[test]
+fn cropped_image_export_emits_clip_path_and_full_image_rect() {
+    use crate::model::elements::image::{Image, ImageCrop};
+
+    let mut scene = Scene::new();
+    let mut image = Image::new(
+        "data:image/png;base64,AA".into(),
+        200.0,
+        100.0,
+        Point::new(100.0, 50.0),
+    );
+    image.crop = Some(ImageCrop {
+        left: 0.25,
+        top: 0.0,
+        right: 0.25,
+        bottom: 0.0,
+    });
+    let id = scene.add_element(Element::Image(image));
+
+    let svg = selection_svg(
+        &scene,
+        &Viewport::default(),
+        Point::new(800.0, 600.0),
+        &[id],
+        Theme::Storm,
+    )
+    .unwrap();
+    assert!(svg.contains("clipPath"));
+    assert!(svg.contains(r#"width="400""#));
+}

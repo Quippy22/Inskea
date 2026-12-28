@@ -743,6 +743,8 @@ fn interior_of_shapes_and_images_does_not_force_connection_binding() {
     s.add_element(Element::Image(Image {
         data: img_data,
         src: Arc::from("data:image/png;base64,iVBORw0KGgo="),
+        crop: None,
+        lock_aspect: true,
     }));
 
     assert!(s

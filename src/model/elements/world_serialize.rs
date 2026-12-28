@@ -1,6 +1,7 @@
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 
+use super::image::ImageCrop;
 use super::text::WrappedText;
 use super::{
     Chart, ChartItem, ChartKind, ChartPalette, ConnectionEnd, Connector, ConnectorVariant, Element,
@@ -90,9 +91,16 @@ impl Serialize for WorldElementRef<'_> {
                 points: TranslatedPointsRef { points, origin },
             }
             .serialize(serializer),
-            Element::Image(Image { data, src }) => TranslatedElementRef::Image {
+            Element::Image(Image {
+                data,
+                src,
+                crop,
+                lock_aspect,
+            }) => TranslatedElementRef::Image {
                 data: ElementDataRef::new(data, origin),
                 src: src.as_ref(),
+                crop: *crop,
+                lock_aspect: *lock_aspect,
             }
             .serialize(serializer),
             Element::Chart(c) => {
@@ -237,6 +245,10 @@ enum TranslatedElementRef<'a> {
     Image {
         data: ElementDataRef<'a>,
         src: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        crop: Option<ImageCrop>,
+        #[serde(skip_serializing_if = "crate::model::elements::image::is_true")]
+        lock_aspect: bool,
     },
     Chart {
         data: ElementDataRef<'a>,

@@ -8,6 +8,82 @@ use std::sync::Arc;
 /// Smaller images keep their natural size.
 pub const MAX_IMPORT_SIZE: f64 = 512.0;
 
+/// Non-destructive normalized crop insets (`0.0..=0.9`) from each edge of an [`Image`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ImageCrop {
+    #[serde(default)]
+    pub left: f64,
+    #[serde(default)]
+    pub top: f64,
+    #[serde(default)]
+    pub right: f64,
+    #[serde(default)]
+    pub bottom: f64,
+}
+
+impl ImageCrop {
+    /// Returns `true` when no edge is meaningfully cropped.
+    pub fn is_empty(&self) -> bool {
+        self.left <= 1e-4 && self.top <= 1e-4 && self.right <= 1e-4 && self.bottom <= 1e-4
+    }
+
+    /// Clamp insets into valid bounds so at least 10% of each axis remains visible.
+    pub fn sanitized(self) -> Self {
+        let clamp = |v: f64| {
+            if v.is_finite() {
+                v.clamp(0.0, 0.9)
+            } else {
+                0.0
+            }
+        };
+        let mut left = clamp(self.left);
+        let mut right = clamp(self.right);
+        let mut top = clamp(self.top);
+        let mut bottom = clamp(self.bottom);
+
+        if left + right > 0.9 {
+            let scale = 0.9 / (left + right);
+            left *= scale;
+            right *= scale;
+        }
+        if top + bottom > 0.9 {
+            let scale = 0.9 / (top + bottom);
+            top *= scale;
+            bottom *= scale;
+        }
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    /// Compute the unclipped full-image rectangle corresponding to `visible`,
+    /// so clipping to `visible` reveals `[left..1-right, top..1-bottom]`.
+    pub fn full_image_rect(&self, visible: Rect) -> Rect {
+        let c = self.sanitized();
+        let vis_w_frac = (1.0 - c.left - c.right).max(0.1);
+        let vis_h_frac = (1.0 - c.top - c.bottom).max(0.1);
+        let full_w = visible.w / vis_w_frac;
+        let full_h = visible.h / vis_h_frac;
+        Rect::new(
+            visible.x - c.left * full_w,
+            visible.y - c.top * full_h,
+            full_w,
+            full_h,
+        )
+    }
+}
+
+pub(crate) fn default_lock_aspect() -> bool {
+    true
+}
+
+pub(crate) fn is_true(v: &bool) -> bool {
+    *v
+}
+
 /// A raster or vector image referenced by a data URL.
 ///
 /// The image bytes live in the document itself (base64-encoded in `src`), so a
@@ -20,6 +96,13 @@ pub struct Image {
     pub data: ElementData,
     /// Full data URL (`data:image/png;base64,...`) used as the SVG `href`.
     pub src: Arc<str>,
+    /// Optional non-destructive crop insets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<ImageCrop>,
+    /// Whether corner resizing preserves the image's aspect ratio by default
+    /// (`Shift` temporarily toggles this during a drag).
+    #[serde(default = "default_lock_aspect", skip_serializing_if = "is_true")]
+    pub lock_aspect: bool,
 }
 
 impl Image {
@@ -33,7 +116,18 @@ impl Image {
         data.height = height;
         #[cfg(target_arch = "wasm32")]
         let _ = display_href(&src);
-        Self { data, src }
+        Self {
+            data,
+            src,
+            crop: None,
+            lock_aspect: true,
+        }
+    }
+
+    /// Active non-empty sanitized crop, if any.
+    pub fn active_crop(&self) -> Option<ImageCrop> {
+        let crop = self.crop?.sanitized();
+        (!crop.is_empty()).then_some(crop)
     }
 }
 
@@ -254,20 +348,48 @@ impl Render for Image {
         let h = self.data.height;
         let href = display_href(&self.src);
         let opacity = self.data.style.opacity;
-        let inner = leptos::view! {
-            <image
-                x=x
-                y=y
-                width=w
-                height=h
-                href=href
-                preserveAspectRatio="none"
-                opacity=opacity
-                decoding="async"
-                style="image-rendering: auto; will-change: transform;"
-            />
-        }
-        .into_view();
+        let inner = if let Some(crop) = self.active_crop() {
+            let full = crop.full_image_rect(Rect::new(x, y, w, h));
+            let clip_id = format!("img-crop-{}", self.data.id);
+            let clip_url = format!("url(#{clip_id})");
+            leptos::view! {
+                <g>
+                    <defs>
+                        <clipPath id=clip_id>
+                            <rect x=x y=y width=w height=h />
+                        </clipPath>
+                    </defs>
+                    <image
+                        x=full.x
+                        y=full.y
+                        width=full.w
+                        height=full.h
+                        href=href
+                        preserveAspectRatio="none"
+                        opacity=opacity
+                        clip-path=clip_url
+                        decoding="async"
+                        style="image-rendering: auto; will-change: transform;"
+                    />
+                </g>
+            }
+            .into_view()
+        } else {
+            leptos::view! {
+                <image
+                    x=x
+                    y=y
+                    width=w
+                    height=h
+                    href=href
+                    preserveAspectRatio="none"
+                    opacity=opacity
+                    decoding="async"
+                    style="image-rendering: auto; will-change: transform;"
+                />
+            }
+            .into_view()
+        };
         crate::model::elements::utils::SvgTransform::for_data(&self.data).wrap_view(inner)
     }
 }
@@ -298,7 +420,16 @@ impl Rotate for Image {
 
 impl Resize for Image {
     fn resize(&mut self, ctx: &ResizeContext) {
-        resize_box(&mut self.data, ctx);
+        let keep_aspect = if !ctx.multi && self.lock_aspect {
+            !ctx.shift
+        } else {
+            ctx.shift
+        };
+        let adjusted = ResizeContext {
+            shift: keep_aspect,
+            ..*ctx
+        };
+        resize_box(&mut self.data, &adjusted);
     }
 }
 
@@ -409,5 +540,85 @@ mod tests {
 
         assert!(decode_data_url("data:no-comma").is_none());
         assert!(decode_data_url("https://example.com/img.png").is_none());
+    }
+
+    #[test]
+    fn crop_sanitizes_and_computes_full_image_rect() {
+        let crop = ImageCrop {
+            left: 0.25,
+            top: 0.1,
+            right: 0.25,
+            bottom: 0.4,
+        };
+        let full = crop.full_image_rect(Rect::new(100.0, 50.0, 200.0, 100.0));
+        // Visible width fraction = 0.5 -> full_w = 400, full_x = 100 - 100 = 0
+        assert!((full.w - 400.0).abs() < 1e-6);
+        assert!((full.x - 0.0).abs() < 1e-6);
+        // Visible height fraction = 0.5 -> full_h = 200, full_y = 50 - 20 = 30
+        assert!((full.h - 200.0).abs() < 1e-6);
+        assert!((full.y - 30.0).abs() < 1e-6);
+
+        // Over-cropped insets clamp to preserve >= 10% visible span.
+        let extreme = ImageCrop {
+            left: 0.8,
+            right: 0.8,
+            top: -0.5,
+            bottom: 2.0,
+        }
+        .sanitized();
+        assert!((extreme.left + extreme.right - 0.9).abs() < 1e-6);
+        assert!(extreme.top == 0.0);
+        assert!((extreme.bottom - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn aspect_lock_preserves_ratio_on_corner_drag_and_unlocks_freely() {
+        let mut image = Image::new(
+            "data:image/png;base64,AA".into(),
+            200.0,
+            100.0,
+            Point::new(100.0, 50.0),
+        );
+        let orig = Element::Image(image.clone());
+        // With lock_aspect = true (default), dragging SE unevenly keeps 2:1 ratio.
+        image.resize(&ResizeContext {
+            orig: &orig,
+            handle: crate::model::resize::ResizeHandle::Se,
+            pointer_world: Point::new(300.0, 300.0),
+            start_world: Point::new(200.0, 100.0),
+            shift: false,
+            alt: false,
+            multi: false,
+            bx: 0.0,
+            by: 0.0,
+            bw: 200.0,
+            bh: 100.0,
+        });
+        assert!((image.data.width / image.data.height - 2.0).abs() < 1e-6);
+
+        // Unlocking aspect ratio permits free corner distortion.
+        let mut free_img = Image::new(
+            "data:image/png;base64,AA".into(),
+            200.0,
+            100.0,
+            Point::new(100.0, 50.0),
+        );
+        free_img.lock_aspect = false;
+        let orig_free = Element::Image(free_img.clone());
+        free_img.resize(&ResizeContext {
+            orig: &orig_free,
+            handle: crate::model::resize::ResizeHandle::Se,
+            pointer_world: Point::new(300.0, 300.0),
+            start_world: Point::new(200.0, 100.0),
+            shift: false,
+            alt: false,
+            multi: false,
+            bx: 0.0,
+            by: 0.0,
+            bw: 200.0,
+            bh: 100.0,
+        });
+        assert!((free_img.data.width - 300.0).abs() < 1e-6);
+        assert!((free_img.data.height - 300.0).abs() < 1e-6);
     }
 }

@@ -301,17 +301,43 @@ impl SvgWriter {
             }
             Element::Image(i) => {
                 let rot = self.open_rotation(&i.data);
-                let _ = write!(
-                    self.buf,
-                    r#"<image x="{}" y="{}" width="{}" height="{}" href="{}" xlink:href="{}" preserveAspectRatio="none" opacity="{}"/>"#,
-                    i.data.world_point.x,
-                    i.data.world_point.y,
-                    i.data.width,
-                    i.data.height,
-                    i.src,
-                    i.src,
-                    i.data.style.opacity,
-                );
+                if let Some(crop) = i.active_crop() {
+                    let vis = Rect::new(
+                        i.data.world_point.x,
+                        i.data.world_point.y,
+                        i.data.width,
+                        i.data.height,
+                    );
+                    let full = crop.full_image_rect(vis);
+                    let clip_id = format!("export-img-crop-{}", i.data.id);
+                    let _ = write!(
+                        self.buf,
+                        r#"<defs><clipPath id="{clip_id}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath></defs><image x="{}" y="{}" width="{}" height="{}" href="{}" xlink:href="{}" preserveAspectRatio="none" opacity="{}" clip-path="url(#{clip_id})"/>"#,
+                        vis.x,
+                        vis.y,
+                        vis.w,
+                        vis.h,
+                        full.x,
+                        full.y,
+                        full.w,
+                        full.h,
+                        i.src,
+                        i.src,
+                        i.data.style.opacity,
+                    );
+                } else {
+                    let _ = write!(
+                        self.buf,
+                        r#"<image x="{}" y="{}" width="{}" height="{}" href="{}" xlink:href="{}" preserveAspectRatio="none" opacity="{}"/>"#,
+                        i.data.world_point.x,
+                        i.data.world_point.y,
+                        i.data.width,
+                        i.data.height,
+                        i.src,
+                        i.src,
+                        i.data.style.opacity,
+                    );
+                }
                 self.close_g(rot);
             }
             Element::Chart(c) => {

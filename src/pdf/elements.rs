@@ -225,11 +225,30 @@ pub(super) fn render_element(el: &Element, b: &mut PageBuilder) {
                     height: h_px,
                     jpeg_data: bytes,
                 });
-                let _ = write!(
-                    b.out,
-                    "q\n{:.2} 0 0 {:.2} {:.2} {:.2} cm\n/Im{} Do\nQ\n",
-                    w_pt, h_pt, x_pt, y_pt, img_id
-                );
+                if let Some(crop) = i.active_crop() {
+                    let vis = crate::model::Rect::new(
+                        i.data.world_point.x,
+                        i.data.world_point.y,
+                        i.data.width,
+                        i.data.height,
+                    );
+                    let full = crop.full_image_rect(vis);
+                    let full_x_pt = b.map_x(full.x);
+                    let full_y_pt = b.map_y(full.y + full.h);
+                    let full_w_pt = px_to_pt(full.w);
+                    let full_h_pt = px_to_pt(full.h);
+                    let _ = write!(
+                        b.out,
+                        "q\n{:.2} {:.2} {:.2} {:.2} re W n\n{:.2} 0 0 {:.2} {:.2} {:.2} cm\n/Im{} Do\nQ\n",
+                        x_pt, y_pt, w_pt, h_pt, full_w_pt, full_h_pt, full_x_pt, full_y_pt, img_id
+                    );
+                } else {
+                    let _ = write!(
+                        b.out,
+                        "q\n{:.2} 0 0 {:.2} {:.2} {:.2} cm\n/Im{} Do\nQ\n",
+                        w_pt, h_pt, x_pt, y_pt, img_id
+                    );
+                }
             } else {
                 // Non-JPEG or corrupt image placeholder box
                 let _ = write!(
