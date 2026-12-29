@@ -42,7 +42,7 @@ pub fn App() -> impl IntoView {
     let command_palette_open = create_rw_signal(false);
     let find_open = create_rw_signal(false);
     let diagram_import_open = create_rw_signal(false);
-    let browser_settings_open = create_rw_signal(false);
+    let canvas_settings_open = create_rw_signal(false);
     let theme_open = create_rw_signal(false);
     let whats_new_open = create_rw_signal(false);
     let main_menu_open = create_rw_signal(false);
@@ -288,7 +288,6 @@ pub fn App() -> impl IntoView {
             || read_mode_index.get().is_some()
             || whats_new_open.get()
             || main_menu_open.get()
-            || browser_settings_open.get()
             || command_palette_open.get()
             || diagram_import_open.get()
     });
@@ -350,9 +349,9 @@ pub fn App() -> impl IntoView {
             } else if main_menu_settings_open.get_untracked() {
                 ev.prevent_default();
                 main_menu_settings_open.set(false);
-            } else if browser_settings_open.get_untracked() {
+            } else if canvas_settings_open.get_untracked() {
                 ev.prevent_default();
-                browser_settings_open.set(false);
+                canvas_settings_open.set(false);
             } else if main_menu_open.get_untracked() {
                 ev.prevent_default();
                 main_menu_escape.close_menu();
@@ -540,10 +539,8 @@ pub fn App() -> impl IntoView {
             <MainMenuButton context=main_menu.clone() />
             <SettingsPanel
                 settings=settings
-                browser_settings_open=browser_settings_open
+                open=canvas_settings_open
                 theme_open=theme_open
-                shortcuts_open=shortcuts_open
-                whats_new_open=whats_new_open
                 catalogue=catalogue.clone()
                 frames=frames.clone()
                 updater=updater.clone()
@@ -567,7 +564,7 @@ pub fn App() -> impl IntoView {
                 canvas_mode,
                 selected_tool,
                 settings,
-                browser_settings_open,
+                canvas_settings_open,
                 theme_open,
                 find_open,
                 diagram_import_open,

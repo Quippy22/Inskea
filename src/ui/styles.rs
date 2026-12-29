@@ -64,6 +64,9 @@ pub const MENU_ITEM: &str = "flex items-center justify-between w-full text-left 
 /// Frosted backdrop behind dropdown windows.
 pub const BACKDROP: &str = "fixed inset-0 z-40 bg-black/15 backdrop-blur-[1px] animate-backdrop-in";
 
+/// Settings panel window (dropdown anchored below gear button).
+pub const SETTINGS_WINDOW: &str = "absolute top-full right-0 mt-2 z-50 w-64 rounded-lg bg-panel/95 backdrop-blur-sm border border-border shadow-xl py-3 px-4 pointer-events-auto select-none animate-dropdown-in";
+
 /// Settings section label.
 pub const SETTINGS_LABEL: &str = "text-xs text-subtle shrink-0";
 
@@ -80,6 +83,9 @@ pub const CATALOGUE_TAB_INACTIVE: &str =
 
 /// One catalogue snippet row.
 pub const CATALOGUE_ITEM: &str = "flex items-center gap-2 w-full rounded-md border border-border bg-surface/30 p-1.5 text-left hover:border-subtle hover:bg-surface/60 transition-all duration-150 hover:translate-x-0.5 active:scale-[0.99]";
+
+/// Theme picker trigger in the settings window.
+pub const SETTINGS_THEME_BTN: &str = "flex items-center gap-1.5 h-8 px-2 text-xs rounded-md border border-border text-fg hover:bg-surface/50 transition-colors";
 
 /// Update action button in the settings window.
 pub const SETTINGS_UPDATE_BTN: &str = "flex items-center justify-center h-6 px-2 text-[11px] rounded-md border border-border text-fg hover:bg-surface/50 disabled:opacity-50 disabled:pointer-events-none transition-colors shrink-0 whitespace-nowrap";

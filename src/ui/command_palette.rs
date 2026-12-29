@@ -30,7 +30,7 @@ pub struct CommandPaletteContext {
     pub canvas_mode: RwSignal<CanvasMode>,
     pub selected_tool: RwSignal<Tool>,
     pub settings: RwSignal<CanvasSettings>,
-    pub browser_settings_open: RwSignal<bool>,
+    pub canvas_settings_open: RwSignal<bool>,
     pub theme_open: RwSignal<bool>,
     pub find_open: RwSignal<bool>,
     pub diagram_import_open: RwSignal<bool>,
@@ -843,7 +843,7 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
     }
     {
         let main_menu = ctx.main_menu.clone();
-        let browser_settings_open = ctx.browser_settings_open;
+        let canvas_settings_open = ctx.canvas_settings_open;
         add(
             "settings-open",
             "Settings",
@@ -855,7 +855,7 @@ fn build_commands(ctx: &CommandPaletteContext) -> Vec<PaletteCommand> {
                     main_menu.open.set(true);
                     main_menu.settings_open.set(true);
                 } else {
-                    browser_settings_open.set(true);
+                    canvas_settings_open.set(true);
                 }
             }),
         );
