@@ -232,13 +232,15 @@ jobs:
               cp /LICENSE /tmp/inskea/LICENSE
               chown -R builder:builder /tmp/inskea
               su - builder -c "cd /tmp/inskea && makepkg --nodeps --noconfirm --force"
-              cp /tmp/inskea/*.pkg.tar.zst /out/
+              find /tmp/inskea -maxdepth 1 -name '*.pkg.tar.zst' ! -name '*-debug-*.pkg.tar.zst' -exec cp {} /out/ \;
             '
       - uses: actions/upload-artifact@v4
         if: matrix.artifact == 'debian'
         with:
           name: arch
-          path: arch-out/*.pkg.tar.zst
+          path: |
+            arch-out/*.pkg.tar.zst
+            !arch-out/*-debug-*.pkg.tar.zst
           if-no-files-found: error
           retention-days: 7
       - name: Stage Windows binary for npm
@@ -323,10 +325,48 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - name: Download Windows installer
+        uses: actions/download-artifact@v4
         with:
+          name: windows
           path: dist
-          merge-multiple: true
+      - name: Download standalone Windows binary
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-windows-bin
+          path: dist
+      - name: Download macOS Apple Silicon bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist
+      - name: Download macOS Intel bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-x64
+          path: dist
+      - name: Download Debian bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: debian
+          path: dist
+      - name: Download Arch bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: arch
+          path: dist
+      - name: Clean release assets and generate checksums
+        run: |
+          set -euo pipefail
+          rm -f dist/*-debug-*.pkg.tar.zst
+          shopt -s nullglob
+          assets=(dist/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in dist/"
+            exit 1
+          fi
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -la dist/
       - name: Generate release notes
         env:
           VERSION: ${{ needs.version.outputs.version }}
