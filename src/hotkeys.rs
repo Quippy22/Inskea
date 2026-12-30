@@ -18,7 +18,7 @@ pub(crate) const MODE_SHORTCUTS: &[(&str, &str)] = &[
     ("Esc", "Cancel / pan mode"),
     ("Delete", "Delete selection"),
     ("Shift + drag", "Smart guides"),
-    ("Alt + drag", "Quick clone / snap to grid"),
+    ("Alt + drag", "Snap to grid"),
     ("?", "Keyboard shortcuts"),
     ("Ctrl+K", "Command palette"),
     ("Ctrl+F", "Find text on canvas"),

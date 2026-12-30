@@ -87,24 +87,6 @@ fn select_and_begin_move(
         next
     };
     let els = props.scene.with_untracked(|s| s.elements_for_ids(&moving));
-    if st.alt_pressed.get_untracked() && !shift && !els.is_empty() {
-        let groups = props.scene.with_untracked(|s| s.groups_for_ids(&moving));
-        (props.push_snapshot)();
-        let mut cloned_ids = Vec::new();
-        props.scene.update(|s| {
-            cloned_ids = crate::edit_ops::insert_elements(s, els, &groups, 0.0, 0.0);
-        });
-        if !cloned_ids.is_empty() {
-            st.selected_ids.set(cloned_ids.clone());
-            st.drag
-                .quick_clone_ids
-                .set(Some((cloned_ids.clone(), moving)));
-            drag_ops::begin_placement_move(world, st, props, &cloned_ids);
-            return;
-        }
-        (props.discard_snapshot)();
-        return;
-    }
     drag_ops::begin_move_drag(world, st, props, els, &moving);
 }
 
@@ -248,13 +230,6 @@ pub fn select_pointer_up(
                 (world.x - anchor.x).hypot(world.y - anchor.y) >= MIN_DRAG_DIST
             });
         if matches!(drag_action, Some(DragOperation::Move)) && !travelled {
-            if let Some((cloned_ids, orig_ids)) = st.drag.quick_clone_ids.get_untracked() {
-                props.scene.update(|s| s.remove_elements(&cloned_ids));
-                st.selected_ids.set(orig_ids);
-                (props.discard_snapshot)();
-                clear_drag_state(st);
-                return;
-            }
             finish_shift_click(st, props);
         }
 

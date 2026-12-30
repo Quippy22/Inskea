@@ -80,9 +80,6 @@ pub struct DragState {
     /// Set when a Shift press grabbed an already selected element: unless the
     /// press turns into a real drag, pointer-up applies the toggle instead.
     pub pending_shift_toggle: RwSignal<Option<Vec<ElementId>>>,
-    /// Set when an Alt+drag quick-cloned the selection: stores `(cloned_ids, original_ids)`
-    /// so sub-threshold clicks or Escape cleanly remove the clones.
-    pub quick_clone_ids: RwSignal<Option<(Vec<ElementId>, Vec<ElementId>)>>,
 }
 
 impl DragState {
@@ -102,7 +99,6 @@ impl DragState {
             smart_guide_targets: create_rw_signal(Vec::new()),
             smart_guide_frame: create_rw_signal(None),
             pending_shift_toggle: create_rw_signal(None),
-            quick_clone_ids: create_rw_signal(None),
         }
     }
 }
