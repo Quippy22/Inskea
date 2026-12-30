@@ -84,9 +84,6 @@ pub const CATALOGUE_TAB_INACTIVE: &str =
 /// One catalogue snippet row.
 pub const CATALOGUE_ITEM: &str = "flex items-center gap-2 w-full rounded-md border border-border bg-surface/30 p-1.5 text-left hover:border-subtle hover:bg-surface/60 transition-all duration-150 hover:translate-x-0.5 active:scale-[0.99]";
 
-/// Theme picker trigger in the settings window.
-pub const SETTINGS_THEME_BTN: &str = "flex items-center gap-1.5 h-8 px-2 text-xs rounded-md border border-border text-fg hover:bg-surface/50 transition-colors";
-
 /// Update action button in the settings window.
 pub const SETTINGS_UPDATE_BTN: &str = "flex items-center justify-center h-6 px-2 text-[11px] rounded-md border border-border text-fg hover:bg-surface/50 disabled:opacity-50 disabled:pointer-events-none transition-colors shrink-0 whitespace-nowrap";
 

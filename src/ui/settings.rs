@@ -802,13 +802,10 @@ pub fn SettingsModal(
 pub fn SettingsPanel(
     settings: RwSignal<CanvasSettings>,
     open: RwSignal<bool>,
-    theme_open: RwSignal<bool>,
     catalogue: CatalogueContext,
     frames: FramesContext,
     updater: UpdateController,
 ) -> impl IntoView {
-    let is_tauri = tauri_bridge::is_tauri();
-
     let center_style = bind_setting(settings, |s| s.center_style, |s, v| s.center_style = v);
     let grid_style = bind_setting(settings, |s| s.grid_style, |s, v| s.grid_style = v);
     let grid_size = bind_setting(
@@ -868,8 +865,6 @@ pub fn SettingsPanel(
     ];
     let toggle_opts = &[(true, "On"), (false, "Off")];
 
-    let update_state = updater.state;
-    let manual_checked = updater.manual_checked;
     let relaunch_prompt = updater.relaunch_prompt;
     let updater_stored = store_value(updater);
 
@@ -879,25 +874,9 @@ pub fn SettingsPanel(
                 <div class=format!("{} flex items-center", styles::PANEL)>
                     <FramesPanel context=frames />
                     <Catalogue context=catalogue />
-                    <div class="relative">
-                        <IconButton on_click=toggle title="Settings" class=styles::BTN_COLLAPSE>
-                            {icon::gear()}
-                        </IconButton>
-                        <Show when=move || {
-                            matches!(
-                                update_state.get(),
-                                UpdateState::Available(_)
-                                    | UpdateState::Installing(_)
-                                    | UpdateState::ReadyToRelaunch(_)
-                                    | UpdateState::ReadyToInstall(_)
-                            )
-                        }>
-                            <span
-                                class="pointer-events-none absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-accent"
-                                title="Update available"
-                            ></span>
-                        </Show>
-                    </div>
+                    <IconButton on_click=toggle title="Canvas settings" class=styles::BTN_COLLAPSE>
+                        {icon::gear()}
+                    </IconButton>
                 </div>
 
                 {move || {
@@ -910,28 +889,6 @@ pub fn SettingsPanel(
                             <div class=styles::BACKDROP on:click=move |_| close()></div>
 
                             <div class=styles::SETTINGS_WINDOW>
-                                <div class="flex items-center justify-between mb-3">
-                                    <span class=styles::SETTINGS_LABEL>"Theme"</span>
-                                    <button
-                                        class=styles::SETTINGS_THEME_BTN
-                                        on:click=move |_| {
-                                            close();
-                                            theme_open.set(true);
-                                        }
-                                        title="Change theme"
-                                    >
-                                        <span
-                                            class="h-3 w-3 rounded-full border border-black/20 shrink-0"
-                                            style=move || {
-                                                format!("background:{}", settings.with(|s| s.theme.accent()))
-                                            }
-                                        ></span>
-                                        <span>{move || settings.with(|s| s.theme.label())}</span>
-                                    </button>
-                                </div>
-
-                                <div class="h-px bg-border/70 mb-3"></div>
-
                                 <div class="flex items-center justify-between mb-3">
                                     <span class=styles::SETTINGS_LABEL>"Center"</span>
                                     <SegmentedControl options=center_opts active=center_style />
@@ -965,114 +922,6 @@ pub fn SettingsPanel(
                                 <div class="flex items-center justify-between mt-3">
                                     <span class=styles::SETTINGS_LABEL>"Auto-return to Pan"</span>
                                     <SegmentedControl options=toggle_opts active=auto_return_to_pan />
-                                </div>
-
-                                <div class="h-px bg-border/70 my-3"></div>
-
-                                <div class="flex items-center justify-between gap-2">
-                                    <span class=styles::SETTINGS_LABEL>"Version"</span>
-                                    <div class="flex items-center gap-2">
-                                        <span class="text-xs text-subtle font-mono">
-                                            {concat!("v", env!("CARGO_PKG_VERSION"))}
-                                        </span>
-                                        {move || {
-                                            if !is_tauri {
-                                                return view! {}.into_view();
-                                            }
-                                            match update_state.get() {
-                                                UpdateState::Installing(_) => view! {
-                                                    <button
-                                                        class=styles::SETTINGS_UPDATE_BTN_ACTIVE
-                                                        disabled=true
-                                                        title="Installing update"
-                                                    >
-                                                        "Installing…"
-                                                    </button>
-                                                }
-                                                .into_view(),
-                                                UpdateState::ReadyToRelaunch(version) => {
-                                                    let title = format!("Relaunch into Inskea v{version}");
-                                                    view! {
-                                                        <button
-                                                            class=styles::SETTINGS_UPDATE_BTN_ACTIVE
-                                                            title=title
-                                                            on:click=move |_| {
-                                                                close();
-                                                                updater_stored.with_value(UpdateController::trigger_relaunch);
-                                                            }
-                                                        >
-                                                            "Relaunch"
-                                                        </button>
-                                                    }
-                                                    .into_view()
-                                                }
-                                                UpdateState::ReadyToInstall(version) => {
-                                                    let title = format!(
-                                                        "Close Inskea, install v{version}, and relaunch"
-                                                    );
-                                                    view! {
-                                                        <button
-                                                            class=styles::SETTINGS_UPDATE_BTN_ACTIVE
-                                                            title=title
-                                                            on:click=move |_| {
-                                                                close();
-                                                                updater_stored.with_value(UpdateController::trigger_relaunch);
-                                                            }
-                                                        >
-                                                            "Install & relaunch"
-                                                        </button>
-                                                    }
-                                                    .into_view()
-                                                }
-                                                UpdateState::Available(info) => {
-                                                    let label = if info.can_install {
-                                                        format!("Install v{}", info.latest_version)
-                                                    } else {
-                                                        format!("Get v{}", info.latest_version)
-                                                    };
-                                                    let title = if info.can_install {
-                                                        format!("Download and install Inskea v{}", info.latest_version)
-                                                    } else {
-                                                        format!("Open the Inskea v{} release page", info.latest_version)
-                                                    };
-                                                    view! {
-                                                        <button
-                                                            class=styles::SETTINGS_UPDATE_BTN_ACTIVE
-                                                            title=title
-                                                            on:click=move |_| {
-                                                                let info = info.clone();
-                                                                updater_stored.with_value(|u| u.install_update(info));
-                                                            }
-                                                        >
-                                                            {label}
-                                                        </button>
-                                                    }
-                                                    .into_view()
-                                                }
-                                                UpdateState::Idle
-                                                | UpdateState::Checking
-                                                | UpdateState::UpToDate
-                                                | UpdateState::Failed => {
-                                                    if manual_checked.get() {
-                                                        view! {}.into_view()
-                                                    } else {
-                                                        view! {
-                                                            <button
-                                                                class=styles::SETTINGS_UPDATE_BTN
-                                                                title="Check for updates"
-                                                                on:click=move |_| {
-                                                                    updater_stored.with_value(|u| u.check_for_update(true));
-                                                                }
-                                                            >
-                                                                "Check for updates"
-                                                            </button>
-                                                        }
-                                                        .into_view()
-                                                    }
-                                                }
-                                            }
-                                        }}
-                                    </div>
                                 </div>
                             </div>
                         </>

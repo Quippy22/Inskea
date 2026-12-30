@@ -540,7 +540,6 @@ pub fn App() -> impl IntoView {
             <SettingsPanel
                 settings=settings
                 open=canvas_settings_open
-                theme_open=theme_open
                 catalogue=catalogue.clone()
                 frames=frames.clone()
                 updater=updater.clone()
