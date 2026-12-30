@@ -49,7 +49,7 @@ pub fn layout_for_element(element: &Element) -> Option<EmbeddedTextLayout> {
         Element::Ellipse(_) => layout_box(data, ELLIPSE_WIDTH_RATIO, ELLIPSE_HEIGHT_RATIO),
         Element::Line(line) => layout_line(data, &line.points, line.line_style.curve_mode),
         Element::Connector(connector) => {
-            layout_path_at(data, &connector.route_points(), connector.label_position)
+            layout_connector_at(data, &connector.route_points(), connector.label_position)
         }
         _ => None,
     }
@@ -182,7 +182,35 @@ pub fn layout_path_at(
     if label.wrapped.raw.is_empty() {
         return None;
     }
-    layout_path_raw(label, label.wrapped.raw.as_str(), points, None, position)
+    layout_path_raw(
+        label,
+        label.wrapped.raw.as_str(),
+        points,
+        None,
+        position,
+        true,
+    )
+}
+
+/// Lay out a connector's embedded label at `position` with a constant font size
+/// that does not scale as connected shapes are moved.
+pub fn layout_connector_at(
+    data: &ElementData,
+    points: &[Point],
+    position: f64,
+) -> Option<EmbeddedTextLayout> {
+    let label = data.embedded_text.as_ref()?;
+    if label.wrapped.raw.is_empty() {
+        return None;
+    }
+    layout_path_raw(
+        label,
+        label.wrapped.raw.as_str(),
+        points,
+        None,
+        position,
+        false,
+    )
 }
 
 /// Lay out a path's embedded label only when its scaled font size is readable at `zoom`.
@@ -210,6 +238,29 @@ pub fn layout_path_for_zoom_at(
         points,
         Some(zoom),
         position,
+        true,
+    )
+}
+
+/// Lay out a connector's embedded label only when its constant font size is
+/// readable at `zoom`.
+pub fn layout_connector_for_zoom_at(
+    data: &ElementData,
+    points: &[Point],
+    zoom: f64,
+    position: f64,
+) -> Option<EmbeddedTextLayout> {
+    let label = data.embedded_text.as_ref()?;
+    if label.wrapped.raw.is_empty() {
+        return None;
+    }
+    layout_path_raw(
+        label,
+        label.wrapped.raw.as_str(),
+        points,
+        Some(zoom),
+        position,
+        false,
     )
 }
 
@@ -219,16 +270,25 @@ fn layout_path_raw(
     points: &[Point],
     lod_zoom: Option<f64>,
     position: f64,
+    scale_with_length: bool,
 ) -> Option<EmbeddedTextLayout> {
     if points.is_empty() {
         return None;
     }
     let route_length = polyline_length(points);
-    let font_size = scaled_font_size(label, route_length, route_length);
+    let font_size = if scale_with_length {
+        scaled_font_size(label, route_length, route_length)
+    } else {
+        label.font_size.max(MIN_EMBEDDED_FONT_SIZE)
+    };
     if lod_zoom.is_some_and(|zoom| !should_render_label(font_size, zoom)) {
         return None;
     }
-    let width = (route_length * 0.5).max(font_size * 2.0);
+    let width = if scale_with_length {
+        (route_length * 0.5).max(font_size * 2.0)
+    } else {
+        (font_size * 18.0).max(180.0)
+    };
     let lines = wrap_text(raw, width, font_size);
     let height = lines.len().max(1) as f64 * font_size * 1.2;
     let widest = lines
@@ -294,6 +354,7 @@ pub fn layout_with_text(element: &Element, text: &str) -> Option<EmbeddedTextLay
             &line_route(&line.points, line.line_style.curve_mode),
             None,
             0.5,
+            true,
         ),
         Element::Connector(connector) => layout_path_raw(
             label,
@@ -301,6 +362,7 @@ pub fn layout_with_text(element: &Element, text: &str) -> Option<EmbeddedTextLay
             &connector.route_points(),
             None,
             connector.label_position,
+            false,
         ),
         _ => None,
     }

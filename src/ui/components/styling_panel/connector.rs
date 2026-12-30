@@ -1,5 +1,7 @@
+use crate::model::elements::text::MIN_FONT_SIZE;
 use crate::model::ConnectorVariant;
 use crate::ui::components::styling_panel::utils::uniform_icon_seg;
+use crate::ui::components::NumberSlider;
 use crate::ui::{icon, styles};
 use leptos::*;
 use std::rc::Rc;
@@ -39,6 +41,7 @@ fn variant_icon(variant: ConnectorVariant) -> View {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn connector_section(
     is_connector: Signal<bool>,
     local_variant: RwSignal<ConnectorVariant>,
@@ -46,6 +49,8 @@ pub fn connector_section(
     has_label: Signal<bool>,
     label_anchor: RwSignal<ConnectorLabelAnchor>,
     set_label_anchor: Rc<dyn Fn(ConnectorLabelAnchor)>,
+    label_font_size: RwSignal<f64>,
+    set_label_font_size: Rc<dyn Fn(f64)>,
 ) -> impl IntoView {
     let options: &[(ConnectorVariant, &str)] = &[
         (ConnectorVariant::Direct, "Direct"),
@@ -72,37 +77,47 @@ pub fn connector_section(
                     variant_icon,
                 )}
             </div>
-            <div class:hidden=move || !has_label.get()>
-                <div class=styles::SETTINGS_LABEL class:mb-1=move || true>
-                    "Label position"
-                </div>
-                <div class="flex rounded-md border border-border overflow-hidden">
-                    {anchor_opts
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (val, label))| {
-                            let is_last = i == last_anchor;
-                            let val = *val;
-                            let set_anchor = set_label_anchor.clone();
-                            view! {
-                                <button
-                                    class=move || {
-                                        if label_anchor.get() == val {
-                                            styles::SEG_BTN_ACTIVE
-                                        } else {
-                                            styles::SEG_BTN_INACTIVE
+            <div class="flex flex-col gap-2" class:hidden=move || !has_label.get()>
+                <div>
+                    <div class=styles::SETTINGS_LABEL class:mb-1=move || true>
+                        "Label position"
+                    </div>
+                    <div class="flex rounded-md border border-border overflow-hidden">
+                        {anchor_opts
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (val, label))| {
+                                let is_last = i == last_anchor;
+                                let val = *val;
+                                let set_anchor = set_label_anchor.clone();
+                                view! {
+                                    <button
+                                        class=move || {
+                                            if label_anchor.get() == val {
+                                                styles::SEG_BTN_ACTIVE
+                                            } else {
+                                                styles::SEG_BTN_INACTIVE
+                                            }
                                         }
-                                    }
-                                    class:border-r=move || !is_last
-                                    class:border-border=move || !is_last
-                                    on:click=move |_| set_anchor(val)
-                                >
-                                    {*label}
-                                </button>
-                            }
-                        })
-                        .collect_view()}
+                                        class:border-r=move || !is_last
+                                        class:border-border=move || !is_last
+                                        on:click=move |_| set_anchor(val)
+                                    >
+                                        {*label}
+                                    </button>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
                 </div>
+                <NumberSlider
+                    value=label_font_size
+                    min=MIN_FONT_SIZE
+                    max=72.0
+                    increment=1.0
+                    label="Label size"
+                    on_change=set_label_font_size
+                />
             </div>
         </div>
     }

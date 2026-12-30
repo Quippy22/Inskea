@@ -422,3 +422,37 @@ fn connector_label_position_moves_center_and_expands_bounds_and_hit_test() {
     // Clicking on the upper portion of the label hits the connector.
     assert!(conn.hit_test(Point::new(80.0, -8.0), 1.0));
 }
+
+#[test]
+fn connector_label_font_size_stays_constant_when_connector_stretches_or_shrinks() {
+    use crate::model::elements::embedded_text::layout_for_element;
+    use crate::model::elements::text::EmbeddedText;
+
+    let mut conn = connector(Point::new(0.0, 0.0), Point::new(200.0, 0.0));
+    let mut label = EmbeddedText::new(Color::new(Color::WHITE), 16.0, 200.0, 200.0);
+    label.wrapped.set_raw("HTTP request");
+    conn.data.embedded_text = Some(Box::new(label));
+
+    let base = layout_for_element(&Element::Connector(Box::new(conn.clone()))).unwrap();
+    assert!((base.font_size - 16.0).abs() < 1e-6);
+
+    // Stretching connected shapes far apart must not enlarge the label.
+    conn.points = vec![Point::new(0.0, 0.0), Point::new(1200.0, 0.0)].into_boxed_slice();
+    let stretched = layout_for_element(&Element::Connector(Box::new(conn.clone()))).unwrap();
+    assert!((stretched.font_size - 16.0).abs() < 1e-6);
+    assert_eq!(stretched.lines, base.lines);
+    assert!((stretched.mask_width - base.mask_width).abs() < 1e-6);
+    assert!((stretched.height - base.height).abs() < 1e-6);
+
+    // Moving connected shapes very close together must not shrink or crush-wrap the label.
+    conn.points = vec![Point::new(0.0, 0.0), Point::new(30.0, 0.0)].into_boxed_slice();
+    let shrunk = layout_for_element(&Element::Connector(Box::new(conn.clone()))).unwrap();
+    assert!((shrunk.font_size - 16.0).abs() < 1e-6);
+    assert_eq!(shrunk.lines, base.lines);
+    assert!((shrunk.mask_width - base.mask_width).abs() < 1e-6);
+
+    // Explicitly changing the label's own font_size updates the rendered size.
+    conn.data.embedded_text.as_mut().unwrap().font_size = 24.0;
+    let resized = layout_for_element(&Element::Connector(Box::new(conn))).unwrap();
+    assert!((resized.font_size - 24.0).abs() < 1e-6);
+}

@@ -207,6 +207,7 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
     });
     let local_connector_variant = create_rw_signal(init.connector_variant);
     let local_connector_label_anchor = create_rw_signal(ConnectorLabelAnchor::Mid);
+    let local_connector_label_size = create_rw_signal(local_style.get_untracked().font_size);
     let has_connector_label = Signal::derive(move || {
         let ids = selected_ids.get();
         if ids.is_empty() {
@@ -280,22 +281,31 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
         set_if_changed(local_line_style, snap.line_style);
         set_if_changed(local_embedded_text_color, snap.embedded_color);
         set_if_changed(local_connector_variant, snap.connector_variant);
-        let anchor = selected_ids.with(|ids| {
+        let (anchor, conn_label_size) = selected_ids.with(|ids| {
             ids.first()
                 .and_then(|&id| {
                     scene.with(|s| {
                         s.with_element(id, |el, _| match el {
-                            Element::Connector(c) => {
-                                Some(ConnectorLabelAnchor::from_position(c.label_position))
-                            }
+                            Element::Connector(c) => Some((
+                                ConnectorLabelAnchor::from_position(c.label_position),
+                                c.data
+                                    .embedded_text
+                                    .as_ref()
+                                    .map(|l| l.font_size)
+                                    .unwrap_or(c.data.style.font_size),
+                            )),
                             _ => None,
                         })
                         .flatten()
                     })
                 })
-                .unwrap_or(ConnectorLabelAnchor::Mid)
+                .unwrap_or((
+                    ConnectorLabelAnchor::Mid,
+                    local_style.get_untracked().font_size,
+                ))
         });
         set_if_changed(local_connector_label_anchor, anchor);
+        set_if_changed(local_connector_label_size, conn_label_size);
         set_if_changed(local_chart_style, snap.chart_style);
         set_if_changed(local_frame_style, snap.frame_style);
         let (img_lock, img_crop) = selected_ids.with(|ids| {
@@ -467,6 +477,25 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                 mutate_selected_elements(scene, &ids, &push_snapshot, |element| {
                     if let Element::Connector(connector) = element {
                         connector.label_position = pos;
+                    }
+                });
+            }
+        }
+    });
+
+    let set_connector_label_size: Rc<dyn Fn(f64)> = Rc::new({
+        let push_snapshot = push_snapshot.clone();
+        move |val| {
+            let clamped = val.max(crate::model::elements::text::MIN_FONT_SIZE);
+            local_connector_label_size.set(clamped);
+            let ids = selected_ids.get_untracked();
+            if !ids.is_empty() {
+                mutate_selected_elements(scene, &ids, &push_snapshot, |element| {
+                    if let Element::Connector(connector) = element {
+                        connector.data.style.font_size = clamped;
+                        if let Some(label) = connector.data.embedded_text.as_mut() {
+                            label.font_size = clamped;
+                        }
                     }
                 });
             }
@@ -832,6 +861,8 @@ pub fn StylingPanel(context: StylingPanelContext) -> impl IntoView {
                 has_connector_label,
                 local_connector_label_anchor,
                 set_connector_label_anchor,
+                local_connector_label_size,
+                set_connector_label_size,
             )}
             {color_section(local_style, set_color, active_slot, color_swatches, hide_stroke)}
             {embedded_text_color_section(

@@ -277,7 +277,7 @@ impl Connector {
         }
         let route = self.route_cow();
         if let Some(label) = label {
-            if let Some(layout) = super::embedded_text::layout_path_for_zoom_at(
+            if let Some(layout) = super::embedded_text::layout_connector_for_zoom_at(
                 &self.data,
                 &route,
                 zoom,
@@ -360,7 +360,7 @@ impl HitTest for Connector {
             return true;
         }
         if let Some(layout) =
-            super::embedded_text::layout_path_at(&self.data, &route, self.label_position)
+            super::embedded_text::layout_connector_at(&self.data, &route, self.label_position)
         {
             let half_w = layout.mask_width / 2.0 + margin;
             let half_h = layout.height / 2.0 + margin;
@@ -382,7 +382,7 @@ impl Bounds for Connector {
             .is_some_and(|l| !l.wrapped.raw.is_empty())
         {
             if let Some(layout) =
-                super::embedded_text::layout_path_at(&self.data, &route, self.label_position)
+                super::embedded_text::layout_connector_at(&self.data, &route, self.label_position)
             {
                 let label_rect = Rect::new(
                     layout.center.x - layout.mask_width / 2.0,
