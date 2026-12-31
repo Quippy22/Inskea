@@ -1,5 +1,25 @@
 # What's New in Inskea
 
+## v3.6.0
+### Navigation, Search & Productivity
+- Command palette (`Ctrl+K`): Fuzzy-search tools, editing actions, exports, view toggles, settings, and frames from anywhere on the canvas.
+- Find text on canvas (`Ctrl+F`): Search across text boxes, frames, charts, and embedded labels with live match stepping and automatic camera centering.
+- Interactive minimap: Live bottom-right board overview with click-and-drag viewport panning and a toggle in settings.
+- Viewport zoom shortcuts: Frame the entire drawing with `Shift+1`, zoom to the current selection with `Shift+2`, and reset zoom to 100% with `Shift+0`.
+- Redesigned help & settings: Type-to-search keyboard shortcuts modal (`?`), a larger centered Settings screen in the Main Menu (hosting themes, workspace preferences, version, and updates), and a minimal canvas settings dropdown.
+
+### Drawing, Styling & Asset Editing
+- Connector text labels: Double-click any connector to add or edit a label, choose Start / Mid / End placement, adjust its dedicated font size, and move connected shapes without changing label size.
+- Style eyedropper & copy/paste style: Sample styles directly from elements with `I` or copy and paste styles across selections with `Alt+C` / `Alt+V`.
+- Element locking & transforms: Lock or unlock elements with `Ctrl+L` (`Ctrl+Shift+L` unlocks all) and flip selections horizontally or vertically with `Shift+H` / `Shift+V`.
+- Image cropping & aspect-ratio lock: Non-destructive Left/Right/Top/Bottom image cropping and corner aspect-ratio locking persisted in `.skea` v16 and reflected in SVG and PDF exports.
+
+### Import, Export & Reliability
+- Mermaid, Markdown & SVG import: Convert pasted or imported Mermaid flowcharts, Markdown outlines, and basic SVG shapes into native editable Inskea elements and bound connectors.
+- Clipboard export & organized Export menu: Copy selections directly as PNG or SVG to the clipboard, with Export categories grouped into clean `Clipboard`, `PNG`, `SVG`, and `PDF` submenus.
+- Drawing over shapes and images: Stopped interior connector snapping from hijacking lines and arrows drawn inside rectangles or on top of images while preserving edge midpoint snapping.
+- Windows updater & toast polish: Standalone Windows `.exe` builds now update in place and NSIS updates install cleanly on exit, with redesigned toast notifications offering a direct install button when an update is ready.
+
 ## v3.5.1
 ### Performance & Memory Efficiency
 - Lower memory footprint: Shrunk element storage with boxed heavy variants, replaced full baseline scene copies with a 32-byte dirty-check digest, and bounded thumbnail and file caches.
