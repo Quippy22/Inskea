@@ -553,64 +553,71 @@ where
         }
     });
 
-    let mut export_items: Vec<DropdownItem> = vec![
+    let export_items: Vec<DropdownItem> = vec![
         DropdownItem::Action {
             label: "Export .skea",
             on_click: Rc::new(on_export_skea),
         },
         DropdownItem::Separator,
-        DropdownItem::Header { label: "Clipboard" },
-        DropdownItem::Action {
-            label: "Copy selection as PNG",
-            on_click: Rc::new({
-                let f = on_copy_selection.clone();
-                move || f(ExportFormat::Png)
-            }),
+        DropdownItem::Submenu {
+            label: "Clipboard",
+            items: vec![
+                DropdownItem::Action {
+                    label: "Copy selection as PNG",
+                    on_click: Rc::new({
+                        let f = on_copy_selection.clone();
+                        move || f(ExportFormat::Png)
+                    }),
+                },
+                DropdownItem::Action {
+                    label: "Copy selection as SVG",
+                    on_click: Rc::new({
+                        let f = on_copy_selection.clone();
+                        move || f(ExportFormat::Svg)
+                    }),
+                },
+            ],
         },
-        DropdownItem::Action {
-            label: "Copy selection as SVG",
-            on_click: Rc::new({
-                let f = on_copy_selection.clone();
-                move || f(ExportFormat::Svg)
-            }),
+        DropdownItem::Submenu {
+            label: "PNG",
+            items: image_export_items(ExportFormat::Png),
         },
-        DropdownItem::Separator,
-        DropdownItem::Header { label: "PNG" },
+        DropdownItem::Submenu {
+            label: "SVG",
+            items: image_export_items(ExportFormat::Svg),
+        },
+        DropdownItem::Submenu {
+            label: "PDF",
+            items: vec![
+                DropdownItem::Action {
+                    label: "All Frames (Gallery)",
+                    on_click: Rc::new(on_export_all_frames_pdf),
+                },
+                DropdownItem::Action {
+                    label: "Frame",
+                    on_click: Rc::new(on_export_frame_pdf),
+                },
+                DropdownItem::Action {
+                    label: "Full canvas",
+                    on_click: Rc::new({
+                        let f = on_export_canvas_pdf.clone();
+                        move || f(ExportScope::Canvas)
+                    }),
+                },
+                DropdownItem::Action {
+                    label: "Selection",
+                    on_click: Rc::new({
+                        let f = on_export_canvas_pdf.clone();
+                        move || f(ExportScope::Selection)
+                    }),
+                },
+                DropdownItem::Action {
+                    label: "Selected area",
+                    on_click: Rc::new(move || on_export_canvas_pdf(ExportScope::Crop)),
+                },
+            ],
+        },
     ];
-    export_items.extend(image_export_items(ExportFormat::Png));
-    export_items.push(DropdownItem::Separator);
-    export_items.push(DropdownItem::Header { label: "SVG" });
-    export_items.extend(image_export_items(ExportFormat::Svg));
-    export_items.extend([
-        DropdownItem::Separator,
-        DropdownItem::Header { label: "PDF" },
-        DropdownItem::Action {
-            label: "All Frames (Gallery)",
-            on_click: Rc::new(on_export_all_frames_pdf),
-        },
-        DropdownItem::Action {
-            label: "Frame",
-            on_click: Rc::new(on_export_frame_pdf),
-        },
-        DropdownItem::Action {
-            label: "Full canvas",
-            on_click: Rc::new({
-                let f = on_export_canvas_pdf.clone();
-                move || f(ExportScope::Canvas)
-            }),
-        },
-        DropdownItem::Action {
-            label: "Selection",
-            on_click: Rc::new({
-                let f = on_export_canvas_pdf.clone();
-                move || f(ExportScope::Selection)
-            }),
-        },
-        DropdownItem::Action {
-            label: "Selected area",
-            on_click: Rc::new(move || on_export_canvas_pdf(ExportScope::Crop)),
-        },
-    ]);
 
     let drag = PanelDrag::new(DraggedPanel::Toolbar, zone, active_drag, on_drop_snap);
     let toolbar_ref = drag.panel_ref;

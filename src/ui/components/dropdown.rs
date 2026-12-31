@@ -1,4 +1,4 @@
-use crate::ui::styles;
+use crate::ui::{icon, styles};
 use leptos::*;
 use std::rc::Rc;
 
@@ -10,8 +10,11 @@ pub enum DropdownItem {
         label: &'static str,
         on_click: Rc<dyn Fn()>,
     },
-    /// Non-clickable header label (e.g. "PNG", "SVG").
-    Header { label: &'static str },
+    /// Nested fly-out submenu opened on hover.
+    Submenu {
+        label: &'static str,
+        items: Vec<DropdownItem>,
+    },
     /// Horizontal separator line.
     Separator,
 }
@@ -58,28 +61,56 @@ pub fn Dropdown(
             >
                 {items
                     .iter()
-                    .map(|item| {
-                        match item {
-                            DropdownItem::Action { label, on_click } => {
-                                let cb = on_click.clone();
-                                view! {
-                                    <button class=styles::MENU_ITEM on:click=move |_| (cb)()>
-                                        {*label}
+                    .map(|item| match item {
+                        DropdownItem::Action { label, on_click } => {
+                            let cb = on_click.clone();
+                            view! {
+                                <button
+                                    class=format!("{} whitespace-nowrap gap-4", styles::MENU_ITEM)
+                                    on:click=move |_| (cb)()
+                                >
+                                    {*label}
+                                </button>
+                            }
+                            .into_view()
+                        }
+                        DropdownItem::Submenu { label, items } => {
+                            let trigger = create_rw_signal(false);
+                            let panel = create_rw_signal(false);
+                            let sub_show = Signal::derive(move || trigger.get() || panel.get());
+                            let sub_items = items.clone();
+                            view! {
+                                <div
+                                    class="relative"
+                                    on:mouseenter=move |_| trigger.set(true)
+                                    on:mouseleave=move |_| trigger.set(false)
+                                >
+                                    <button
+                                        class=format!("{} whitespace-nowrap gap-4", styles::MENU_ITEM)
+                                        on:click=move |_| trigger.update(|v| *v = !*v)
+                                    >
+                                        <span>{*label}</span>
+                                        {move || {
+                                            if open_left.get() {
+                                                icon::chevron_left().into_view()
+                                            } else {
+                                                icon::chevron_right().into_view()
+                                            }
+                                        }}
                                     </button>
-                                }
-                                    .into_view()
+                                    <Dropdown
+                                        show=sub_show
+                                        on_mouseenter=Rc::new(move || panel.set(true))
+                                        on_mouseleave=Rc::new(move || panel.set(false))
+                                        items=sub_items
+                                        open_left=open_left
+                                    />
+                                </div>
                             }
-                            DropdownItem::Header { label } => {
-                                view! {
-                                    <span class="block px-4 py-1 text-xs text-subtle">
-                                        {*label}
-                                    </span>
-                                }
-                                    .into_view()
-                            }
-                            DropdownItem::Separator => {
-                                view! { <div class="h-px bg-border my-1"></div> }.into_view()
-                            }
+                            .into_view()
+                        }
+                        DropdownItem::Separator => {
+                            view! { <div class="h-px bg-border my-1"></div> }.into_view()
                         }
                     })
                     .collect_view()}
